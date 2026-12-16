@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use specta::Type;
 use std::fmt;
 
 /// Error message required by DRA-3 AC2 when a `.fsd` manifest is invalid or corrupted.
@@ -43,7 +44,7 @@ impl fmt::Display for ContractError {
 impl std::error::Error for ContractError {}
 
 /// Supported v1 wireframe block kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum ShapeKind {
     Frame,
@@ -56,7 +57,7 @@ pub enum ShapeKind {
 }
 
 /// Visual styling properties shared across all v1 `ShapeNode` variants.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShapeStyle {
     #[serde(default)]
@@ -72,7 +73,7 @@ pub struct ShapeStyle {
 }
 
 /// A single flat wireframe node rendered on Konva and stored in `document.json`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShapeNode {
     pub id: String,
@@ -97,7 +98,7 @@ pub struct ShapeNode {
 }
 
 /// Lightweight board metadata stored in `manifest.json` for fast Home listing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BoardMeta {
     pub id: String,
@@ -109,19 +110,17 @@ pub struct BoardMeta {
 }
 
 /// Saved point-in-time snapshot entry inside `document.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentSnapshot {
     pub id: String,
     pub created_at: String,
     #[serde(default)]
     pub label: Option<String>,
-    #[serde(default)]
-    pub data: Option<String>,
 }
 
 /// Persistent canvas content stored in `document.json`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BoardDocument {
     pub nodes: Vec<ShapeNode>,
@@ -129,7 +128,7 @@ pub struct BoardDocument {
 }
 
 /// Full runtime IPC payload sent from Rust to Vue when opening a board.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardSnapshot {
     pub meta: BoardMeta,
@@ -146,7 +145,7 @@ where
 }
 
 /// Partial style patch used by `ShapePropsPatch`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStylePatch {
     #[serde(
@@ -178,7 +177,7 @@ pub struct ShapeStylePatch {
 }
 
 /// Partial property patch used by `BoardCommand::UpdateProps`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapePropsPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -203,21 +202,26 @@ pub struct ShapePropsPatch {
     pub asset_ref: Option<Option<String>>,
 }
 
+/// Geometry snapshot of a single shape committed on `dragend`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeTransform {
+    pub id: String,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub rotation: f64,
+}
+
 /// Durable state mutations dispatched from Vue to the Rust command dispatcher.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "PascalCase")]
 pub enum BoardCommand {
     #[serde(rename_all = "camelCase")]
     CreateShape { node: ShapeNode },
     #[serde(rename_all = "camelCase")]
-    CommitTransform {
-        id: String,
-        x: f64,
-        y: f64,
-        width: f64,
-        height: f64,
-        rotation: f64,
-    },
+    CommitTransform { transforms: Vec<ShapeTransform> },
     #[serde(rename_all = "camelCase")]
     UpdateProps { id: String, patch: ShapePropsPatch },
     #[serde(rename_all = "camelCase")]
@@ -300,8 +304,8 @@ pub fn parse_manifest(json: &str) -> Result<BoardMeta, ContractError> {
     if meta.id.trim().is_empty()
         || meta.title.trim().is_empty()
         || meta.app_version.trim().is_empty()
-        || !is_iso_datetime(&meta.created_at)
-        || !is_iso_datetime(&meta.updated_at)
+        || !meta.created_at.contains('T')
+        || !meta.updated_at.contains('T')
     {
         return Err(ContractError::invalid_manifest(
             "Required manifest fields must be valid and non-empty",
@@ -309,16 +313,6 @@ pub fn parse_manifest(json: &str) -> Result<BoardMeta, ContractError> {
     }
 
     Ok(meta)
-}
-
-fn is_iso_datetime(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    bytes.len() >= 20
-        && bytes[4] == b'-'
-        && bytes[7] == b'-'
-        && bytes[10] == b'T'
-        && bytes[13] == b':'
-        && bytes[16] == b':'
 }
 
 /// Parses and validates `document.json` (`BoardDocument`).

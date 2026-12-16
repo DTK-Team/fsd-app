@@ -90,8 +90,7 @@
       "properties": {
         "id": { "type": "string", "minLength": 1 },
         "createdAt": { "type": "string", "format": "date-time" },
-        "label": { "type": ["string", "null"] },
-        "data": { "type": ["string", "null"] }
+        "label": { "type": ["string", "null"] }
       }
     }
   }

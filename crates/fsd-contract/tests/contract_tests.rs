@@ -1,7 +1,7 @@
 use fsd_contract::{
     parse_document, parse_manifest, BoardCommand, BoardDelta, BoardDocument, BoardMeta,
     BoardSnapshot, CursorPoint, DocumentSnapshot, DraggingGhost, EphemeralPayload, ShapeKind,
-    ShapeNode, ShapePropsPatch, ShapeStyle, INVALID_FSD_MESSAGE,
+    ShapeNode, ShapePropsPatch, ShapeStyle, ShapeTransform, INVALID_FSD_MESSAGE,
 };
 
 fn sample_style() -> ShapeStyle {
@@ -62,7 +62,6 @@ fn roundtrip_all_seven_v1_blocks_losslessly() {
             id: "snap-1".to_string(),
             created_at: "2026-12-16T10:00:00Z".to_string(),
             label: Some("Initial wireframe".to_string()),
-            data: None,
         }],
     };
 
@@ -161,12 +160,14 @@ fn roundtrip_board_snapshot_commands_deltas_and_ephemeral() {
             node: sample_node("n1", ShapeKind::Button, 1),
         },
         BoardCommand::CommitTransform {
-            id: "n1".to_string(),
-            x: 150.0,
-            y: 250.0,
-            width: 200.0,
-            height: 44.0,
-            rotation: 15.0,
+            transforms: vec![ShapeTransform {
+                id: "n1".to_string(),
+                x: 150.0,
+                y: 250.0,
+                width: 200.0,
+                height: 44.0,
+                rotation: 15.0,
+            }],
         },
         BoardCommand::UpdateProps {
             id: "n1".to_string(),

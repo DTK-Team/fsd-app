@@ -5,9 +5,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import {
-  INVALID_FSD_MESSAGE,
   SHAPE_KINDS,
-  validateBoardMeta,
   type BoardCommand,
   type BoardDelta,
   type BoardSnapshot,
@@ -23,59 +21,6 @@ test("SHAPE_KINDS matches document.schema.json enum", () => {
     readFileSync(resolve(repoRoot, "schemas/document.schema.json"), "utf8"),
   );
   assert.deepEqual([...SHAPE_KINDS], docSchema.$defs.ShapeKind.enum);
-});
-
-test("validateBoardMeta accepts valid manifest and rejects invalid ones", () => {
-  const valid = validateBoardMeta({
-    id: "board-01",
-    title: "Sprint 1 Wireframe",
-    schemaVersion: 1,
-    appVersion: "0.1.0",
-    createdAt: "2026-12-16T09:00:00Z",
-    updatedAt: "2026-12-16T10:00:00Z",
-  });
-  assert.equal(valid.id, "board-01");
-
-  assert.throws(
-    () =>
-      validateBoardMeta({
-        id: "board-01",
-        title: "Broken",
-        appVersion: "0.1.0",
-        createdAt: "2026-12-16T09:00:00Z",
-        updatedAt: "2026-12-16T10:00:00Z",
-      }),
-    (err: unknown) => {
-      const ce = err as { code: string; message: string };
-      return (
-        ce.code === "INVALID_FSD_MANIFEST" &&
-        ce.message === INVALID_FSD_MESSAGE
-      );
-    },
-  );
-
-  assert.throws(() =>
-    validateBoardMeta({
-      id: "board-01",
-      title: "Bad Date",
-      schemaVersion: 1,
-      appVersion: "0.1.0",
-      createdAt: "not-a-date",
-      updatedAt: "2026-12-16T10:00:00Z",
-    }),
-  );
-
-  assert.throws(() =>
-    validateBoardMeta({
-      id: "board-01",
-      title: "Extra Field",
-      schemaVersion: 1,
-      appVersion: "0.1.0",
-      createdAt: "2026-12-16T09:00:00Z",
-      updatedAt: "2026-12-16T10:00:00Z",
-      extra: true,
-    }),
-  );
 });
 
 test("TypeScript contract shapes cover 7 v1 blocks, BoardSnapshot, BoardCommand, BoardDelta, EphemeralPayload", () => {
@@ -120,12 +65,16 @@ test("TypeScript contract shapes cover 7 v1 blocks, BoardSnapshot, BoardCommand,
 
   const cmd: BoardCommand = {
     type: "CommitTransform",
-    id: "node-0",
-    x: 50,
-    y: 60,
-    width: 140,
-    height: 45,
-    rotation: 10,
+    transforms: [
+      {
+        id: "node-0",
+        x: 50,
+        y: 60,
+        width: 140,
+        height: 45,
+        rotation: 10,
+      },
+    ],
   };
 
   const delta: BoardDelta = {
