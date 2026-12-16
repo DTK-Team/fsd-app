@@ -70,7 +70,10 @@ fn roundtrip_all_seven_v1_blocks_losslessly() {
 
     assert_eq!(parsed, doc);
     assert_eq!(parsed.nodes.len(), 7);
-    assert_eq!(parsed.nodes[5].asset_ref.as_deref(), Some("assets/hero.png"));
+    assert_eq!(
+        parsed.nodes[5].asset_ref.as_deref(),
+        Some("assets/hero.png")
+    );
     assert_eq!(parsed.nodes[0].group_id.as_deref(), Some("grp-header"));
 }
 

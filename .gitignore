@@ -1,3 +1,16 @@
-target/
+# Dependencies & build outputs
 node_modules/
+dist/
+dist-ssr/
+target/
+*.local
+
+# Editor & OS artifacts
 .DS_Store
+Thumbs.db
+*.sw?
+*.swo
+*~.nib
+
+# Tauri generated artifacts
+src-tauri/gen/

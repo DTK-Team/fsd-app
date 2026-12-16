@@ -18,7 +18,7 @@ const repoRoot = resolve(__dirname, "../../..");
 
 test("SHAPE_KINDS matches document.schema.json enum", () => {
   const docSchema = JSON.parse(
-    readFileSync(resolve(repoRoot, "schemas/document.schema.json"), "utf8"),
+    readFileSync(resolve(repoRoot, "schemas/document.schema.json"), "utf8")
   );
   assert.deepEqual([...SHAPE_KINDS], docSchema.$defs.ShapeKind.enum);
 });

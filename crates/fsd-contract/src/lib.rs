@@ -292,8 +292,8 @@ pub struct EphemeralPayload {
 /// Rejects missing `schemaVersion`, version `0`, unknown fields, or empty/malformed metadata
 /// with `INVALID_FSD_MANIFEST` and the user-facing error message.
 pub fn parse_manifest(json: &str) -> Result<BoardMeta, ContractError> {
-    let meta: BoardMeta =
-        serde_json::from_str(json).map_err(|err| ContractError::invalid_manifest(err.to_string()))?;
+    let meta: BoardMeta = serde_json::from_str(json)
+        .map_err(|err| ContractError::invalid_manifest(err.to_string()))?;
 
     if meta.schema_version < CURRENT_SCHEMA_VERSION {
         return Err(ContractError::invalid_manifest(format!(
@@ -317,8 +317,8 @@ pub fn parse_manifest(json: &str) -> Result<BoardMeta, ContractError> {
 
 /// Parses and validates `document.json` (`BoardDocument`).
 pub fn parse_document(json: &str) -> Result<BoardDocument, ContractError> {
-    let doc: BoardDocument =
-        serde_json::from_str(json).map_err(|err| ContractError::invalid_document(err.to_string()))?;
+    let doc: BoardDocument = serde_json::from_str(json)
+        .map_err(|err| ContractError::invalid_document(err.to_string()))?;
 
     for node in &doc.nodes {
         validate_shape_node(node)?;
@@ -329,7 +329,9 @@ pub fn parse_document(json: &str) -> Result<BoardDocument, ContractError> {
 
 fn validate_shape_node(node: &ShapeNode) -> Result<(), ContractError> {
     if node.id.trim().is_empty() {
-        return Err(ContractError::invalid_document("ShapeNode.id must not be empty"));
+        return Err(ContractError::invalid_document(
+            "ShapeNode.id must not be empty",
+        ));
     }
     if node.width < 0.0 || node.height < 0.0 {
         return Err(ContractError::invalid_document(format!(
@@ -337,7 +339,8 @@ fn validate_shape_node(node: &ShapeNode) -> Result<(), ContractError> {
             node.id
         )));
     }
-    if node.style.stroke_width < 0.0 || node.style.border_radius < 0.0 || node.style.font_size < 1.0 {
+    if node.style.stroke_width < 0.0 || node.style.border_radius < 0.0 || node.style.font_size < 1.0
+    {
         return Err(ContractError::invalid_document(format!(
             "ShapeNode '{}' has invalid style metrics",
             node.id

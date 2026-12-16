@@ -1,0 +1,151 @@
+import {
+  CURRENT_SCHEMA_VERSION,
+  type BoardCommand,
+  type BoardDelta,
+  type BoardMeta,
+  type BoardSnapshot,
+  type ShapeNode,
+  type ShapeTransform,
+} from "@drawteam/contract";
+import type {
+  BackendAdapter,
+  BoardDeltaListener,
+  EphemeralListener,
+  Unsubscribe,
+} from "./backendAdapter";
+
+const DEFAULT_BOARD_ID = "board-starter";
+
+function createStarterSnapshot(): BoardSnapshot {
+  const now = new Date().toISOString();
+  return {
+    meta: {
+      id: DEFAULT_BOARD_ID,
+      title: "Starter Wireframe",
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      appVersion: "0.1.0",
+      createdAt: now,
+      updatedAt: now,
+    },
+    nodes: [],
+    snapshots: [],
+  };
+}
+
+function applyCommand(nodes: ShapeNode[], command: BoardCommand): ShapeNode[] {
+  switch (command.type) {
+    case "CreateShape":
+      return [...nodes, command.node];
+    case "CommitTransform": {
+      const byId = new Map<string, ShapeTransform>(
+        command.transforms.map((item) => [item.id, item])
+      );
+      return nodes.map((item) => {
+        const next = byId.get(item.id);
+        return next
+          ? {
+              ...item,
+              x: next.x,
+              y: next.y,
+              width: next.width,
+              height: next.height,
+              rotation: next.rotation,
+            }
+          : item;
+      });
+    }
+    case "UpdateProps":
+      return nodes.map((item) =>
+        item.id === command.id
+          ? {
+              ...item,
+              name: command.patch.name ?? item.name,
+              locked: command.patch.locked ?? item.locked,
+              visible: command.patch.visible ?? item.visible,
+              text: command.patch.text !== undefined ? command.patch.text : item.text,
+              assetRef:
+                command.patch.assetRef !== undefined ? command.patch.assetRef : item.assetRef,
+              style: command.patch.style ? { ...item.style, ...command.patch.style } : item.style,
+            }
+          : item
+      );
+    case "DeleteShapes": {
+      const targets = new Set(command.ids);
+      return nodes.filter((item) => !targets.has(item.id));
+    }
+    case "ReorderLayer":
+      return nodes.map((item) =>
+        item.id === command.id ? { ...item, zIndex: command.zIndex } : item
+      );
+    case "Group": {
+      const targets = new Set(command.ids);
+      const groupId = command.groupId ?? `group-${Date.now()}`;
+      return nodes.map((item) => (targets.has(item.id) ? { ...item, groupId } : item));
+    }
+    case "Ungroup":
+      return nodes.map((item) =>
+        item.groupId === command.groupId ? { ...item, groupId: null } : item
+      );
+  }
+}
+
+export class MockAdapter implements BackendAdapter {
+  readonly mode = "mock" as const;
+  private readonly snapshots = new Map<string, BoardSnapshot>();
+  private readonly deltaListeners = new Set<BoardDeltaListener>();
+  private readonly ephemeralListeners = new Set<EphemeralListener>();
+
+  constructor(initial?: BoardSnapshot) {
+    const starter = initial ?? createStarterSnapshot();
+    this.snapshots.set(starter.meta.id, starter);
+  }
+
+  async listBoards(): Promise<BoardMeta[]> {
+    return Array.from(this.snapshots.values()).map((snap) => snap.meta);
+  }
+
+  async openBoard(boardId: string): Promise<BoardSnapshot> {
+    const existing = this.snapshots.get(boardId);
+    if (!existing) {
+      throw new Error(`Board not found: ${boardId}`);
+    }
+    return existing;
+  }
+
+  async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
+    const current = await this.openBoard(boardId);
+    const nextNodes = applyCommand(current.nodes, command);
+    const updated: BoardSnapshot = {
+      ...current,
+      meta: {
+        ...current.meta,
+        updatedAt: new Date().toISOString(),
+      },
+      nodes: nextNodes,
+    };
+    this.snapshots.set(boardId, updated);
+    const delta: BoardDelta = {
+      added: command.type === "CreateShape" ? [command.node] : [],
+      updated: command.type === "CreateShape" || command.type === "DeleteShapes" ? [] : nextNodes,
+      removedIds: command.type === "DeleteShapes" ? command.ids : [],
+    };
+    for (const listener of this.deltaListeners) {
+      listener(delta);
+    }
+    return updated;
+  }
+
+  async subscribeDelta(_boardId: string, listener: BoardDeltaListener): Promise<Unsubscribe> {
+    this.deltaListeners.add(listener);
+    return () => {
+      this.deltaListeners.delete(listener);
+    };
+  }
+
+  async subscribeEphemeral(_boardId: string, listener: EphemeralListener): Promise<Unsubscribe> {
+    this.ephemeralListeners.add(listener);
+    return () => {
+      this.ephemeralListeners.delete(listener);
+    };
+  }
+}

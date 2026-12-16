@@ -1,0 +1,18 @@
+[package]
+name = "drawteam-fsd-app"
+version = "0.1.0"
+description = "DrawTeam (FSD) local-first & P2P collaborative wireframe desktop app"
+edition = "2021"
+
+[lib]
+name = "drawteam_fsd_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+fsd-contract = { path = "../crates/fsd-contract" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tauri = { version = "2", features = [] }
