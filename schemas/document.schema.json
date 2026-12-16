@@ -1,0 +1,98 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://drawteam.local/schemas/document.schema.json",
+  "title": "BoardDocument (document.json)",
+  "description": "Persistent canvas document stored in document.json inside a .fsd archive.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["nodes", "snapshots"],
+  "properties": {
+    "nodes": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/ShapeNode" }
+    },
+    "snapshots": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/DocumentSnapshot" }
+    }
+  },
+  "$defs": {
+    "ShapeKind": {
+      "type": "string",
+      "enum": [
+        "frame",
+        "rect",
+        "text",
+        "button",
+        "input",
+        "image",
+        "navbar"
+      ]
+    },
+    "ShapeStyle": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "strokeWidth",
+        "borderRadius",
+        "fontSize",
+        "opacity"
+      ],
+      "properties": {
+        "fill": { "type": ["string", "null"] },
+        "stroke": { "type": ["string", "null"] },
+        "strokeWidth": { "type": "number", "minimum": 0 },
+        "borderRadius": { "type": "number", "minimum": 0 },
+        "fontSize": { "type": "number", "minimum": 1 },
+        "color": { "type": ["string", "null"] },
+        "opacity": { "type": "number", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "ShapeNode": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "x",
+        "y",
+        "width",
+        "height",
+        "rotation",
+        "zIndex",
+        "style",
+        "locked",
+        "visible",
+        "name"
+      ],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "kind": { "$ref": "#/$defs/ShapeKind" },
+        "x": { "type": "number" },
+        "y": { "type": "number" },
+        "width": { "type": "number", "minimum": 0 },
+        "height": { "type": "number", "minimum": 0 },
+        "rotation": { "type": "number", "default": 0 },
+        "zIndex": { "type": "integer" },
+        "style": { "$ref": "#/$defs/ShapeStyle" },
+        "locked": { "type": "boolean" },
+        "visible": { "type": "boolean" },
+        "groupId": { "type": ["string", "null"] },
+        "name": { "type": "string" },
+        "text": { "type": ["string", "null"] },
+        "assetRef": { "type": ["string", "null"] }
+      }
+    },
+    "DocumentSnapshot": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "createdAt"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "label": { "type": ["string", "null"] },
+        "data": { "type": ["string", "null"] }
+      }
+    }
+  }
+}

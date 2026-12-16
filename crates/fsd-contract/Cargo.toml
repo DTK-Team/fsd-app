@@ -1,0 +1,9 @@
+[package]
+name = "fsd-contract"
+version = "0.1.0"
+edition = "2021"
+description = "Shared Data Contract & Schema types for DrawTeam (.fsd manifest, document, commands, deltas, and ephemeral payloads)"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

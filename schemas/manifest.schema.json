@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://drawteam.local/schemas/manifest.schema.json",
+  "title": "BoardMeta (manifest.json)",
+  "description": "Metadata for a .fsd board archive, stored in manifest.json for fast Home screen listing.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "title",
+    "schemaVersion",
+    "appVersion",
+    "createdAt",
+    "updatedAt"
+  ],
+  "properties": {
+    "id": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Unique board identifier."
+    },
+    "title": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Display title of the board."
+    },
+    "schemaVersion": {
+      "type": "integer",
+      "minimum": 1,
+      "description": "FSD data contract schema version."
+    },
+    "appVersion": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Application version that last wrote this manifest."
+    },
+    "createdAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO-8601 creation timestamp."
+    },
+    "updatedAt": {
+      "type": "string",
+      "format": "date-time",
+      "description": "ISO-8601 last-modified timestamp."
+    }
+  }
+}

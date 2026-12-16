@@ -1,0 +1,359 @@
+use serde::{Deserialize, Serialize};
+use std::fmt;
+
+/// Error message required by DRA-3 AC2 when a `.fsd` manifest is invalid or corrupted.
+pub const INVALID_FSD_MESSAGE: &str = "Tệp .fsd không hợp lệ hoặc bị hỏng cấu trúc!";
+
+/// Minimum supported `schemaVersion` for `.fsd` manifests.
+pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+
+/// Machine-readable contract validation error returned to Tauri IPC callers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContractError {
+    pub code: &'static str,
+    pub message: &'static str,
+    pub detail: String,
+}
+
+impl ContractError {
+    pub fn invalid_manifest(detail: impl Into<String>) -> Self {
+        Self {
+            code: "INVALID_FSD_MANIFEST",
+            message: INVALID_FSD_MESSAGE,
+            detail: detail.into(),
+        }
+    }
+
+    pub fn invalid_document(detail: impl Into<String>) -> Self {
+        Self {
+            code: "INVALID_FSD_DOCUMENT",
+            message: INVALID_FSD_MESSAGE,
+            detail: detail.into(),
+        }
+    }
+}
+
+impl fmt::Display for ContractError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "[{}] {}: {}", self.code, self.message, self.detail)
+    }
+}
+
+impl std::error::Error for ContractError {}
+
+/// Supported v1 wireframe block kinds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ShapeKind {
+    Frame,
+    Rect,
+    Text,
+    Button,
+    Input,
+    Image,
+    Navbar,
+}
+
+/// Visual styling properties shared across all v1 `ShapeNode` variants.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShapeStyle {
+    #[serde(default)]
+    pub fill: Option<String>,
+    #[serde(default)]
+    pub stroke: Option<String>,
+    pub stroke_width: f64,
+    pub border_radius: f64,
+    pub font_size: f64,
+    #[serde(default)]
+    pub color: Option<String>,
+    pub opacity: f64,
+}
+
+/// A single flat wireframe node rendered on Konva and stored in `document.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ShapeNode {
+    pub id: String,
+    pub kind: ShapeKind,
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    #[serde(default)]
+    pub rotation: f64,
+    pub z_index: i32,
+    pub style: ShapeStyle,
+    pub locked: bool,
+    pub visible: bool,
+    #[serde(default)]
+    pub group_id: Option<String>,
+    pub name: String,
+    #[serde(default)]
+    pub text: Option<String>,
+    #[serde(default)]
+    pub asset_ref: Option<String>,
+}
+
+/// Lightweight board metadata stored in `manifest.json` for fast Home listing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoardMeta {
+    pub id: String,
+    pub title: String,
+    pub schema_version: u32,
+    pub app_version: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Saved point-in-time snapshot entry inside `document.json`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct DocumentSnapshot {
+    pub id: String,
+    pub created_at: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub data: Option<String>,
+}
+
+/// Persistent canvas content stored in `document.json`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BoardDocument {
+    pub nodes: Vec<ShapeNode>,
+    pub snapshots: Vec<DocumentSnapshot>,
+}
+
+/// Full runtime IPC payload sent from Rust to Vue when opening a board.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardSnapshot {
+    pub meta: BoardMeta,
+    pub nodes: Vec<ShapeNode>,
+    pub snapshots: Vec<DocumentSnapshot>,
+}
+
+fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
+where
+    T: Deserialize<'de>,
+    D: serde::Deserializer<'de>,
+{
+    Deserialize::deserialize(deserializer).map(Some)
+}
+
+/// Partial style patch used by `ShapePropsPatch`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapeStylePatch {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub fill: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub stroke: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_width: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub border_radius: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub color: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opacity: Option<f64>,
+}
+
+/// Partial property patch used by `BoardCommand::UpdateProps`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ShapePropsPatch {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub style: Option<ShapeStylePatch>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub locked: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub visible: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub text: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub asset_ref: Option<Option<String>>,
+}
+
+/// Durable state mutations dispatched from Vue to the Rust command dispatcher.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "PascalCase")]
+pub enum BoardCommand {
+    #[serde(rename_all = "camelCase")]
+    CreateShape { node: ShapeNode },
+    #[serde(rename_all = "camelCase")]
+    CommitTransform {
+        id: String,
+        x: f64,
+        y: f64,
+        width: f64,
+        height: f64,
+        rotation: f64,
+    },
+    #[serde(rename_all = "camelCase")]
+    UpdateProps { id: String, patch: ShapePropsPatch },
+    #[serde(rename_all = "camelCase")]
+    DeleteShapes { ids: Vec<String> },
+    #[serde(rename_all = "camelCase")]
+    ReorderLayer { id: String, z_index: i32 },
+    #[serde(rename_all = "camelCase")]
+    Group {
+        ids: Vec<String>,
+        #[serde(default)]
+        group_id: Option<String>,
+    },
+    #[serde(rename_all = "camelCase")]
+    Ungroup { group_id: String },
+}
+
+/// Incremental state delta emitted from Rust to Vue during runtime sync.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BoardDelta {
+    #[serde(default)]
+    pub added: Vec<ShapeNode>,
+    #[serde(default)]
+    pub updated: Vec<ShapeNode>,
+    #[serde(default)]
+    pub removed_ids: Vec<String>,
+}
+
+/// 2D pointer coordinates for ephemeral peer presence.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CursorPoint {
+    pub x: f64,
+    pub y: f64,
+}
+
+/// Lightweight drag preview broadcast over P2P before `CommitTransform`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DraggingGhost {
+    pub id: String,
+    pub x: f64,
+    pub y: f64,
+    #[serde(default)]
+    pub width: Option<f64>,
+    #[serde(default)]
+    pub height: Option<f64>,
+    #[serde(default)]
+    pub rotation: Option<f64>,
+}
+
+/// Transient peer presence state emitted to Vue without persistence.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EphemeralPayload {
+    pub peer_id: String,
+    pub peer_name: String,
+    #[serde(default)]
+    pub cursor: Option<CursorPoint>,
+    #[serde(default)]
+    pub selected_ids: Vec<String>,
+    #[serde(default)]
+    pub dragging_ghost: Option<Vec<DraggingGhost>>,
+}
+
+/// Parses and validates `manifest.json` (`BoardMeta`).
+///
+/// Rejects missing `schemaVersion`, version `0`, unknown fields, or empty/malformed metadata
+/// with `INVALID_FSD_MANIFEST` and the user-facing error message.
+pub fn parse_manifest(json: &str) -> Result<BoardMeta, ContractError> {
+    let meta: BoardMeta =
+        serde_json::from_str(json).map_err(|err| ContractError::invalid_manifest(err.to_string()))?;
+
+    if meta.schema_version < CURRENT_SCHEMA_VERSION {
+        return Err(ContractError::invalid_manifest(format!(
+            "schemaVersion must be >= {CURRENT_SCHEMA_VERSION}, got {}",
+            meta.schema_version
+        )));
+    }
+    if meta.id.trim().is_empty()
+        || meta.title.trim().is_empty()
+        || meta.app_version.trim().is_empty()
+        || !is_iso_datetime(&meta.created_at)
+        || !is_iso_datetime(&meta.updated_at)
+    {
+        return Err(ContractError::invalid_manifest(
+            "Required manifest fields must be valid and non-empty",
+        ));
+    }
+
+    Ok(meta)
+}
+
+fn is_iso_datetime(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    bytes.len() >= 20
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes[10] == b'T'
+        && bytes[13] == b':'
+        && bytes[16] == b':'
+}
+
+/// Parses and validates `document.json` (`BoardDocument`).
+pub fn parse_document(json: &str) -> Result<BoardDocument, ContractError> {
+    let doc: BoardDocument =
+        serde_json::from_str(json).map_err(|err| ContractError::invalid_document(err.to_string()))?;
+
+    for node in &doc.nodes {
+        validate_shape_node(node)?;
+    }
+
+    Ok(doc)
+}
+
+fn validate_shape_node(node: &ShapeNode) -> Result<(), ContractError> {
+    if node.id.trim().is_empty() {
+        return Err(ContractError::invalid_document("ShapeNode.id must not be empty"));
+    }
+    if node.width < 0.0 || node.height < 0.0 {
+        return Err(ContractError::invalid_document(format!(
+            "ShapeNode '{}' has negative dimensions",
+            node.id
+        )));
+    }
+    if node.style.stroke_width < 0.0 || node.style.border_radius < 0.0 || node.style.font_size < 1.0 {
+        return Err(ContractError::invalid_document(format!(
+            "ShapeNode '{}' has invalid style metrics",
+            node.id
+        )));
+    }
+    if !(0.0..=1.0).contains(&node.style.opacity) {
+        return Err(ContractError::invalid_document(format!(
+            "ShapeNode '{}' opacity must be between 0.0 and 1.0",
+            node.id
+        )));
+    }
+    Ok(())
+}
