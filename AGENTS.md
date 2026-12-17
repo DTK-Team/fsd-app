@@ -38,3 +38,11 @@ Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `doc
 ### Data Contract (Single Source of Truth)
 
 Shared `.fsd` schemas and IPC contracts live in `schemas/` (`manifest.schema.json`, `document.schema.json`), `crates/fsd-contract/` (Rust `serde`), and `packages/contract/` (TypeScript types). Frontend and backend must import from these contracts instead of redefining duplicate types.
+
+### Module Ownership (Conflict Avoidance)
+
+Keep `src/App.vue` and `src-tauri/src/lib.rs` thin (wiring only) and place feature code in each owner's directory:
+- **Văn Đạt**: `crates/fsd-contract/`, `src-tauri/src/storage/`, `.github/workflows/`
+- **Minh Khoa**: `src/components/canvas/`, `src/composables/`
+- **Thư Lâm**: `src/components/shell/`, `src/components/toolbar/`, `src/components/inspector/`, `src/stores/`
+- **Chí Trọng**: `src-tauri/src/crdt/`, `src-tauri/src/p2p/`
