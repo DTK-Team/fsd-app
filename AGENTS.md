@@ -6,7 +6,7 @@
 - **MVP v1 in-scope**:
   - 7 components only: `frame`, `rect`, `text`, `button`, `input`, `image`, `navbar`.
   - Local-first storage (offline-capable, crash-safe), `.fsd` ZIP export/import (`manifest.json` with `schemaVersion`, `document.json`, `assets/`).
-  - P2P Room/Mesh + CRDT sync (no central server, `joinCode` auth/discovery, `Can view` / `Can edit` roles, cursor `< 100ms` / data `< 1s` / LAN `< 50ms`).
+  - **Team Space** (a shared folder containing multiple `.fsd` files) + P2P Room/Mesh (`iroh`) + CRDT sync (`loro` with Shallow Snapshot and a GitHub-style Diff View for conflicts), `joinCode` auth/discovery, folder-level `Can view` / `Can edit` roles, cursor `< 100ms` / data `< 1s` / LAN `< 50ms`.
   - Vietnamese IME (`Telex` / `VNI`), Hybrid Undo/Redo + Snapshot history, PDF export, Dark Mode, Tauri Updater (`minisign`).
 - **Out of scope for v1**: `select`, `checkbox`, `sidebar`, `table`, `line`, MCP server, mobile, Linux/macOS Intel, paid code signing. Target platforms: Windows & macOS Apple Silicon.
 
@@ -38,3 +38,9 @@ Single-context layout (`GLOSSARY.md` and `docs/adr/` at the repo root). See `doc
 ### Data Contract (Single Source of Truth)
 
 Shared `.fsd` schemas and IPC contracts live in `schemas/` (`manifest.schema.json`, `document.schema.json`), `crates/fsd-contract/` (Rust `serde`), and `packages/contract/` (TypeScript types). Frontend and backend must import from these contracts instead of redefining duplicate types.
+
+### Architecture & Tech Stack
+
+- **Frontend**: `Vue 3 + Konva (vue-konva)`, `shadcn-vue`, `Tailwind CSS`, `BackendAdapter` (`TauriAdapter` / `MockAdapter`), `tauri-specta` type-safe IPC bindings.
+- **Backend & Sync**: Rust (`Tauri v2`), `loro` (`LoroMap` + `LoroMovableList` + `Shallow Snapshot`), `iroh` (P2P QUIC + Dynamic Introducer), atomic file-based storage, `Export PDF` (selected, specific wireframes, or all).
+- **Internal team specs**: Indexed in `docs/agents/issue-tracker.md`.

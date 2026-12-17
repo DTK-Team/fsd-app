@@ -4,6 +4,7 @@ dist/
 dist-ssr/
 target/
 *.local
+plans/
 
 # Editor & OS artifacts
 .DS_Store
