@@ -4,7 +4,7 @@ import type Konva from "konva";
 import type { Context } from "konva/lib/Context";
 import type { Shape } from "konva/lib/Shape";
 import type { VueKonvaRef } from "vue-konva";
-import { SHAPE_KINDS, type ShapeKind } from "@drawteam/contract";
+import { SHAPE_KINDS, type ShapeKind, type ShapeNode } from "@drawteam/contract";
 import type { BackendAdapter } from "../../adapters/backendAdapter";
 import { useBoard } from "../../composables/useBoard";
 import { useSelection } from "../../composables/useSelection";
@@ -15,7 +15,8 @@ import { useEditGuard } from "../../composables/useEditGuard";
 import { useLayerOrder } from "../../composables/useLayerOrder";
 import { useMarquee } from "../../composables/useMarquee";
 import { useNodeTransform } from "../../composables/useNodeTransform";
-import { createNode } from "../../lib/canvas/defaults";
+import { createNode, DEFAULT_SIZE } from "../../lib/canvas/defaults";
+import { findContainedNodes } from "../../lib/canvas/frame";
 import {
   CANVAS_COLORS,
   DRAG_DATA_TYPE,
@@ -169,9 +170,55 @@ function viewCenterWorld() {
   return { x: (stage.width() / 2 - stage.x()) / s, y: (stage.height() / 2 - stage.y()) / s };
 }
 
-async function createShapeAt(kind: ShapeKind, point = viewCenterWorld()) {
+/** Vị trí đặt khối mới (góc trên-trái) trong frame đang chọn: giữa phần frame đang nhìn thấy, kẹp trong frame. */
+function pointInsideFrame(frame: ShapeNode, kind: ShapeKind) {
+  const stage = getStage();
+  const size = DEFAULT_SIZE[kind];
+  const s = stage?.scaleX() ?? 1;
+  const view = stage
+    ? {
+        x0: -stage.x() / s,
+        y0: -stage.y() / s,
+        x1: (stage.width() - stage.x()) / s,
+        y1: (stage.height() - stage.y()) / s,
+      }
+    : { x0: frame.x, y0: frame.y, x1: frame.x + frame.width, y1: frame.y + frame.height };
+  const left = Math.max(frame.x, view.x0);
+  const right = Math.min(frame.x + frame.width, view.x1);
+  const top = Math.max(frame.y, view.y0);
+  const bottom = Math.min(frame.y + frame.height, view.y1);
+  // Frame nằm ngoài vùng nhìn: dùng chính frame.
+  const visible = left < right && top < bottom;
+  const cx = visible ? (left + right) / 2 : frame.x + frame.width / 2;
+  const cy = visible ? (top + bottom) / 2 : frame.y + frame.height / 2;
+  const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
+  return {
+    x: clamp(cx - size.width / 2, frame.x, frame.x + frame.width - size.width),
+    y: clamp(cy - size.height / 2, frame.y, frame.y + frame.height - size.height),
+  };
+}
+
+/**
+ * Frame đang làm việc: frame đang chọn, hoặc frame chứa khối đang chọn (để click liên tiếp vẫn vào cùng frame).
+ * Frame khóa bị bỏ qua; frame mới thì không lồng vào frame.
+ */
+function activeFrame(): ShapeNode | null {
+  const frames = board.sorted.value.filter((n) => n.kind === "frame" && !n.locked).reverse();
+  for (const id of selection.ids.value) {
+    const node = board.nodes.value.get(id);
+    if (!node) continue;
+    if (node.kind === "frame") return node.locked ? null : node;
+    const host = frames.find((f) => findContainedNodes(f, [node]).length > 0);
+    if (host) return host;
+  }
+  return null;
+}
+
+async function createShapeAt(kind: ShapeKind, point?: { x: number; y: number }) {
   if (!guard.ensureCanEdit()) return null;
-  const node = createNode(kind, point, board.nodes.value.values());
+  const frame = !point && kind !== "frame" ? activeFrame() : null;
+  const target = point ?? (frame ? pointInsideFrame(frame, kind) : viewCenterWorld());
+  const node = createNode(kind, target, board.nodes.value.values());
   await board.dispatch({ type: "CreateShape", node });
   selection.select([node.id]);
   return node;
