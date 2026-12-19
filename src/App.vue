@@ -2,18 +2,15 @@
 import { onMounted, ref } from "vue";
 import CanvasStage from "./components/canvas/CanvasStage.vue";
 import { DRAG_DATA_TYPE } from "./lib/canvas/tokens";
-import { createSampleSnapshot } from "./lib/canvas/sample";
 import { SHAPE_KINDS, type BoardMeta, type ShapeKind } from "@drawteam/contract";
-import { MockAdapter } from "./adapters/mockAdapter";
+import { PersistedMockAdapter } from "./lib/canvas/persistedMockAdapter";
 import { TauriAdapter } from "./adapters/tauriAdapter";
 import type { BackendAdapter } from "./adapters/backendAdapter";
 
 const hasTauriRuntime = Boolean(
   (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke
 );
-const adapter: BackendAdapter = hasTauriRuntime
-  ? new TauriAdapter()
-  : new MockAdapter(import.meta.env.DEV ? createSampleSnapshot(20) : undefined);
+const adapter: BackendAdapter = hasTauriRuntime ? new TauriAdapter() : new PersistedMockAdapter();
 
 const boards = ref<BoardMeta[]>([]);
 const errorMessage = ref<string | null>(null);
