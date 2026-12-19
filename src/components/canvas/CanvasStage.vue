@@ -20,7 +20,6 @@ import { findContainedNodes } from "../../lib/canvas/frame";
 import {
   CANVAS_COLORS,
   DRAG_DATA_TYPE,
-  GRID_DOT_SIZE_PX,
   GRID_MIN_SCREEN_SPACING,
   GRID_SIZE,
 } from "../../lib/canvas/tokens";
@@ -68,10 +67,12 @@ const transform = useNodeTransform({
   notify: guard.notify,
 });
 
-// ---------- Lưới chấm (chỉ vẽ phần nhìn thấy, không tạo node) ----------
+// ---------- Lưới đường kẻ (chỉ vẽ phần nhìn thấy, không tạo node) ----------
 const gridConfig = computed(() => ({
   listening: false,
-  fill: CANVAS_COLORS.gridDot,
+  stroke: CANVAS_COLORS.gridLine,
+  strokeWidth: 1,
+  strokeScaleEnabled: false, // nét luôn 1px màn hình
   visible: viewport.gridVisible.value,
   sceneFunc(ctx: Context, shape: Shape) {
     const stage = getStage();
@@ -81,14 +82,18 @@ const gridConfig = computed(() => ({
     const y0 = -stage.y() / s;
     const x1 = x0 + stage.width() / s;
     const y1 = y0 + stage.height() / s;
-    // Thưa dần khi thu nhỏ để chấm không dày đặc.
+    // Thưa dần khi thu nhỏ để các đường không dày đặc.
     const step = GRID_SIZE * Math.max(1, Math.ceil(GRID_MIN_SCREEN_SPACING / (GRID_SIZE * s)));
-    const dot = GRID_DOT_SIZE_PX / s; // kích thước chấm không đổi theo zoom
     ctx.beginPath();
     for (let x = Math.floor(x0 / step) * step; x < x1; x += step) {
-      for (let y = Math.floor(y0 / step) * step; y < y1; y += step) ctx.rect(x, y, dot, dot);
+      ctx.moveTo(x, y0);
+      ctx.lineTo(x, y1);
     }
-    ctx.fillShape(shape);
+    for (let y = Math.floor(y0 / step) * step; y < y1; y += step) {
+      ctx.moveTo(x0, y);
+      ctx.lineTo(x1, y);
+    }
+    ctx.strokeShape(shape);
   },
 }));
 
