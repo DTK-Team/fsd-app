@@ -13,7 +13,7 @@ export const NODE_COLORS = {
 /** Màu vỏ canvas (nền, lưới, viền chọn, nhãn); theo theme của app. */
 export const CANVAS_COLORS = {
   background: "#F4F4F5",
-  gridDot: "#D4D4D8",
+  gridDot: "#A1A1AA",
   accent: "#2563EB",
   accentFill: "rgba(37, 99, 235, 0.08)",
   danger: "#DC2626",
@@ -21,6 +21,7 @@ export const CANVAS_COLORS = {
 } as const;
 
 export const GRID_SIZE = 10; // đề xuất theo PDF "10 pt"
+export const GRID_DOT_SIZE_PX = 2; // đường kính chấm theo px màn hình
 export const GRID_MIN_SCREEN_SPACING = 8; // px màn hình tối thiểu giữa hai chấm
 export const ZOOM_MIN = 0.1;
 export const ZOOM_MAX = 8;

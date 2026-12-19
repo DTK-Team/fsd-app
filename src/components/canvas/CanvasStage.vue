@@ -20,6 +20,7 @@ import { findContainedNodes } from "../../lib/canvas/frame";
 import {
   CANVAS_COLORS,
   DRAG_DATA_TYPE,
+  GRID_DOT_SIZE_PX,
   GRID_MIN_SCREEN_SPACING,
   GRID_SIZE,
 } from "../../lib/canvas/tokens";
@@ -82,7 +83,7 @@ const gridConfig = computed(() => ({
     const y1 = y0 + stage.height() / s;
     // Thưa dần khi thu nhỏ để chấm không dày đặc.
     const step = GRID_SIZE * Math.max(1, Math.ceil(GRID_MIN_SCREEN_SPACING / (GRID_SIZE * s)));
-    const dot = 1 / s; // chấm luôn ~1px màn hình
+    const dot = GRID_DOT_SIZE_PX / s; // kích thước chấm không đổi theo zoom
     ctx.beginPath();
     for (let x = Math.floor(x0 / step) * step; x < x1; x += step) {
       for (let y = Math.floor(y0 / step) * step; y < y1; y += step) ctx.rect(x, y, dot, dot);
