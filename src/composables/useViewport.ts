@@ -8,11 +8,51 @@ export function isEditableTarget(target: EventTarget | null): boolean {
 }
 
 /** Pan/zoom thao tác thẳng trên stage; chỉ `scale` được đồng bộ sang Vue (qua rAF). */
-export function useViewport(getStage: () => Konva.Stage | null) {
+interface SavedViewport {
+  x: number;
+  y: number;
+  scale: number;
+}
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+export function useViewport(getStage: () => Konva.Stage | null, storageKey: string) {
   const scale = ref(1);
   const gridVisible = ref(true);
   const spaceHeld = ref(false);
   let rafId = 0;
+
+  /** Lưu góc nhìn (cá nhân, chỉ trên máy này) để F5 không bị reset zoom/pan. */
+  function persist() {
+    const stage = getStage();
+    if (!stage) return;
+    const saved: SavedViewport = { x: stage.x(), y: stage.y(), scale: stage.scaleX() };
+    try {
+      localStorage.setItem(storageKey, JSON.stringify(saved));
+    } catch {
+      // localStorage bị chặn/đầy: bỏ qua, góc nhìn chỉ không được nhớ.
+    }
+  }
+
+  function restore() {
+    const stage = getStage();
+    if (!stage) return;
+    try {
+      const raw = localStorage.getItem(storageKey);
+      const saved: Partial<SavedViewport> | null = raw ? JSON.parse(raw) : null;
+      if (!isFiniteNumber(saved?.x) || !isFiniteNumber(saved?.y) || !isFiniteNumber(saved?.scale)) {
+        return;
+      }
+      const next = clamp(saved.scale);
+      stage.scale({ x: next, y: next });
+      stage.position({ x: saved.x, y: saved.y });
+      stage.batchDraw();
+      scale.value = next;
+    } catch {
+      // dữ liệu hỏng: dùng góc nhìn mặc định
+    }
+  }
 
   function syncScale() {
     if (rafId) return;
@@ -20,6 +60,7 @@ export function useViewport(getStage: () => Konva.Stage | null) {
       rafId = 0;
       const stage = getStage();
       if (stage) scale.value = stage.scaleX();
+      persist();
     });
   }
 
@@ -97,5 +138,16 @@ export function useViewport(getStage: () => Konva.Stage | null) {
     cancelAnimationFrame(rafId);
   });
 
-  return { scale, gridVisible, spaceHeld, onWheel, zoomTo, zoomIn, zoomOut, resetView };
+  return {
+    scale,
+    gridVisible,
+    spaceHeld,
+    restore,
+    persist,
+    onWheel,
+    zoomTo,
+    zoomIn,
+    zoomOut,
+    resetView,
+  };
 }

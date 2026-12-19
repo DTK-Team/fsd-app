@@ -53,7 +53,7 @@ const nodeById = (id: string) =>
 
 const board = useBoard(props.adapter, props.boardId);
 const selection = useSelection(board.nodes);
-const viewport = useViewport(getStage);
+const viewport = useViewport(getStage, `fsd.viewport.${props.boardId}`);
 const clipboard = useClipboard(board, selection);
 const guard = useEditGuard(() => props.canEdit);
 const layerOrder = useLayerOrder(board, selection, guard.ensureCanEdit);
@@ -157,6 +157,17 @@ function onMouseDown(e: Konva.KonvaEventObject<MouseEvent>) {
 function onMouseUp() {
   if (narrowOnClickId && !transform.wasDragged()) selection.select([narrowOnClickId]);
   narrowOnClickId = null;
+}
+
+// Stage chỉ được tạo khi đã biết kích thước vùng chứa: khôi phục góc nhìn ngay lần đầu có stage.
+const stopRestoreWatch = watch(stageRef, (ref) => {
+  if (!ref) return;
+  viewport.restore();
+  stopRestoreWatch();
+});
+
+function onStageDragEnd(e: Konva.KonvaEventObject<DragEvent>) {
+  if (e.target === getStage()) viewport.persist(); // pan xong thì lưu góc nhìn
 }
 
 function onStageDragMove(e: Konva.KonvaEventObject<DragEvent>) {
@@ -361,6 +372,7 @@ defineExpose({
       @mousemove="marqueeTool.update"
       @mouseup="onMouseUp"
       @dragmove="onStageDragMove"
+      @dragend="onStageDragEnd"
       @contextmenu="onContextMenu"
     >
       <v-layer :config="{ listening: false }">
