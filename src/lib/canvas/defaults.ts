@@ -44,7 +44,7 @@ const C = NODE_COLORS;
 
 const KIND_STYLE: Record<ShapeKind, ShapeStyle> = {
   frame: { ...BASE_STYLE, fill: C.background, stroke: C.border, strokeWidth: 1 },
-  rect: { ...BASE_STYLE, fill: C.background, stroke: C.text, strokeWidth: 1.5, borderRadius: 0 },
+  rect: { ...BASE_STYLE, fill: C.background, stroke: C.text, strokeWidth: 1, borderRadius: 0 },
   text: { ...BASE_STYLE, fontSize: 16 },
   button: { ...BASE_STYLE, fill: C.primary, color: C.onPrimary, borderRadius: 6 },
   input: {
