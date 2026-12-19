@@ -11,7 +11,6 @@ const props = defineProps<{ node: ShapeNode; draggable: boolean }>();
 const FRAME_LABEL_FONT_SIZE = 12;
 const FRAME_LABEL_OFFSET_Y = -18;
 const TEXT_PADDING = 12;
-const IMAGE_LABEL_FONT_SIZE = 12;
 
 const groupRef = ref<VueKonvaRef<Konva.Group> | null>(null);
 const boxRef = ref<VueKonvaRef<Konva.Rect> | null>(null);
@@ -82,25 +81,30 @@ const frameLabelConfig = computed(() => ({
   perfectDrawEnabled: false,
 }));
 
-// TODO(DRA-4): tải ảnh thật từ assetRef qua adapter; hiện luôn vẽ khung xám + nhãn "image".
-const imageLabelConfig = computed(() => ({
-  text: "image",
-  width: props.node.width,
-  height: props.node.height,
-  align: "center",
-  verticalAlign: "middle",
-  fontSize: IMAGE_LABEL_FONT_SIZE,
-  fill: NODE_COLORS.textMuted,
-  listening: false,
-  perfectDrawEnabled: false,
-}));
+// TODO(DRA-4): tải ảnh thật từ assetRef qua adapter; hiện vẽ khung kèm hai đường chéo (placeholder).
+const imageDiagonalConfigs = computed(() => {
+  const { width, height } = props.node;
+  const common = {
+    stroke: NODE_COLORS.textMuted,
+    strokeWidth: 1,
+    strokeScaleEnabled: false,
+    listening: false,
+    perfectDrawEnabled: false,
+  };
+  return [
+    { ...common, points: [0, 0, width, height] },
+    { ...common, points: [width, 0, 0, height] },
+  ];
+});
 </script>
 
 <template>
   <v-group ref="groupRef" :config="groupConfig">
     <v-rect ref="boxRef" :config="boxConfig" />
     <v-text v-if="node.kind === 'frame'" :config="frameLabelConfig" />
-    <v-text v-else-if="node.kind === 'image'" :config="imageLabelConfig" />
+    <template v-else-if="node.kind === 'image'">
+      <v-line v-for="(line, index) in imageDiagonalConfigs" :key="index" :config="line" />
+    </template>
     <v-text v-else-if="label" :config="textConfig" />
   </v-group>
 </template>

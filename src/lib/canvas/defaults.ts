@@ -50,7 +50,7 @@ const KIND_STYLE: Record<ShapeKind, ShapeStyle> = {
   input: {
     ...BASE_STYLE,
     fill: C.background,
-    stroke: C.border,
+    stroke: C.text,
     strokeWidth: 1,
     borderRadius: 6,
     color: C.textMuted,
