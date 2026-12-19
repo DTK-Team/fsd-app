@@ -393,6 +393,15 @@ defineExpose({
       @action="onMenuAction"
       @close="menuPosition = null"
     />
+    <!-- TODO(DRA-4): Thư Lâm sẽ thêm ô Grid trong Inspector; nút này dùng chung cờ gridVisible. -->
+    <button
+      type="button"
+      class="canvas-grid-toggle"
+      :aria-pressed="viewport.gridVisible.value"
+      @click="viewport.gridVisible.value = !viewport.gridVisible.value"
+    >
+      Lưới: {{ viewport.gridVisible.value ? "Bật" : "Tắt" }}
+    </button>
     <div v-if="guard.toast.value" class="canvas-toast" role="status">{{ guard.toast.value }}</div>
   </div>
 </template>
@@ -411,6 +420,20 @@ defineExpose({
   z-index: 1;
   margin: 8px;
   color: v-bind("CANVAS_COLORS.danger");
+}
+.canvas-grid-toggle {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  padding: 4px 10px;
+  border: 1px solid #e4e4e7;
+  border-radius: 6px;
+  background: #fff;
+  color: #18181b;
+  font:
+    12px system-ui,
+    sans-serif;
+  cursor: pointer;
 }
 .canvas-toast {
   position: absolute;
