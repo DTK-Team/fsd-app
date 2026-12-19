@@ -55,7 +55,7 @@ const KIND_STYLE: Record<ShapeKind, ShapeStyle> = {
     borderRadius: 6,
     color: C.textMuted,
   },
-  image: { ...BASE_STYLE, fill: C.muted, stroke: C.border, strokeWidth: 1, borderRadius: 4 },
+  image: { ...BASE_STYLE, fill: C.muted, stroke: C.text, strokeWidth: 1, borderRadius: 0 },
   navbar: { ...BASE_STYLE, fill: C.background, stroke: C.border, strokeWidth: 1 },
 };
 

@@ -85,7 +85,7 @@ const frameLabelConfig = computed(() => ({
 const imageDiagonalConfigs = computed(() => {
   const { width, height } = props.node;
   const common = {
-    stroke: NODE_COLORS.textMuted,
+    stroke: props.node.style.stroke ?? NODE_COLORS.text,
     strokeWidth: 1,
     strokeScaleEnabled: false,
     listening: false,
