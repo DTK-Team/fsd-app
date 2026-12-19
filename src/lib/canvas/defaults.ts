@@ -10,7 +10,7 @@ export const DEFAULT_SIZE: Record<ShapeKind, { width: number; height: number }> 
   button: { width: 120, height: 40 },
   input: { width: 240, height: 40 },
   image: { width: 240, height: 160 },
-  navbar: { width: 375, height: 56 },
+  navbar: { width: 1280, height: 64 },
 };
 
 const KIND_LABEL: Record<ShapeKind, string> = {
@@ -20,14 +20,14 @@ const KIND_LABEL: Record<ShapeKind, string> = {
   button: "Button",
   input: "Input",
   image: "Image",
-  navbar: "Navbar",
+  navbar: "Brand",
 };
 
 export const DEFAULT_TEXT: Partial<Record<ShapeKind, string>> = {
   text: "Text",
   button: "Button",
   input: "Placeholder",
-  navbar: "Navbar",
+  navbar: "Brand",
 };
 
 const BASE_STYLE: ShapeStyle = {
@@ -56,7 +56,7 @@ const KIND_STYLE: Record<ShapeKind, ShapeStyle> = {
     color: C.textMuted,
   },
   image: { ...BASE_STYLE, fill: C.muted, stroke: C.text, strokeWidth: 1, borderRadius: 0 },
-  navbar: { ...BASE_STYLE, fill: C.background, stroke: C.border, strokeWidth: 1 },
+  navbar: { ...BASE_STYLE, fill: C.background, stroke: C.divider, strokeWidth: 1, color: C.text },
 };
 
 /** Tạo ShapeNode hợp lệ theo schema DRA-3 (không thêm trường ngoài contract). */

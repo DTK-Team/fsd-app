@@ -3,6 +3,7 @@ export const NODE_COLORS = {
   background: "#FFFFFF",
   muted: "#F4F4F5",
   border: "#E4E4E7",
+  divider: "#D4D4D8",
   borderStrong: "#71717A",
   primary: "#18181B",
   onPrimary: "#FFFFFF",
