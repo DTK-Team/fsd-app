@@ -13,6 +13,7 @@ fn sample_style() -> ShapeStyle {
         font_size: 14.0,
         color: Some("#0f172a".to_string()),
         opacity: 0.95,
+        ..ShapeStyle::default()
     }
 }
 
