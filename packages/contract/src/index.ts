@@ -6,13 +6,34 @@ export const SHAPE_KINDS = ["frame", "rect", "text", "button", "input", "image",
 
 export type ShapeKind = (typeof SHAPE_KINDS)[number];
 
+export type GradientDirection = "south" | "north" | "east" | "west";
+export type StrokeStyle = "solid" | "dashed" | "dotted";
+export type TextAlign = "left" | "center" | "right";
+
 export interface ShapeStyle {
   fill?: string | null;
+  gradientEnabled?: boolean;
+  gradientDirection?: GradientDirection;
+  gradientColor?: string | null;
   stroke?: string | null;
+  strokeStyle?: StrokeStyle;
   strokeWidth: number;
   borderRadius: number;
+  shadow?: boolean;
+  sketch?: boolean;
+  fontFamily?: string;
   fontSize: number;
+  fontBold?: boolean;
+  fontItalic?: boolean;
+  textUnderline?: boolean;
+  textStrikethrough?: boolean;
+  textAlign?: TextAlign;
+  wordWrap?: boolean;
   color?: string | null;
+  textBgColor?: string | null;
+  textBorderColor?: string | null;
+  flipH?: boolean;
+  flipV?: boolean;
   opacity: number;
 }
 
@@ -62,11 +83,28 @@ export interface BoardSnapshot {
 
 export interface ShapeStylePatch {
   fill?: string | null;
+  gradientEnabled?: boolean;
+  gradientDirection?: GradientDirection;
+  gradientColor?: string | null;
   stroke?: string | null;
+  strokeStyle?: StrokeStyle;
   strokeWidth?: number;
   borderRadius?: number;
+  shadow?: boolean;
+  sketch?: boolean;
+  fontFamily?: string;
   fontSize?: number;
+  fontBold?: boolean;
+  fontItalic?: boolean;
+  textUnderline?: boolean;
+  textStrikethrough?: boolean;
+  textAlign?: TextAlign;
+  wordWrap?: boolean;
   color?: string | null;
+  textBgColor?: string | null;
+  textBorderColor?: string | null;
+  flipH?: boolean;
+  flipV?: boolean;
   opacity?: number;
 }
 

@@ -96,3 +96,31 @@ test("TypeScript contract shapes cover 7 v1 blocks, BoardSnapshot, BoardCommand,
   assert.equal(delta.added.length, 1);
   assert.equal(ephemeral.draggingGhost?.length, 1);
 });
+
+test("Extended ShapeStyle fields and enums match document.schema.json", () => {
+  const docSchema = JSON.parse(
+    readFileSync(resolve(repoRoot, "schemas/document.schema.json"), "utf8")
+  );
+  const styleProps = docSchema.$defs.ShapeStyle.properties;
+  assert.deepEqual(styleProps.gradientDirection.enum, ["south", "north", "east", "west"]);
+  assert.deepEqual(styleProps.strokeStyle.enum, ["solid", "dashed", "dotted"]);
+  assert.deepEqual(styleProps.textAlign.enum, ["left", "center", "right"]);
+  for (const key of [
+    "gradientEnabled",
+    "gradientColor",
+    "shadow",
+    "sketch",
+    "fontFamily",
+    "fontBold",
+    "fontItalic",
+    "textUnderline",
+    "textStrikethrough",
+    "wordWrap",
+    "textBgColor",
+    "textBorderColor",
+    "flipH",
+    "flipV",
+  ]) {
+    assert.ok(key in styleProps, `Missing ShapeStyle property in schema: ${key}`);
+  }
+});
