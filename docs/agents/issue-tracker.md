@@ -21,3 +21,12 @@ Create a Linear issue in team `DRA` (`FSD app`), project `FSD MVP (v1)` via `sav
 ## When a skill says "fetch the relevant ticket"
 
 Read it with `get_issue` and `list_comments`.
+
+## Canonical Project Docs (Internal Linear Workspace)
+
+- **PRD**: https://linear.app/drawteam/document/fsd-mvp-prd-a5a05e42d634
+- **HLD & Tech Stack**: https://linear.app/drawteam/document/fsd-high-level-design-hld-and-tech-stack-e002312a4c9b
+- **UI/UX & Style Guide**: https://linear.app/drawteam/document/fsd-figma-uiux-thiet-ke-giao-dien-and-trai-nghiem-ec0ee5c1895e
+- **User Flows, US/AC & RBAC**: https://linear.app/drawteam/document/fsd-user-flows-user-stories-and-acceptance-criteria-ma-tran-phan-quyen-d5870fe73841
+- **Technical Constraints & Milestones**: https://linear.app/drawteam/document/fsd-rang-buoc-ky-thuat-api-ben-thu-3-and-milestone-ban-giao-00e317a8c20e
+- **Gantt & Dependencies**: https://linear.app/drawteam/document/fsd-mvp-gantt-and-lo-trinh-phu-thuoc-1512-0301-6c28185c8528

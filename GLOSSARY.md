@@ -39,3 +39,7 @@ _Avoid_: Presence state, cursor event
 **DraggingGhost**:
 A lightweight transform preview (`id`, `x`, `y`, optional `width`, `height`, `rotation`) inside **EphemeralPayload** used to render peer drag previews over P2P before `CommitTransform` is committed.
 _Avoid_: Ghost shape, preview node
+
+**TeamSpace**:
+A shared P2P folder containing multiple `.fsd` boards, discovered via a single `joinCode` with folder-level `Can view` / `Can edit` permissions (each `.fsd` board inside still maps to its own `LoroDoc`).
+_Avoid_: Workspace room, shared drive
