@@ -1,0 +1,165 @@
+import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from "vue";
+import { toast } from "vue-sonner";
+import type { ShapeNode, ShapeStylePatch } from "@drawteam/contract";
+import type { BackendAdapter } from "../adapters/backendAdapter";
+import { useBoard, type Board } from "./useBoard";
+import {
+  buildTransformCommand,
+  hasTextSupport,
+  type TransformField,
+} from "../lib/inspector/propertyUtils";
+
+export function useProperties(
+  adapter: BackendAdapter,
+  boardId: Ref<string>,
+  selectedIds: Ref<string[]>,
+  canEdit: Ref<boolean>
+) {
+  const boardRef = shallowRef<Board | null>(null);
+  const errorMessage = ref<string | null>(null);
+
+  async function mountBoard(id: string) {
+    boardRef.value?.close();
+    const nextBoard = useBoard(adapter, id);
+    boardRef.value = nextBoard;
+    errorMessage.value = null;
+    try {
+      await nextBoard.open();
+    } catch (err: unknown) {
+      errorMessage.value =
+        err instanceof Error ? err.message : "Không thể đồng bộ thuộc tính Board.";
+    }
+  }
+
+  onMounted(() => {
+    void mountBoard(boardId.value);
+  });
+
+  watch(boardId, (nextId) => {
+    void mountBoard(nextId);
+  });
+
+  onBeforeUnmount(() => {
+    boardRef.value?.close();
+    boardRef.value = null;
+  });
+
+  const selectedNodes = computed<ShapeNode[]>(() => {
+    const map = boardRef.value?.nodes.value;
+    if (!map) return [];
+    const result: ShapeNode[] = [];
+    for (const id of selectedIds.value) {
+      const node = map.get(id);
+      if (node) result.push(node);
+    }
+    return result;
+  });
+
+  const allLocked = computed(
+    () => selectedNodes.value.length > 0 && selectedNodes.value.every((n) => n.locked)
+  );
+
+  const isReadOnly = computed(() => !canEdit.value || allLocked.value);
+
+  const hasTextNode = computed(() => selectedNodes.value.some((n) => hasTextSupport(n.kind)));
+
+  function ensureWritable(): Board | null {
+    if (!canEdit.value) {
+      toast.warning("Bạn chỉ có quyền xem trong phòng này.");
+      return null;
+    }
+    if (allLocked.value) {
+      toast.warning("Khối đang bị khóa, không thể chỉnh sửa.");
+      return null;
+    }
+    return boardRef.value;
+  }
+
+  async function commitTransform(
+    field: TransformField,
+    value: number,
+    constrainProportions = false
+  ): Promise<void> {
+    const board = ensureWritable();
+    if (!board) return;
+    const command = buildTransformCommand(selectedNodes.value, field, value, constrainProportions);
+    if (!command) return;
+    try {
+      await board.dispatch(command);
+    } catch (err: unknown) {
+      console.error("[useProperties] CommitTransform thất bại:", err);
+      toast.error("Không thể cập nhật vị trí/kích thước khối.");
+    }
+  }
+
+  async function setLocked(locked: boolean): Promise<void> {
+    if (!canEdit.value) {
+      toast.warning("Bạn chỉ có quyền xem trong phòng này.");
+      return;
+    }
+    const board = boardRef.value;
+    if (!board || selectedNodes.value.length === 0) return;
+    try {
+      for (const node of selectedNodes.value) {
+        await board.dispatch({
+          type: "UpdateProps",
+          id: node.id,
+          patch: { locked },
+        });
+      }
+    } catch (err: unknown) {
+      console.error("[useProperties] UpdateProps(locked) thất bại:", err);
+      toast.error("Không thể thay đổi trạng thái khóa.");
+    }
+  }
+
+  async function updateStyle(stylePatch: ShapeStylePatch): Promise<void> {
+    const board = ensureWritable();
+    if (!board) return;
+    const targets = selectedNodes.value.filter((node) => !node.locked);
+    if (targets.length === 0) return;
+    try {
+      for (const node of targets) {
+        await board.dispatch({
+          type: "UpdateProps",
+          id: node.id,
+          patch: { style: stylePatch },
+        });
+      }
+    } catch (err: unknown) {
+      console.error("[useProperties] UpdateProps(style) thất bại:", err);
+      toast.error("Không thể cập nhật giao diện khối.");
+    }
+  }
+
+  async function updateText(text: string): Promise<void> {
+    const board = ensureWritable();
+    if (!board) return;
+    const targets = selectedNodes.value.filter((node) => !node.locked && hasTextSupport(node.kind));
+    if (targets.length === 0) return;
+    try {
+      for (const node of targets) {
+        await board.dispatch({
+          type: "UpdateProps",
+          id: node.id,
+          patch: { text },
+        });
+      }
+    } catch (err: unknown) {
+      console.error("[useProperties] UpdateProps(text) thất bại:", err);
+      toast.error("Không thể cập nhật nội dung chữ.");
+    }
+  }
+
+  return {
+    selectedNodes,
+    allLocked,
+    isReadOnly,
+    hasTextNode,
+    errorMessage,
+    commitTransform,
+    setLocked,
+    updateStyle,
+    updateText,
+  };
+}

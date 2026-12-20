@@ -57,20 +57,95 @@ const isTextKind = computed(() => props.node.kind === "text");
 const isButton = computed(() => props.node.kind === "button");
 const label = computed(() => props.node.text ?? DEFAULT_TEXT[props.node.kind] ?? "");
 
+const flipGroupConfig = computed(() => {
+  const { width, height, style } = props.node;
+  const flipH = Boolean(style.flipH);
+  const flipV = Boolean(style.flipV);
+  return {
+    scaleX: flipH ? -1 : 1,
+    scaleY: flipV ? -1 : 1,
+    x: flipH ? width : 0,
+    y: flipV ? height : 0,
+  };
+});
+
 const boxConfig = computed(() => {
   const { width, height, style } = props.node;
+  const useGradient = Boolean(style.gradientEnabled && style.fill);
+  const dir = style.gradientDirection ?? "south";
+  const gradientPoints =
+    dir === "north"
+      ? { start: { x: 0, y: height }, end: { x: 0, y: 0 } }
+      : dir === "east"
+        ? { start: { x: 0, y: 0 }, end: { x: width, y: 0 } }
+        : dir === "west"
+          ? { start: { x: width, y: 0 }, end: { x: 0, y: 0 } }
+          : { start: { x: 0, y: 0 }, end: { x: 0, y: height } };
+
+  const dash =
+    style.strokeStyle === "dashed"
+      ? [8, 4]
+      : style.strokeStyle === "dotted"
+        ? [2, 4]
+        : style.sketch
+          ? [10, 3, 2, 3]
+          : undefined;
+
   return {
     width,
     height,
     // Màu nằm trong style của node (đã ghi lúc tạo). "transparent" giữ vùng bắt chuột cho khối text.
-    fill: style.fill ?? "transparent",
+    fill: useGradient ? undefined : (style.fill ?? "transparent"),
+    fillLinearGradientStartPoint: useGradient ? gradientPoints.start : undefined,
+    fillLinearGradientEndPoint: useGradient ? gradientPoints.end : undefined,
+    fillLinearGradientColorStops:
+      useGradient && style.fill ? [0, style.fill, 1, style.gradientColor ?? "#E4E4E7"] : undefined,
     stroke:
       style.strokeWidth > 0 && props.node.kind !== "navbar"
         ? (style.stroke ?? NODE_COLORS.border)
         : undefined,
     strokeWidth: style.strokeWidth,
+    dash,
+    lineCap: style.sketch ? ("round" as const) : undefined,
     cornerRadius: style.borderRadius,
+    shadowEnabled: Boolean(style.shadow),
+    shadowColor: "rgba(9, 9, 11, 0.18)",
+    shadowBlur: 10,
+    shadowOffsetX: 0,
+    shadowOffsetY: 4,
     perfectDrawEnabled: false,
+  };
+});
+
+const textBoxConfig = computed(() => {
+  const { width, height, style } = props.node;
+  if (!style.textBgColor && !style.textBorderColor) return null;
+  return {
+    x: isTextKind.value || isButton.value ? 0 : TEXT_PADDING / 2,
+    y: 0,
+    width: isTextKind.value || isButton.value ? width : Math.max(0, width - TEXT_PADDING),
+    height,
+    fill: style.textBgColor ?? undefined,
+    stroke: style.textBorderColor ?? undefined,
+    strokeWidth: style.textBorderColor ? 1 : 0,
+    cornerRadius: style.borderRadius,
+    listening: false,
+    perfectDrawEnabled: false,
+  };
+});
+
+const typographyStyle = computed(() => {
+  const { style } = props.node;
+  const fontStyleParts: string[] = [];
+  if (style.fontBold) fontStyleParts.push("bold");
+  if (style.fontItalic) fontStyleParts.push("italic");
+  const decorationParts: string[] = [];
+  if (style.textUnderline) decorationParts.push("underline");
+  if (style.textStrikethrough) decorationParts.push("line-through");
+  return {
+    fontFamily: style.fontFamily ?? "Inter, system-ui, sans-serif",
+    fontStyle: fontStyleParts.length > 0 ? fontStyleParts.join(" ") : "normal",
+    textDecoration: decorationParts.join(" "),
   };
 });
 
@@ -78,17 +153,22 @@ const textConfig = computed(() => {
   const { width, height, style } = props.node;
   const centered = isButton.value;
   const full = isTextKind.value || centered;
+  const shouldWrap = style.wordWrap ?? isTextKind.value;
+
   return {
     text: label.value,
     x: full ? 0 : TEXT_PADDING,
     width: full ? width : Math.max(0, width - TEXT_PADDING * 2),
     height,
-    align: centered ? "center" : "left",
+    align: style.textAlign ?? (centered ? "center" : "left"),
     verticalAlign: isTextKind.value ? "top" : "middle",
+    fontFamily: typographyStyle.value.fontFamily,
     fontSize: style.fontSize,
+    fontStyle: typographyStyle.value.fontStyle,
+    textDecoration: typographyStyle.value.textDecoration,
     fill: style.color ?? NODE_COLORS.text,
-    wrap: isTextKind.value ? "word" : "none",
-    ellipsis: !isTextKind.value,
+    wrap: shouldWrap ? "word" : "none",
+    ellipsis: !shouldWrap,
     listening: false,
     perfectDrawEnabled: false,
   };
@@ -99,10 +179,21 @@ const navbarParts = computed(() => {
   const textColor = style.color ?? NODE_COLORS.text;
   const logoY = (height - NAV.logoSize) / 2;
   const buttonX = width - NAV.padding - NAV.buttonWidth;
+  const brandFontStyle =
+    style.fontBold === false
+      ? style.fontItalic
+        ? "italic"
+        : "normal"
+      : style.fontItalic
+        ? "bold italic"
+        : "bold";
   const textBox = {
     y: 0,
     height,
     verticalAlign: "middle",
+    fontFamily: typographyStyle.value.fontFamily,
+    fontStyle: typographyStyle.value.fontStyle,
+    textDecoration: typographyStyle.value.textDecoration,
     listening: false,
     perfectDrawEnabled: false,
   };
@@ -128,7 +219,7 @@ const navbarParts = computed(() => {
       text: label.value,
       x: NAV.padding + NAV.logoSize + NAV.brandGap,
       fontSize: style.fontSize + NAV_BRAND_FONT_BOOST,
-      fontStyle: "bold",
+      fontStyle: brandFontStyle,
       fill: textColor,
     },
     links: width >= NAV.linksMinWidth ? links : [],
@@ -150,6 +241,7 @@ const navbarParts = computed(() => {
       height: NAV.buttonHeight,
       align: "center",
       verticalAlign: "middle",
+      fontFamily: typographyStyle.value.fontFamily,
       fontSize: style.fontSize,
       fontStyle: "bold",
       fill: NODE_COLORS.onPrimary,
@@ -160,6 +252,12 @@ const navbarParts = computed(() => {
       points: [0, height, width, height],
       stroke: style.stroke ?? NODE_COLORS.divider,
       strokeWidth: style.strokeWidth,
+      dash:
+        style.strokeStyle === "dashed"
+          ? [8, 4]
+          : style.strokeStyle === "dotted"
+            ? [2, 4]
+            : undefined,
       strokeScaleEnabled: false,
       listening: false,
       perfectDrawEnabled: false,
@@ -195,19 +293,24 @@ const imageDiagonalConfigs = computed(() => {
 
 <template>
   <v-group ref="groupRef" :config="groupConfig">
-    <v-rect ref="boxRef" :config="boxConfig" />
-    <v-text v-if="node.kind === 'frame'" :config="frameLabelConfig" />
-    <template v-else-if="node.kind === 'navbar'">
-      <v-rect :config="navbarParts.logo" />
-      <v-text :config="navbarParts.brand" />
-      <v-text v-for="link in navbarParts.links" :key="link.text" :config="link" />
-      <v-rect :config="navbarParts.button" />
-      <v-text :config="navbarParts.buttonLabel" />
-      <v-line v-if="node.style.strokeWidth > 0" :config="navbarParts.divider" />
-    </template>
-    <template v-else-if="node.kind === 'image'">
-      <v-line v-for="(line, index) in imageDiagonalConfigs" :key="index" :config="line" />
-    </template>
-    <v-text v-else-if="label" :config="textConfig" />
+    <v-group :config="flipGroupConfig">
+      <v-rect ref="boxRef" :config="boxConfig" />
+      <v-text v-if="node.kind === 'frame'" :config="frameLabelConfig" />
+      <template v-else-if="node.kind === 'navbar'">
+        <v-rect :config="navbarParts.logo" />
+        <v-text :config="navbarParts.brand" />
+        <v-text v-for="link in navbarParts.links" :key="link.text" :config="link" />
+        <v-rect :config="navbarParts.button" />
+        <v-text :config="navbarParts.buttonLabel" />
+        <v-line v-if="node.style.strokeWidth > 0" :config="navbarParts.divider" />
+      </template>
+      <template v-else-if="node.kind === 'image'">
+        <v-line v-for="(line, index) in imageDiagonalConfigs" :key="index" :config="line" />
+      </template>
+      <template v-else>
+        <v-rect v-if="textBoxConfig" :config="textBoxConfig" />
+        <v-text v-if="label" :config="textConfig" />
+      </template>
+    </v-group>
   </v-group>
 </template>
