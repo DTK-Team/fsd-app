@@ -1,4 +1,9 @@
-import type { BoardCommand, BoardMeta, BoardSnapshot } from "@drawteam/contract";
+import {
+  SHAPE_KINDS,
+  type BoardCommand,
+  type BoardMeta,
+  type BoardSnapshot,
+} from "@drawteam/contract";
 import { MockAdapter } from "../../adapters/mockAdapter";
 import type {
   BackendAdapter,
@@ -9,12 +14,37 @@ import type {
 
 const STORAGE_KEY = "fsd.dev.board-snapshot";
 
-function isSnapshot(value: unknown): value is BoardSnapshot {
-  const candidate = value as Partial<BoardSnapshot> | null;
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null;
+
+const isFiniteNumber = (value: unknown): value is number =>
+  typeof value === "number" && Number.isFinite(value);
+
+/** Kiểm tra các trường mà canvas đọc khi vẽ; dữ liệu thiếu thì bỏ cả board đã lưu. */
+function isValidNode(value: unknown): boolean {
+  if (!isRecord(value)) return false;
   return (
-    typeof candidate?.meta?.id === "string" &&
-    Array.isArray(candidate.nodes) &&
-    Array.isArray(candidate.snapshots)
+    typeof value.id === "string" &&
+    value.id !== "" &&
+    (SHAPE_KINDS as readonly unknown[]).includes(value.kind) &&
+    isFiniteNumber(value.x) &&
+    isFiniteNumber(value.y) &&
+    isFiniteNumber(value.width) &&
+    isFiniteNumber(value.height) &&
+    isFiniteNumber(value.rotation) &&
+    isFiniteNumber(value.zIndex) &&
+    isRecord(value.style)
+  );
+}
+
+function isSnapshot(value: unknown): value is BoardSnapshot {
+  if (!isRecord(value) || !isRecord(value.meta)) return false;
+  return (
+    typeof value.meta.id === "string" &&
+    isFiniteNumber(value.meta.schemaVersion) &&
+    Array.isArray(value.nodes) &&
+    value.nodes.every(isValidNode) &&
+    Array.isArray(value.snapshots)
   );
 }
 

@@ -1,5 +1,5 @@
 import { onBeforeUnmount, onMounted } from "vue";
-import { isEditableTarget } from "./useViewport";
+import { isEditableTarget } from "../lib/canvas/dom";
 
 export interface ShortcutActions {
   copy(): void;
