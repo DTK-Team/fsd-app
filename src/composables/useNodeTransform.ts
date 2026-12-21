@@ -58,15 +58,18 @@ export function useNodeTransform({
     getStage()?.batchDraw();
   }
 
-  async function commit(transforms: ShapeTransform[]) {
+  /** true nếu lệnh đã được gửi và backend chấp nhận; false nếu bị chặn hoặc lỗi. */
+  async function commit(transforms: ShapeTransform[]): Promise<boolean> {
     // Hàng rào cuối: không bao giờ commit khối locked hoặc khi chỉ xem.
     const writable = transforms.filter((t) => board.nodes.value.get(t.id)?.locked === false);
-    if (writable.length === 0 || !ensureCanEdit()) return;
+    if (writable.length === 0 || !ensureCanEdit()) return false;
     try {
       await board.dispatch({ type: "CommitTransform", transforms: writable });
+      return true;
     } catch {
       revert(writable.map((t) => t.id));
       notify(COMMIT_ERROR_MESSAGE);
+      return false;
     }
   }
 
@@ -132,7 +135,13 @@ export function useNodeTransform({
 
   /** Resize không kéo khối con theo; gộp scale vào width/height rồi reset scale = 1. */
   async function onTransformEnd(id: string) {
-    await commit(collectTransforms([id], true));
+    const accepted = await commit(collectTransforms([id], true));
+    if (!accepted) {
+      // Bị chặn hoặc lỗi: Transformer có thể đã đổi cả vị trí (kéo handle trái/trên) lẫn scale,
+      // nên trả cả hai về dữ liệu thật thay vì chỉ reset scale.
+      revert([id]);
+      return;
+    }
     await nextTick();
     nodeById(id)?.scale({ x: 1, y: 1 });
     getStage()?.batchDraw();
