@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { FileText, Folder, FolderOpen, FolderPlus, Plus, RefreshCw, Users } from "lucide-vue-next";
+import { FileText, FolderOpen, FolderPlus, Plus, RefreshCw, Users } from "lucide-vue-next";
 import { toast } from "vue-sonner";
 import type { BoardMeta } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
@@ -11,79 +11,27 @@ import { formatDateTime } from "../lib/format";
 const props = defineProps<{ adapter: BackendAdapter }>();
 const emit = defineEmits<{ (e: "open-board", board: BoardMeta): void }>();
 
-const {
-  soloBoards,
-  teamSpaces,
-  loading,
-  error,
-  loadBoards,
-  createSoloBoard,
-  createTeamSpace,
-  joinTeamSpace,
-} = useBoards(props.adapter);
+const { soloBoards, loading, error, loadBoards } = useBoards(props.adapter);
 
 const showCreateModal = ref(false);
-const createError = ref<string | null>(null);
-const creating = ref(false);
-
-const teamModalMode = ref<"create" | "join" | null>(null);
-const teamInput = ref("");
-const teamError = ref<string | null>(null);
 
 onMounted(() => {
   void loadBoards();
 });
 
 function openCreateModal() {
-  createError.value = null;
   showCreateModal.value = true;
 }
 
-async function handleCreateBoard(title: string) {
-  creating.value = true;
-  createError.value = null;
-  try {
-    const board = await createSoloBoard(title);
-    showCreateModal.value = false;
-    toast.success("Đã tạo trang mới.");
-    emit("open-board", board);
-  } catch (createErr: unknown) {
-    createError.value = createErr instanceof Error ? createErr.message : "Không thể tạo trang mới.";
-  } finally {
-    creating.value = false;
-  }
+function handleCreateBoard() {
+  // TODO(DRA-10): gọi Tauri IPC tạo tệp .fsd thật khi DRA-10 hoàn tất.
+  showCreateModal.value = false;
+  toast.info("Tính năng tạo tệp .fsd mới đang được tích hợp (DRA-10).");
 }
 
 function handleOpenFile() {
   // TODO(DRA-10): kết nối hộp thoại mở file .fsd ZIP thật.
   toast.info("Tính năng mở tệp .fsd từ ổ đĩa đang được tích hợp (DRA-10).");
-}
-
-function openTeamModal(mode: "create" | "join") {
-  teamInput.value = "";
-  teamError.value = null;
-  teamModalMode.value = mode;
-}
-
-function handleTeamSubmit() {
-  const value = teamInput.value.trim();
-  if (!value) {
-    teamError.value =
-      teamModalMode.value === "create"
-        ? "Tên Team Space không được để trống."
-        : "Vui lòng nhập mã joinCode.";
-    return;
-  }
-  if (teamModalMode.value === "create") {
-    const folder = createTeamSpace(value);
-    toast.success(`Đã tạo Team Space "${folder.name}" (Mã: ${folder.joinCode}).`);
-  } else {
-    const folder = joinTeamSpace(value);
-    toast.success(`Đã tham gia Team Space (${folder.joinCode}).`);
-  }
-  teamInput.value = "";
-  teamError.value = null;
-  teamModalMode.value = null;
 }
 </script>
 
@@ -200,7 +148,9 @@ function handleTeamSubmit() {
         </div>
       </section>
 
-      <!-- Khu vực 2: TeamSpace -->
+      <hr class="border-[var(--border-default)]" />
+
+      <!-- Khu vực 2: Team Space -->
       <section class="space-y-3" aria-labelledby="teamspace-heading">
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div>
@@ -213,7 +163,6 @@ function handleTeamSubmit() {
             <button
               type="button"
               class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-sm font-medium transition hover:bg-[var(--bg-surface)]"
-              @click="openTeamModal('join')"
             >
               <Users class="h-4 w-4 text-[var(--text-secondary)]" />
               Tham gia Team Space
@@ -221,7 +170,6 @@ function handleTeamSubmit() {
             <button
               type="button"
               class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-fg)] transition hover:opacity-90"
-              @click="openTeamModal('create')"
             >
               <FolderPlus class="h-4 w-4" />
               Tạo Team Space
@@ -230,94 +178,18 @@ function handleTeamSubmit() {
         </div>
 
         <div
-          v-if="teamSpaces.length === 0"
           class="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-app)] p-6 text-center text-sm text-[var(--text-secondary)]"
         >
-          Chưa có Team Space nào. Nhấn <strong>Tạo Team Space</strong> hoặc nhập mã
-          <code class="rounded bg-[var(--bg-surface)] px-1.5 py-0.5 text-xs">joinCode</code> để tham
-          gia cùng nhóm.
-        </div>
-
-        <div v-else class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-          <div
-            v-for="space in teamSpaces"
-            :key="space.id"
-            class="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] p-4"
-          >
-            <div class="flex items-center gap-3">
-              <div
-                class="flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent-primary)]"
-              >
-                <Folder class="h-4 w-4" />
-              </div>
-              <div>
-                <p class="text-sm font-semibold">{{ space.name }}</p>
-                <p class="text-xs text-[var(--text-secondary)]">
-                  Mã: <span class="font-mono">{{ space.joinCode }}</span> ·
-                  {{ space.boardIds.length }} tệp .fsd
-                </p>
-              </div>
-            </div>
-            <span
-              class="rounded-full bg-[var(--accent-soft)] px-2.5 py-0.5 text-xs font-medium text-[var(--accent-primary)]"
-            >
-              {{ space.role === "edit" ? "Can edit" : "Can view" }}
-            </span>
-          </div>
+          Chưa có Team Space nào. Nhấn <strong>Tạo Team Space</strong> hoặc
+          <strong>Tham gia Team Space</strong> để cộng tác cùng nhóm.
         </div>
       </section>
     </main>
 
     <CreateBoardDialog
       :open="showCreateModal"
-      :submitting="creating"
-      :external-error="createError"
       @close="showCreateModal = false"
       @submit="handleCreateBoard"
     />
-
-    <!-- Dialog Tạo / Tham gia Team Space -->
-    <div
-      v-if="teamModalMode"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4"
-      @click.self="teamModalMode = null"
-    >
-      <div
-        class="w-full max-w-md rounded-xl border border-[var(--border-default)] bg-[var(--bg-app)] p-5 shadow-lg"
-      >
-        <h3 class="text-base font-semibold">
-          {{ teamModalMode === "create" ? "Tạo Team Space" : "Tham gia Team Space" }}
-        </h3>
-        <input
-          v-model="teamInput"
-          type="text"
-          :placeholder="
-            teamModalMode === 'create' ? 'Nhập tên thư mục nhóm...' : 'Nhập mã joinCode...'
-          "
-          class="mt-3 w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-2 text-sm outline-none focus:border-[var(--accent-primary)]"
-          @input="teamError = null"
-          @keydown.enter="handleTeamSubmit"
-        />
-        <p v-if="teamError" role="alert" class="mt-1.5 text-xs text-[var(--danger)]">
-          {{ teamError }}
-        </p>
-        <div class="mt-4 flex justify-end gap-2">
-          <button
-            type="button"
-            class="cursor-pointer rounded-md border border-[var(--border-default)] px-3 py-1.5 text-sm"
-            @click="teamModalMode = null"
-          >
-            Hủy
-          </button>
-          <button
-            type="button"
-            class="cursor-pointer rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-fg)]"
-            @click="handleTeamSubmit"
-          >
-            Xác nhận
-          </button>
-        </div>
-      </div>
-    </div>
   </div>
 </template>

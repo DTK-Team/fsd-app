@@ -1,4 +1,3 @@
-export const APP_VERSION = "0.1.0" as const;
 export const COLOR_DEBOUNCE_MS = 50;
 export const NUDGE_STEP = 1;
 export const NUDGE_SHIFT_STEP = 10;

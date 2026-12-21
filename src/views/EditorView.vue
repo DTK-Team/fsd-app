@@ -9,7 +9,6 @@ import LeftSidebar from "../components/layout/LeftSidebar.vue";
 import RightSidebar from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
 import CreateBoardDialog from "../components/dialogs/CreateBoardDialog.vue";
-import { isPersistedMockAdapter } from "../lib/canvas/persistedMockAdapter";
 
 const props = defineProps<{
   adapter: BackendAdapter;
@@ -18,8 +17,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "go-home"): void;
-  (e: "open-board", board: BoardMeta): void;
-  (e: "board-updated", board: BoardMeta): void;
 }>();
 
 const canvas = ref<InstanceType<typeof CanvasStage> | null>(null);
@@ -27,11 +24,8 @@ const leftCollapsed = ref(false);
 const rightCollapsed = ref(false);
 const canEdit = ref(true);
 const selectedIds = ref<string[]>([]);
-const saving = ref(false);
 
 const showCreateModal = ref(false);
-const createError = ref<string | null>(null);
-const creating = ref(false);
 
 const scale = computed(() => canvas.value?.scale ?? 1);
 const gridVisible = computed(() => canvas.value?.gridVisible ?? true);
@@ -52,53 +46,23 @@ function handleToggleGrid() {
   canvas.value.gridVisible = !canvas.value.gridVisible;
 }
 
-async function handleSave() {
-  if (saving.value) return;
+function handleSave() {
   if (!canEdit.value) {
     toast.warning("Bạn chỉ có quyền xem trong phòng này.");
     return;
   }
-  if (!isPersistedMockAdapter(props.adapter)) {
-    // TODO(DRA-10): gọi Tauri IPC lưu tệp .fsd thật khi DRA-10 hoàn tất.
-    toast.info("Tính năng lưu tệp .fsd trên Tauri đang được tích hợp (DRA-10).");
-    return;
-  }
-  saving.value = true;
-  try {
-    const updated = await props.adapter.saveBoard(props.board.id);
-    emit("board-updated", updated);
-    toast.success("Lưu trang thành công!");
-  } catch (err: unknown) {
-    console.error("[EditorView] Lưu trang thất bại:", err);
-    toast.error("Không thể lưu trang. Kiểm tra dung lượng hoặc quyền ghi.");
-  } finally {
-    saving.value = false;
-  }
+  // TODO(DRA-10): gọi Tauri IPC lưu tệp .fsd thật khi DRA-10 hoàn tất.
+  toast.info("Tính năng lưu tệp .fsd đang được tích hợp (DRA-10).");
 }
 
 function openCreateModal() {
-  createError.value = null;
   showCreateModal.value = true;
 }
 
-async function handleCreateNewBoard(title: string) {
-  if (!isPersistedMockAdapter(props.adapter)) {
-    // TODO(DRA-10): kết nối Tauri IPC tạo tệp .fsd thật.
-    toast.info("Tạo tệp .fsd trên Tauri đang được tích hợp (DRA-10).");
-    return;
-  }
-  creating.value = true;
-  createError.value = null;
-  try {
-    const created = await props.adapter.createBoard(title);
-    showCreateModal.value = false;
-    toast.success("Đã tạo trang mới.");
-    emit("open-board", created);
-  } catch (createErr: unknown) {
-    createError.value = createErr instanceof Error ? createErr.message : "Không thể tạo trang mới.";
-  } finally {
-    creating.value = false;
-  }
+function handleCreateNewBoard() {
+  // TODO(DRA-10): kết nối Tauri IPC tạo tệp .fsd thật khi DRA-10 hoàn tất.
+  showCreateModal.value = false;
+  toast.info("Tính năng tạo tệp .fsd mới đang được tích hợp (DRA-10).");
 }
 
 function handleOpenFile() {
@@ -141,7 +105,6 @@ onBeforeUnmount(() => {
       :left-collapsed="leftCollapsed"
       :right-collapsed="rightCollapsed"
       :can-edit="canEdit"
-      :saving="saving"
       @go-home="emit('go-home')"
       @toggle-left="leftCollapsed = !leftCollapsed"
       @toggle-right="rightCollapsed = !rightCollapsed"
@@ -188,8 +151,6 @@ onBeforeUnmount(() => {
 
     <CreateBoardDialog
       :open="showCreateModal"
-      :submitting="creating"
-      :external-error="createError"
       placeholder="Ví dụ: Màn hình thanh toán"
       @close="showCreateModal = false"
       @submit="handleCreateNewBoard"

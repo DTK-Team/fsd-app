@@ -4,8 +4,6 @@ import { validateBoardName } from "../../lib/home/boardValidation";
 
 const props = defineProps<{
   open: boolean;
-  submitting?: boolean;
-  externalError?: string | null;
   placeholder?: string;
 }>();
 
@@ -59,12 +57,8 @@ function handleSubmit() {
         @input="localError = null"
         @keydown.enter="handleSubmit"
       />
-      <p
-        v-if="localError || externalError"
-        role="alert"
-        class="mt-1.5 text-xs text-[var(--danger)]"
-      >
-        {{ localError || externalError }}
+      <p v-if="localError" role="alert" class="mt-1.5 text-xs text-[var(--danger)]">
+        {{ localError }}
       </p>
       <div class="mt-4 flex justify-end gap-2">
         <button
@@ -76,11 +70,10 @@ function handleSubmit() {
         </button>
         <button
           type="button"
-          :disabled="submitting"
-          class="cursor-pointer rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-fg)] disabled:opacity-50"
+          class="cursor-pointer rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-fg)]"
           @click="handleSubmit"
         >
-          {{ submitting ? "Đang tạo..." : "Tạo trang" }}
+          Tạo trang
         </button>
       </div>
     </div>

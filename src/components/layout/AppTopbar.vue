@@ -19,7 +19,6 @@ defineProps<{
   leftCollapsed: boolean;
   rightCollapsed: boolean;
   canEdit: boolean;
-  saving?: boolean;
 }>();
 
 const emit = defineEmits<{
@@ -151,8 +150,7 @@ const isDev = import.meta.env.DEV;
       <button
         type="button"
         title="Lưu trang (Ctrl/Cmd+S)"
-        :disabled="saving"
-        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] px-2.5 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)] disabled:opacity-50"
+        class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] px-2.5 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)]"
         @click="emit('save')"
       >
         <Save class="h-3.5 w-3.5 text-[var(--text-secondary)]" />

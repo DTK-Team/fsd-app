@@ -18,13 +18,6 @@ const activeBoard = ref<BoardMeta | null>(null);
 
 <template>
   <HomeView v-if="!activeBoard" :adapter="adapter" @open-board="activeBoard = $event" />
-  <EditorView
-    v-else
-    :adapter="adapter"
-    :board="activeBoard"
-    @go-home="activeBoard = null"
-    @open-board="activeBoard = $event"
-    @board-updated="activeBoard = $event"
-  />
+  <EditorView v-else :adapter="adapter" :board="activeBoard" @go-home="activeBoard = null" />
   <Toaster position="bottom-right" rich-colors />
 </template>

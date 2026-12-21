@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ChevronDown, ChevronRight, Copy, ClipboardPaste, Download } from "lucide-vue-next";
+import { ChevronDown, ChevronRight, Download } from "lucide-vue-next";
 import { toast } from "vue-sonner";
 import type {
   GradientDirection,
@@ -18,7 +18,6 @@ import {
   validateTextContent,
 } from "../../lib/inspector/propertyUtils";
 import { COLOR_DEBOUNCE_MS, normalizeHexColor, toColorPickerHex } from "../../lib/format";
-import { useStyleClipboard } from "../../composables/useStyleClipboard";
 
 const props = defineProps<{
   nodes: ShapeNode[];
@@ -33,7 +32,6 @@ const emit = defineEmits<{
 }>();
 
 const DEFAULT_ROUNDED_RADIUS = 8;
-const { copiedStyle, copyStyle } = useStyleClipboard();
 
 const sharedFill = computed(() => readSharedValue(props.nodes, (n) => n.style.fill ?? ""));
 const sharedStroke = computed(() => readSharedValue(props.nodes, (n) => n.style.stroke ?? ""));
@@ -334,18 +332,6 @@ function handleQuickCompositionEnd(e: CompositionEvent) {
   }
   styleError.value = null;
   emit("update-text", value);
-}
-
-function handleCopyStyle() {
-  if (props.nodes.length === 0) return;
-  copyStyle(props.nodes[0].style);
-  toast.success("Đã sao chép Style.");
-}
-
-function handlePasteStyle() {
-  if (props.disabled || !copiedStyle.value) return;
-  emit("update-style", { ...copiedStyle.value });
-  toast.success("Đã dán Style.");
 }
 
 function handleExportSelected() {
@@ -651,28 +637,8 @@ function handleExportSelected() {
       </div>
     </section>
 
-    <!-- COPY / PASTE STYLE + EXPORT SELECTED -->
-    <section class="space-y-2 p-3.5">
-      <div class="grid grid-cols-2 gap-2">
-        <button
-          type="button"
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)]"
-          @click="handleCopyStyle"
-        >
-          <Copy class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          Copy Style
-        </button>
-        <button
-          type="button"
-          :disabled="disabled || !copiedStyle"
-          class="inline-flex cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-50"
-          @click="handlePasteStyle"
-        >
-          <ClipboardPaste class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          Paste Style
-        </button>
-      </div>
-
+    <!-- EXPORT SELECTED -->
+    <section class="p-3.5">
       <button
         type="button"
         class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-2 text-xs font-medium text-[var(--primary-fg)] transition hover:opacity-90"
