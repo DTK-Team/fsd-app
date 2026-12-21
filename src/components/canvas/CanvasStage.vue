@@ -54,8 +54,8 @@ const nodeById = (id: string) =>
 const board = useBoard(props.adapter, props.boardId);
 const selection = useSelection(board.nodes);
 const viewport = useViewport(getStage, `fsd.viewport.${props.boardId}`);
-const clipboard = useClipboard(board, selection);
 const guard = useEditGuard(() => props.canEdit);
+const clipboard = useClipboard(board, selection, guard.ensureCanEdit);
 const layerOrder = useLayerOrder(board, selection, guard.ensureCanEdit);
 const marqueeTool = useMarquee(getContentLayer, selection);
 const transform = useNodeTransform({
@@ -271,8 +271,8 @@ async function removeSelected() {
 
 const actions = {
   copy: () => clipboard.copy(),
-  paste: () => guard.ensureCanEdit() && void clipboard.paste(),
-  duplicate: () => guard.ensureCanEdit() && void clipboard.duplicate(),
+  paste: () => void clipboard.paste(),
+  duplicate: () => void clipboard.duplicate(),
   remove: () => void removeSelected(),
   forward: () => void layerOrder.reorder("forward"),
   backward: () => void layerOrder.reorder("backward"),
