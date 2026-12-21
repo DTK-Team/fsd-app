@@ -1,13 +1,8 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import type Konva from "konva";
+import { isEditableTarget } from "../lib/canvas/dom";
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from "../lib/canvas/tokens";
 
-export function isEditableTarget(target: EventTarget | null): boolean {
-  if (!(target instanceof HTMLElement)) return false;
-  return target.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(target.tagName);
-}
-
-/** Pan/zoom thao tác thẳng trên stage; chỉ `scale` được đồng bộ sang Vue (qua rAF). */
 interface SavedViewport {
   x: number;
   y: number;
@@ -17,6 +12,7 @@ interface SavedViewport {
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
+/** Pan/zoom thao tác thẳng trên stage; chỉ `scale` được đồng bộ sang Vue (qua rAF). */
 export function useViewport(getStage: () => Konva.Stage | null, storageKey: string) {
   const scale = ref(1);
   const gridVisible = ref(true);
