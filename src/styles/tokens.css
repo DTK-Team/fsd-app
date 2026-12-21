@@ -1,0 +1,71 @@
+@import "tailwindcss";
+
+:root {
+  --bg-app: #ffffff;
+  --bg-surface: #f8f9fa;
+  --bg-canvas: #f4f4f5;
+  --bg-elevated: #ffffff;
+
+  --text-primary: #09090b;
+  --text-secondary: #52525b;
+
+  --border-default: #e4e4e7;
+  --border-strong: #d4d4d8;
+
+  --primary: #18181b;
+  --primary-fg: #ffffff;
+
+  --accent-primary: #2563eb;
+  --accent-soft: #eff6ff;
+
+  --success: #16a34a;
+  --success-soft: #ecfdf5;
+  --warning: #d97706;
+  --warning-soft: #fffbeb;
+  --danger: #dc2626;
+  --danger-soft: #fef2f2;
+
+  --canvas-grid: #d4d4d8;
+}
+
+.dark {
+  --bg-app: #141416;
+  --bg-surface: #1c1c1f;
+  --bg-canvas: #111113;
+  --bg-elevated: #242428;
+
+  --text-primary: #f3f4f6;
+  --text-secondary: #9ca3af;
+
+  --border-default: #2e2e34;
+  --border-strong: #3f3f46;
+
+  --primary: #fafafa;
+  --primary-fg: #18181b;
+
+  --accent-primary: #3b82f6;
+  --accent-soft: #1e293b;
+
+  --success: #22c55e;
+  --success-soft: #052e16;
+  --warning: #f59e0b;
+  --warning-soft: #451a03;
+  --danger: #ef4444;
+  --danger-soft: #450a0a;
+
+  --canvas-grid: #27272a;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family:
+    "Inter",
+    system-ui,
+    -apple-system,
+    sans-serif;
+}
