@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ChevronDown, ChevronRight, Download } from "lucide-vue-next";
-import { toast } from "vue-sonner";
+import { ChevronDown, ChevronRight } from "lucide-vue-next";
 import type {
   GradientDirection,
   ShapeNode,
@@ -333,11 +332,6 @@ function handleQuickCompositionEnd(e: CompositionEvent) {
   styleError.value = null;
   emit("update-text", value);
 }
-
-function handleExportSelected() {
-  // TODO(DRA-19): kết nối luồng Export Selected (PNG) khi DRA-19 hoàn tất.
-  toast.info("Tính năng Export Selected (PNG) đang được tích hợp (DRA-19).");
-}
 </script>
 
 <template>
@@ -635,18 +629,6 @@ function handleExportSelected() {
           @input="handleQuickTextInput"
         />
       </div>
-    </section>
-
-    <!-- EXPORT SELECTED -->
-    <section class="p-3.5">
-      <button
-        type="button"
-        class="inline-flex w-full cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-2 text-xs font-medium text-[var(--primary-fg)] transition hover:opacity-90"
-        @click="handleExportSelected"
-      >
-        <Download class="h-3.5 w-3.5" />
-        Export Selected (PNG)
-      </button>
     </section>
   </div>
 </template>

@@ -3,6 +3,7 @@ import { toast } from "vue-sonner";
 import type { ShapeNode, ShapeStylePatch } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
 import { useBoard, type Board } from "./useBoard";
+import { computeReorder, type ZOrderOp } from "../lib/canvas/zorder";
 import {
   buildTransformCommand,
   hasTextSupport,
@@ -151,6 +152,24 @@ export function useProperties(
     }
   }
 
+  async function reorderLayer(op: ZOrderOp): Promise<void> {
+    const board = ensureWritable();
+    if (!board) return;
+    const ids = selectedNodes.value.filter((node) => !node.locked).map((node) => node.id);
+    if (ids.length === 0) return;
+    const changes = computeReorder(board.sorted.value, ids, op);
+    if (changes.length === 0) return;
+    board.patchZIndex(changes);
+    try {
+      for (const change of changes) {
+        await board.dispatch({ type: "ReorderLayer", ...change });
+      }
+    } catch (err: unknown) {
+      console.error("[useProperties] ReorderLayer thất bại:", err);
+      toast.error("Không thể thay đổi thứ tự lớp.");
+    }
+  }
+
   return {
     selectedNodes,
     allLocked,
@@ -161,5 +180,6 @@ export function useProperties(
     setLocked,
     updateStyle,
     updateText,
+    reorderLayer,
   };
 }

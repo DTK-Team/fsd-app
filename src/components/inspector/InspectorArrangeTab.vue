@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
-import { toast } from "vue-sonner";
 import type { ShapeNode, ShapeStylePatch } from "@drawteam/contract";
+import type { ZOrderOp } from "../../lib/canvas/zorder";
 import {
   readSharedValue,
   validateAngle,
@@ -19,6 +19,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: "commit", field: TransformField, value: number, constrainProportions: boolean): void;
   (e: "update-style", patch: ShapeStylePatch): void;
+  (e: "reorder", op: ZOrderOp): void;
 }>();
 
 const ALL_FIELDS: TransformField[] = ["x", "y", "width", "height", "rotation"];
@@ -122,21 +123,11 @@ function handleKeyDown(e: KeyboardEvent, key: TransformField) {
     commitField(key);
   }
 }
-
-function handleZOrderPlaceholder(label: string) {
-  // TODO(DRA-24): nối lệnh ReorderLayer khi hoàn thiện tích hợp thứ tự lớp.
-  toast.info(`Nút "${label}" sẽ được nối logic thứ tự lớp ở bước sau.`);
-}
-
-function handleGroupPlaceholder(label: string) {
-  // TODO(DRA-24): nối lệnh Group / Ungroup cùng Minh Khoa (DRA-24).
-  toast.info(`Tính năng "${label}" đang được tích hợp cùng DRA-24.`);
-}
 </script>
 
 <template>
   <div class="divide-y divide-[var(--border-default)]">
-    <!-- THỨ TỰ LỚP (Z-ORDER) — chỉ dựng nút UI theo yêu cầu -->
+    <!-- THỨ TỰ LỚP (Z-ORDER) -->
     <section class="space-y-2 p-3.5">
       <h3 class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
         Thứ tự lớp (Z-Order)
@@ -146,7 +137,7 @@ function handleGroupPlaceholder(label: string) {
           type="button"
           :disabled="disabled"
           class="cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-50"
-          @click="handleZOrderPlaceholder('To Front')"
+          @click="emit('reorder', 'front')"
         >
           To Front
         </button>
@@ -154,7 +145,7 @@ function handleGroupPlaceholder(label: string) {
           type="button"
           :disabled="disabled"
           class="cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-50"
-          @click="handleZOrderPlaceholder('To Back')"
+          @click="emit('reorder', 'back')"
         >
           To Back
         </button>
@@ -162,7 +153,7 @@ function handleGroupPlaceholder(label: string) {
           type="button"
           :disabled="disabled"
           class="cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-50"
-          @click="handleZOrderPlaceholder('Bring Forward')"
+          @click="emit('reorder', 'forward')"
         >
           Bring Forward
         </button>
@@ -170,7 +161,7 @@ function handleGroupPlaceholder(label: string) {
           type="button"
           :disabled="disabled"
           class="cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-50"
-          @click="handleZOrderPlaceholder('Send Backward')"
+          @click="emit('reorder', 'backward')"
         >
           Send Backward
         </button>
@@ -335,28 +326,6 @@ function handleGroupPlaceholder(label: string) {
       <p v-if="fieldError" role="alert" class="text-xs text-[var(--danger)]">
         {{ fieldError }}
       </p>
-    </section>
-
-    <!-- GROUP / UNGROUP -->
-    <section class="p-3.5">
-      <div class="grid grid-cols-2 gap-1.5">
-        <button
-          type="button"
-          :disabled="disabled || nodes.length < 2"
-          class="cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-50"
-          @click="handleGroupPlaceholder('Group')"
-        >
-          Group
-        </button>
-        <button
-          type="button"
-          :disabled="disabled"
-          class="cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-50"
-          @click="handleGroupPlaceholder('Ungroup')"
-        >
-          Ungroup
-        </button>
-      </div>
     </section>
   </div>
 </template>

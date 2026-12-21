@@ -32,6 +32,7 @@ const {
   setLocked,
   updateStyle,
   updateText,
+  reorderLayer,
 } = useProperties(
   props.adapter,
   toRef(props, "boardId"),
@@ -114,6 +115,7 @@ const {
         :disabled="isReadOnly"
         @commit="(field, value, constrain) => commitTransform(field, value, constrain)"
         @update-style="updateStyle"
+        @reorder="reorderLayer"
       />
     </template>
   </div>
