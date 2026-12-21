@@ -10,7 +10,7 @@ const clipboard = shallowRef<ShapeNode[]>([]);
 let pasteCount = 0;
 const hasClipboard = computed(() => clipboard.value.length > 0);
 
-export function useClipboard(board: Board, selection: Selection) {
+export function useClipboard(board: Board, selection: Selection, ensureCanEdit: () => boolean) {
   function selectedNodes(): ShapeNode[] {
     return selection.ids.value
       .map((id) => board.nodes.value.get(id))
@@ -19,6 +19,8 @@ export function useClipboard(board: Board, selection: Selection) {
   }
 
   async function cloneNodes(source: ShapeNode[], offset: number) {
+    // Can view: chặn mọi ghi dữ liệu ngay tại nguồn, không phụ thuộc nơi gọi.
+    if (!ensureCanEdit()) return;
     if (source.length === 0) return;
     let nextZ = Math.max(-1, ...[...board.nodes.value.values()].map((n) => n.zIndex)) + 1;
     const groupMap = new Map<string, string>(); // nhân bản nhóm => groupId mới
@@ -52,9 +54,11 @@ export function useClipboard(board: Board, selection: Selection) {
     pasteCount = 0;
   };
 
-  const paste = () => {
+  const paste = async () => {
+    // Không tăng pasteCount khi không có gì để dán hoặc chỉ được xem, kẻo lần dán thật bị lệch toạ độ.
+    if (clipboard.value.length === 0 || !ensureCanEdit()) return;
     pasteCount += 1;
-    return cloneNodes(clipboard.value, PASTE_OFFSET * pasteCount);
+    await cloneNodes(clipboard.value, PASTE_OFFSET * pasteCount);
   };
 
   const duplicate = () => cloneNodes(selectedNodes(), PASTE_OFFSET);
