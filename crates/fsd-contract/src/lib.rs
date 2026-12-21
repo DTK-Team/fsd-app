@@ -56,19 +56,78 @@ pub enum ShapeKind {
     Navbar,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum GradientDirection {
+    South,
+    North,
+    East,
+    West,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum StrokeStyle {
+    Solid,
+    Dashed,
+    Dotted,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum TextAlign {
+    Left,
+    Center,
+    Right,
+}
+
 /// Visual styling properties shared across all v1 `ShapeNode` variants.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShapeStyle {
     #[serde(default)]
     pub fill: Option<String>,
     #[serde(default)]
+    pub gradient_enabled: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient_direction: Option<GradientDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient_color: Option<String>,
+    #[serde(default)]
     pub stroke: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_style: Option<StrokeStyle>,
     pub stroke_width: f64,
     pub border_radius: f64,
+    #[serde(default)]
+    pub shadow: bool,
+    #[serde(default)]
+    pub sketch: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
     pub font_size: f64,
     #[serde(default)]
+    pub font_bold: bool,
+    #[serde(default)]
+    pub font_italic: bool,
+    #[serde(default)]
+    pub text_underline: bool,
+    #[serde(default)]
+    pub text_strikethrough: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_align: Option<TextAlign>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_wrap: Option<bool>,
+    #[serde(default)]
     pub color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_bg_color: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_border_color: Option<String>,
+    #[serde(default)]
+    pub flip_h: bool,
+    #[serde(default)]
+    pub flip_v: bool,
     pub opacity: f64,
 }
 
@@ -154,6 +213,16 @@ pub struct ShapeStylePatch {
         deserialize_with = "deserialize_double_option"
     )]
     pub fill: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient_enabled: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gradient_direction: Option<GradientDirection>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub gradient_color: Option<Option<String>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -161,17 +230,53 @@ pub struct ShapeStylePatch {
     )]
     pub stroke: Option<Option<String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stroke_style: Option<StrokeStyle>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stroke_width: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub border_radius: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sketch: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_size: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_bold: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub font_italic: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_underline: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_strikethrough: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text_align: Option<TextAlign>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub word_wrap: Option<bool>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
         deserialize_with = "deserialize_double_option"
     )]
     pub color: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub text_bg_color: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_double_option"
+    )]
+    pub text_border_color: Option<Option<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flip_h: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub flip_v: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub opacity: Option<f64>,
 }
