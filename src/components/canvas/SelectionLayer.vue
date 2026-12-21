@@ -30,9 +30,15 @@ function setRef(id: string, el: unknown) {
 // Khối locked không resize được (DRA-24 làm UI khóa).
 const visibleIds = computed(() => props.ids.filter((id) => props.nodes.get(id)?.locked === false));
 
+let attachRun = 0;
 async function attach() {
+  const run = ++attachRun;
   await nextTick();
+  if (run !== attachRun) return; // đã có lần attach mới hơn, bỏ lần cũ
+  // Chỉ gắn cho Transformer còn hợp lệ theo danh sách chọn hiện hành sau khi Vue đã patch xong.
+  const valid = new Set(visibleIds.value);
   for (const [id, tr] of transformers) {
+    if (!valid.has(id)) continue;
     const node = props.resolveNode(id);
     tr.getNode().nodes(node ? [node] : []);
   }
