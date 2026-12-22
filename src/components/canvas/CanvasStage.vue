@@ -138,6 +138,7 @@ function onMouseDown(e: Konva.KonvaEventObject<MouseEvent>) {
     return;
   }
   if (viewport.spaceHeld.value) return;
+  if (e.target.findAncestor("Transformer", true)) return;
   const nodeId = nodeIdOf(e.target);
   const additive = e.evt.shiftKey || e.evt.ctrlKey || e.evt.metaKey;
   if (e.evt.button === 2) {

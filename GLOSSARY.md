@@ -41,5 +41,13 @@ A lightweight transform preview (`id`, `x`, `y`, optional `width`, `height`, `ro
 _Avoid_: Ghost shape, preview node
 
 **TeamSpace**:
-A shared P2P folder containing multiple `.fsd` boards, discovered via a single `joinCode` with folder-level `Can view` / `Can edit` permissions (each `.fsd` board inside still maps to its own `LoroDoc`).
+A shared P2P folder containing multiple `.fsd` **Board** files, discovered via a single `joinCode` with folder-level `Can view` / `Can edit` permissions (each **Board** inside still maps to its own `LoroDoc`).
 _Avoid_: Workspace room, shared drive
+
+**Board**:
+A single `.fsd` wireframe file composed of one **BoardMeta** and one **BoardDocument**.
+_Avoid_: Page, canvas file, project file
+
+**Solo**:
+The local-only section on the Home screen holding individual **Board** files stored outside any **TeamSpace**.
+_Avoid_: Personal workspace, private room

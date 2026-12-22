@@ -40,11 +40,40 @@
       ],
       "properties": {
         "fill": { "type": ["string", "null"] },
+        "gradientEnabled": { "type": "boolean", "default": false },
+        "gradientDirection": {
+          "type": "string",
+          "enum": ["south", "north", "east", "west"],
+          "default": "south"
+        },
+        "gradientColor": { "type": ["string", "null"] },
         "stroke": { "type": ["string", "null"] },
+        "strokeStyle": {
+          "type": "string",
+          "enum": ["solid", "dashed", "dotted"],
+          "default": "solid"
+        },
         "strokeWidth": { "type": "number", "minimum": 0 },
         "borderRadius": { "type": "number", "minimum": 0 },
+        "shadow": { "type": "boolean", "default": false },
+        "sketch": { "type": "boolean", "default": false },
+        "fontFamily": { "type": "string", "default": "Inter" },
         "fontSize": { "type": "number", "minimum": 1 },
+        "fontBold": { "type": "boolean", "default": false },
+        "fontItalic": { "type": "boolean", "default": false },
+        "textUnderline": { "type": "boolean", "default": false },
+        "textStrikethrough": { "type": "boolean", "default": false },
+        "textAlign": {
+          "type": "string",
+          "enum": ["left", "center", "right"],
+          "default": "left"
+        },
+        "wordWrap": { "type": "boolean", "default": true },
         "color": { "type": ["string", "null"] },
+        "textBgColor": { "type": ["string", "null"] },
+        "textBorderColor": { "type": ["string", "null"] },
+        "flipH": { "type": "boolean", "default": false },
+        "flipV": { "type": "boolean", "default": false },
         "opacity": { "type": "number", "minimum": 0, "maximum": 1 }
       }
     },
