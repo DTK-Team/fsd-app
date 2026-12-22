@@ -5,6 +5,8 @@ dist-ssr/
 target/
 *.local
 plans/
+.zed/
+
 
 # Editor & OS artifacts
 .DS_Store
