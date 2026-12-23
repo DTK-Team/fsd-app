@@ -117,7 +117,6 @@ const filterCounts = computed<Record<WorkspaceFilter, number>>(() => ({
 
 const teamGroups = computed(() => Object.entries(groupedTeamItems.value));
 
-
 const accessRoomLink = computed(
   () => `fsd.app/room/${activeAccessSpace.value.toLowerCase()}-8a92k`
 );
