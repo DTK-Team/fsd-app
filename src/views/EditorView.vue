@@ -4,7 +4,7 @@ import { toast } from "vue-sonner";
 import type { BoardMeta, ShapeKind } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
 import CanvasStage from "../components/canvas/CanvasStage.vue";
-import AppTopbar from "../components/layout/AppTopbar.vue";
+import AppTopbar, { type EditorDocTab } from "../components/layout/AppTopbar.vue";
 import LeftSidebar from "../components/layout/LeftSidebar.vue";
 import RightSidebar from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
@@ -19,26 +19,55 @@ const emit = defineEmits<{
   (e: "go-home"): void;
 }>();
 
+function formatDocTitle(title: string): string {
+  const trimmed = title.trim() || "Untitled";
+  return /\.fsd$/i.test(trimmed) ? trimmed : `${trimmed}.fsd`;
+}
+
 const canvas = ref<InstanceType<typeof CanvasStage> | null>(null);
 const leftCollapsed = ref(false);
 const rightCollapsed = ref(false);
 const canEdit = ref(true);
 const selectedIds = ref<string[]>([]);
 
-const showCreateModal = ref(false);
+const tabs = ref<EditorDocTab[]>([
+  { id: props.board.id, title: formatDocTitle(props.board.title), dirty: false },
+]);
+const activeTabId = ref(props.board.id);
 
-const scale = computed(() => canvas.value?.scale ?? 1);
+const activeTab = computed(
+  () => tabs.value.find((t) => t.id === activeTabId.value) ?? tabs.value[0]
+);
+const activeBoardId = computed(() => activeTab.value?.id ?? props.board.id);
+const activeBoardTitle = computed(
+  () => activeTab.value?.title ?? formatDocTitle(props.board.title)
+);
+
+const showCreateModal = ref(false);
 const gridVisible = computed(() => canvas.value?.gridVisible ?? true);
 
 watch(
   () => props.board.id,
-  () => {
+  (newId) => {
     selectedIds.value = [];
+    const title = formatDocTitle(props.board.title);
+    const existing = tabs.value.find((t) => t.id === newId);
+    if (!existing) {
+      tabs.value = [{ id: newId, title, dirty: false }, ...tabs.value];
+    } else {
+      existing.title = title;
+    }
+    activeTabId.value = newId;
   }
 );
 
 function handleAddShape(kind: ShapeKind) {
+  if (!canEdit.value) {
+    toast.warning("Bạn chỉ có quyền xem trong phòng này.");
+    return;
+  }
   canvas.value?.createShapeAt(kind);
+  if (activeTab.value) activeTab.value.dirty = true;
 }
 
 function handleToggleGrid() {
@@ -51,23 +80,52 @@ function handleSave() {
     toast.warning("Bạn chỉ có quyền xem trong phòng này.");
     return;
   }
+  if (activeTab.value) activeTab.value.dirty = false;
   // TODO(DRA-10): gọi Tauri IPC lưu tệp .fsd thật khi DRA-10 hoàn tất.
   toast.info("Tính năng lưu tệp .fsd đang được tích hợp (DRA-10).");
 }
 
-function openCreateModal() {
-  showCreateModal.value = true;
+function handleSelectTab(tabId: string) {
+  if (tabId === activeTabId.value) return;
+  activeTabId.value = tabId;
+  selectedIds.value = [];
+}
+
+function handleCloseTab(tabId: string) {
+  const idx = tabs.value.findIndex((t) => t.id === tabId);
+  if (idx === -1) return;
+  const remaining = tabs.value.filter((t) => t.id !== tabId);
+  if (remaining.length === 0) {
+    emit("go-home");
+    return;
+  }
+  tabs.value = remaining;
+  if (activeTabId.value === tabId) {
+    const next = remaining[Math.min(idx, remaining.length - 1)];
+    activeTabId.value = next.id;
+    selectedIds.value = [];
+  }
+}
+
+function handleNewTab() {
+  if (!canEdit.value) return;
+  const existingNames = new Set(tabs.value.map((t) => t.title.toLowerCase()));
+  let title = "Untitled.fsd";
+  let n = 2;
+  while (existingNames.has(title.toLowerCase())) {
+    title = `Untitled-${n}.fsd`;
+    n += 1;
+  }
+  const id = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+  tabs.value = [...tabs.value, { id, title, dirty: false }];
+  activeTabId.value = id;
+  selectedIds.value = [];
 }
 
 function handleCreateNewBoard() {
   // TODO(DRA-10): kết nối Tauri IPC tạo tệp .fsd thật khi DRA-10 hoàn tất.
   showCreateModal.value = false;
   toast.info("Tính năng tạo tệp .fsd mới đang được tích hợp (DRA-10).");
-}
-
-function handleOpenFile() {
-  // TODO(DRA-10): kết nối hộp thoại mở tệp .fsd ZIP thật.
-  toast.info("Tính năng mở tệp .fsd từ ổ đĩa đang được tích hợp (DRA-10).");
 }
 
 function handleShare() {
@@ -100,23 +158,19 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
     <AppTopbar
-      :board-title="board.title"
-      :scale="scale"
+      :tabs="tabs"
+      :active-tab-id="activeTabId"
       :left-collapsed="leftCollapsed"
       :right-collapsed="rightCollapsed"
       :can-edit="canEdit"
       @go-home="emit('go-home')"
       @toggle-left="leftCollapsed = !leftCollapsed"
       @toggle-right="rightCollapsed = !rightCollapsed"
-      @toggle-can-edit="canEdit = !canEdit"
-      @create-new="openCreateModal"
-      @open-file="handleOpenFile"
-      @save="handleSave"
+      @select-tab="handleSelectTab"
+      @close-tab="handleCloseTab"
+      @new-tab="handleNewTab"
       @share="handleShare"
       @export="handleExport"
-      @zoom-out="canvas?.zoomOut()"
-      @zoom-in="canvas?.zoomIn()"
-      @reset-view="canvas?.resetView()"
     />
 
     <div class="flex min-h-0 flex-1 overflow-hidden">
@@ -125,16 +179,16 @@ onBeforeUnmount(() => {
       <main class="min-w-0 flex-1 overflow-hidden bg-[var(--bg-canvas)]">
         <CanvasStage
           ref="canvas"
-          :key="board.id"
+          :key="activeBoardId"
           :adapter="adapter"
-          :board-id="board.id"
+          :board-id="activeBoardId"
           :can-edit="canEdit"
           @selection-change="selectedIds = $event"
         />
       </main>
 
       <RightSidebar
-        :board="board"
+        :board="{ ...board, id: activeBoardId, title: activeBoardTitle.replace(/\.fsd$/i, '') }"
         :collapsed="rightCollapsed"
         :selected-count="selectedIds.length"
         :grid-visible="gridVisible"
@@ -142,7 +196,7 @@ onBeforeUnmount(() => {
       >
         <PropertiesPanel
           :adapter="adapter"
-          :board-id="board.id"
+          :board-id="activeBoardId"
           :selected-ids="selectedIds"
           :can-edit="canEdit"
         />

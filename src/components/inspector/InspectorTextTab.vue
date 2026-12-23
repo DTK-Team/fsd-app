@@ -10,6 +10,7 @@ import {
   validateTextContent,
 } from "../../lib/inspector/propertyUtils";
 import { COLOR_DEBOUNCE_MS, normalizeHexColor, toColorPickerHex } from "../../lib/format";
+import FlatSelect, { type FlatSelectOption } from "../ui/FlatSelect.vue";
 
 const props = defineProps<{
   nodes: ShapeNode[];
@@ -29,6 +30,11 @@ const FONT_FAMILIES = [
   "Courier New",
   "Verdana",
 ] as const;
+
+const FONT_FAMILY_OPTIONS: readonly FlatSelectOption[] = FONT_FAMILIES.map((font) => ({
+  value: font,
+  label: font,
+}));
 
 const textNodes = computed(() => props.nodes.filter((n) => hasTextSupport(n.kind)));
 const sharedText = computed(() => readSharedValue(textNodes.value, (n) => n.text ?? ""));
@@ -148,9 +154,9 @@ function handleCompositionEnd(e: CompositionEvent) {
   emitTextIfValid(value);
 }
 
-function handleFontFamily(e: Event) {
+function handleFontFamily(fontFamily: string) {
   if (props.disabled) return;
-  emit("update-style", { fontFamily: (e.target as HTMLSelectElement).value });
+  emit("update-style", { fontFamily });
 }
 
 function commitFontSize() {
@@ -261,16 +267,16 @@ function handleTextBorderPicker(e: Event) {
         Font
       </h3>
       <div class="grid grid-cols-3 gap-2">
-        <select
-          :disabled="disabled"
-          :value="sharedFontFamily.mixed ? 'Inter' : sharedFontFamily.value"
-          class="col-span-2 h-8 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs outline-none focus:border-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-60"
-          @change="handleFontFamily"
-        >
-          <option v-for="font in FONT_FAMILIES" :key="font" :value="font">
-            {{ font }}
-          </option>
-        </select>
+        <div class="col-span-2">
+          <FlatSelect
+            :model-value="sharedFontFamily.mixed ? 'Inter' : sharedFontFamily.value"
+            :options="FONT_FAMILY_OPTIONS"
+            :disabled="disabled"
+            size="sm"
+            aria-label="Phông chữ"
+            @change="handleFontFamily"
+          />
+        </div>
         <label
           class="flex h-8 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
         >
