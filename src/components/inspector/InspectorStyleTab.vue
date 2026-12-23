@@ -17,6 +17,7 @@ import {
   validateTextContent,
 } from "../../lib/inspector/propertyUtils";
 import { COLOR_DEBOUNCE_MS, normalizeHexColor, toColorPickerHex } from "../../lib/format";
+import FlatSelect, { type FlatSelectOption } from "../ui/FlatSelect.vue";
 
 const props = defineProps<{
   nodes: ShapeNode[];
@@ -31,6 +32,19 @@ const emit = defineEmits<{
 }>();
 
 const DEFAULT_ROUNDED_RADIUS = 8;
+
+const GRADIENT_DIRECTION_OPTIONS: readonly FlatSelectOption[] = [
+  { value: "south", label: "South" },
+  { value: "north", label: "North" },
+  { value: "east", label: "East" },
+  { value: "west", label: "West" },
+];
+
+const STROKE_STYLE_OPTIONS: readonly FlatSelectOption[] = [
+  { value: "solid", label: "Solid" },
+  { value: "dashed", label: "Dashed" },
+  { value: "dotted", label: "Dotted" },
+];
 
 const sharedFill = computed(() => readSharedValue(props.nodes, (n) => n.style.fill ?? ""));
 const sharedStroke = computed(() => readSharedValue(props.nodes, (n) => n.style.stroke ?? ""));
@@ -150,9 +164,9 @@ function toggleGradient(checked: boolean) {
   });
 }
 
-function handleGradientDirection(e: Event) {
+function handleGradientDirection(value: string) {
   if (props.disabled) return;
-  const dir = (e.target as HTMLSelectElement).value as GradientDirection;
+  const dir = value as GradientDirection;
   emit("update-style", { gradientDirection: dir, gradientEnabled: true });
 }
 
@@ -162,9 +176,9 @@ function handleGradientColor(e: Event) {
   emitDebouncedStyle({ gradientColor: color, gradientEnabled: true });
 }
 
-function handleStrokeStyleChange(e: Event) {
+function handleStrokeStyleChange(value: string) {
   if (props.disabled) return;
-  const strokeStyle = (e.target as HTMLSelectElement).value as StrokeStyle;
+  const strokeStyle = value as StrokeStyle;
   const needsWidth = !sharedStrokeWidth.value.mixed && sharedStrokeWidth.value.value === 0;
   emit("update-style", needsWidth ? { strokeStyle, strokeWidth: 1 } : { strokeStyle });
 }
@@ -415,17 +429,16 @@ function handleQuickCompositionEnd(e: CompositionEvent) {
             class="h-7 w-8 cursor-pointer rounded border border-[var(--border-default)] bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-60"
             @input="handleGradientColor"
           />
-          <select
-            :disabled="disabled"
-            :value="sharedGradientDirection.mixed ? 'south' : sharedGradientDirection.value"
-            class="h-7 w-24 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs outline-none focus:border-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-60"
-            @change="handleGradientDirection"
-          >
-            <option value="south">South</option>
-            <option value="north">North</option>
-            <option value="east">East</option>
-            <option value="west">West</option>
-          </select>
+          <div class="w-24">
+            <FlatSelect
+              :model-value="sharedGradientDirection.mixed ? 'south' : sharedGradientDirection.value"
+              :options="GRADIENT_DIRECTION_OPTIONS"
+              :disabled="disabled"
+              size="xs"
+              aria-label="Hướng Gradient"
+              @change="handleGradientDirection"
+            />
+          </div>
         </div>
       </div>
     </section>
@@ -465,16 +478,14 @@ function handleQuickCompositionEnd(e: CompositionEvent) {
       </div>
 
       <div class="grid grid-cols-2 gap-2">
-        <select
+        <FlatSelect
+          :model-value="sharedStrokeStyle.mixed ? 'solid' : sharedStrokeStyle.value"
+          :options="STROKE_STYLE_OPTIONS"
           :disabled="disabled"
-          :value="sharedStrokeStyle.mixed ? 'solid' : sharedStrokeStyle.value"
-          class="h-7 cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs outline-none focus:border-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-60"
+          size="xs"
+          aria-label="Kiểu nét viền"
           @change="handleStrokeStyleChange"
-        >
-          <option value="solid">Solid</option>
-          <option value="dashed">Dashed</option>
-          <option value="dotted">Dotted</option>
-        </select>
+        />
         <label
           class="flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
         >

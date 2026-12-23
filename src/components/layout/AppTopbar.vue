@@ -66,7 +66,11 @@ const isDev = import.meta.env.DEV;
       </button>
 
       <div class="flex min-w-0 items-center gap-2 pl-1">
-        <img src="/brand/logo-transparent.png" alt="DrawTeam" class="h-5 w-5 shrink-0" />
+        <img
+          src="/brand/logo-light-bg.png"
+          alt="DrawTeam"
+          class="h-5 w-5 shrink-0 rounded-md border border-[var(--border-default)] object-contain"
+        />
         <span class="truncate text-sm font-semibold" :title="boardTitle">{{ boardTitle }}</span>
         <span
           v-if="!canEdit"

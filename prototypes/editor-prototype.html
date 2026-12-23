@@ -1,0 +1,524 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>DrawTeam (FSD) — Prototype</title>
+  <style>
+    :root {
+      --bg-backdrop: #e9ecf1;
+      --bg-app: #ffffff;
+      --bg-surface: #f8fafc;
+      --bg-canvas: #f1f5f9;
+      --border-default: #e2e8f0;
+      --border-strong: #cbd5e1;
+      --text-primary: #0f172a;
+      --text-secondary: #64748b;
+      --primary: #0f172a;
+      --primary-fg: #ffffff;
+      --accent-primary: #2563eb;
+      --success: #15803d;
+      --warning: #b45309;
+      --warning-soft: #fef3c7;
+      --danger: #dc2626;
+      --grid-minor: rgba(148, 163, 184, 0.22);
+      --grid-major: rgba(100, 116, 139, 0.34);
+    }
+
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      font-family: -apple-system, BlinkMacSystemFont, "Inter", "Segoe UI", Roboto, sans-serif;
+      background: var(--bg-backdrop);
+      color: var(--text-primary);
+      font-size: 13px;
+    }
+
+    .desktop-stage {
+      min-height: 100vh;
+      padding: 24px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .macos-window {
+      width: 100%;
+      max-width: 1380px;
+      height: calc(100vh - 48px);
+      min-height: 760px;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg-app);
+      border-radius: 14px;
+      border: 1px solid rgba(15, 23, 42, 0.14);
+      box-shadow: 0 24px 60px rgba(15, 23, 42, 0.18);
+      overflow: hidden;
+    }
+
+    .window-titlebar {
+      height: 38px;
+      shrink: 0;
+      display: flex;
+      align-items: center;
+      gap: 12px;
+      padding: 0 14px;
+      background: #eceef2;
+      border-bottom: 1px solid var(--border-default);
+      user-select: none;
+    }
+    .traffic-lights { display: flex; align-items: center; gap: 8px; }
+    .traffic-lights span { width: 12px; height: 12px; border-radius: 50%; display: inline-block; }
+    .dot-close { background: #ff5f57; border: 1px solid #e0443e; }
+    .dot-min { background: #febc2e; border: 1px solid #d89e24; }
+    .dot-max { background: #28c840; border: 1px solid #1aab29; }
+    .window-title { font-size: 12px; font-weight: 600; color: #334155; }
+
+    /* AppTopbar.vue */
+    .topbar {
+      height: 54px;
+      flex-shrink: 0;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      padding: 0 12px;
+      border-bottom: 1px solid var(--border-default);
+      background: var(--bg-app);
+    }
+    .row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+    .btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: 6px;
+      border: 1px solid var(--border-default);
+      background: var(--bg-app);
+      color: var(--text-primary);
+      font-size: 12px;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+    }
+    .btn:hover:not(:disabled) { background: var(--bg-surface); }
+    .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+    .btn-icon { width: 32px; padding: 0; justify-content: center; }
+    .btn-primary { background: var(--primary); color: var(--primary-fg); border-color: var(--primary); }
+
+    .brand-badge {
+      width: 20px; height: 20px; border-radius: 5px;
+      border: 1px solid var(--border-default);
+      display: grid; place-items: center; font-size: 10px; font-weight: 700;
+      background: var(--bg-surface); color: var(--text-secondary);
+    }
+    .board-title { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 220px; outline: none; }
+    .role-dev { font-size: 12px; font-weight: 500; color: var(--success); }
+    .role-dev.readonly { border-color: var(--warning); background: var(--warning-soft); color: var(--warning); }
+
+    .zoom-box {
+      display: inline-flex; align-items: center; gap: 4px; padding: 2px;
+      border: 1px solid var(--border-default); border-radius: 6px; background: var(--bg-surface);
+    }
+    .zoom-box button { width: 28px; height: 28px; border: 0; border-radius: 4px; background: transparent; cursor: pointer; color: var(--text-primary); }
+    .zoom-box button:hover { background: var(--bg-app); }
+    .zoom-label { width: 52px; text-align: center; font-size: 12px; font-weight: 500; font-variant-numeric: tabular-nums; }
+
+    /* Main 3-pane workspace */
+    .main-row { display: flex; flex: 1; min-height: 0; overflow: hidden; }
+
+    .left-sidebar { width: 260px; flex-shrink: 0; display: flex; flex-direction: column; border-right: 1px solid var(--border-default); background: var(--bg-app); }
+    .left-sidebar.collapsed { display: none; }
+    .panel-head {
+      height: 40px; flex-shrink: 0; display: flex; align-items: center; justify-content: space-between;
+      padding: 0 12px; border-bottom: 1px solid var(--border-default); font-size: 12px; font-weight: 600;
+    }
+    .panel-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 14px; }
+    .section-title { font-size: 11px; font-weight: 600; letter-spacing: 0.05em; text-transform: uppercase; color: var(--text-secondary); margin: 0 0 6px; }
+    .hint { font-size: 12px; line-height: 1.45; color: var(--text-secondary); margin: 0 0 12px; }
+
+    .palette { display: flex; flex-direction: column; gap: 8px; }
+    .palette-item {
+      display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 12px; text-align: left;
+      border: 1px solid var(--border-default); border-radius: 8px; background: var(--bg-app); color: var(--text-primary); cursor: pointer;
+    }
+    .palette-item:hover:not(:disabled) { background: var(--bg-surface); border-color: var(--border-strong); }
+    .palette-item:disabled { opacity: 0.5; cursor: not-allowed; }
+    .palette-ico { width: 28px; height: 28px; border-radius: 6px; border: 1px solid var(--border-default); display: grid; place-items: center; color: var(--accent-primary); font-weight: 600; }
+
+    .canvas-stage { position: relative; flex: 1; min-width: 0; overflow: hidden; background: var(--bg-canvas); }
+    .grid-layer {
+      position: absolute; inset: 0;
+      background-image:
+        linear-gradient(to right, var(--grid-minor) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-minor) 1px, transparent 1px),
+        linear-gradient(to right, var(--grid-major) 1px, transparent 1px),
+        linear-gradient(to bottom, var(--grid-major) 1px, transparent 1px),
+        linear-gradient(to right, var(--bg-app) 16px, transparent 16px);
+      background-size: 20px 20px, 20px 20px, 100px 100px, 100px 100px, 100% 100%;
+    }
+    .grid-layer.off { background-image: none; }
+    .canvas-error {
+      position: relative;
+      z-index: 2;
+      padding: 12px 16px;
+      font-size: 16px;
+      font-weight: 500;
+      color: var(--danger);
+      pointer-events: none;
+    }
+    .canvas-world { position: relative; width: 100%; height: 100%; transform-origin: 0 0; }
+    .node { position: absolute; border: 1.5px solid #475569; background: #fff; cursor: move; user-select: none; }
+    .node.selected { border-color: var(--accent-primary); box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.22); }
+    .node[data-kind="button"] { display: grid; place-items: center; border-radius: 6px; background: #0f172a; color: #fff; border-color: #0f172a; }
+    .node[data-kind="input"] { display: flex; align-items: center; padding: 0 10px; border-radius: 6px; color: #64748b; }
+    .node[data-kind="navbar"] { display: flex; align-items: center; padding: 0 14px; font-weight: 600; }
+    .node[data-kind="image"] { display: grid; place-items: center; background: #f8fafc; color: #64748b; }
+    .node[data-kind="frame"] { border-style: dashed; background: rgba(255, 255, 255, 0.72); }
+
+    .grid-status {
+      position: absolute; left: 12px; bottom: 12px; z-index: 3;
+      padding: 4px 10px; border-radius: 6px; border: 1px solid var(--border-default);
+      background: var(--bg-app); font-size: 11.5px; color: var(--text-primary);
+    }
+
+    .right-sidebar { width: 300px; flex-shrink: 0; display: flex; flex-direction: column; border-left: 1px solid var(--border-default); background: var(--bg-app); }
+    .right-sidebar.collapsed { display: none; }
+
+    .switch-card {
+      display: flex; align-items: center; justify-content: space-between;
+      padding: 8px 12px; border: 1px solid var(--border-default); border-radius: 8px; background: var(--bg-surface);
+    }
+    .switch-btn {
+      position: relative; width: 36px; height: 20px; border-radius: 999px; border: 0; cursor: pointer;
+      background: var(--border-strong); transition: background 0.15s;
+    }
+    .switch-btn[aria-checked="true"] { background: var(--accent-primary); }
+    .switch-btn::after {
+      content: ""; position: absolute; top: 3px; left: 4px; width: 14px; height: 14px; border-radius: 50%;
+      background: #fff; transition: transform 0.15s;
+    }
+    .switch-btn[aria-checked="true"]::after { transform: translateX(14px); }
+
+    .tabs { display: grid; grid-template-columns: repeat(3, 1fr); border-bottom: 1px solid var(--border-default); background: var(--bg-app); }
+    .tab-btn {
+      padding: 10px 0; border: 0; background: transparent; font-size: 12px; font-weight: 500;
+      color: var(--text-secondary); cursor: pointer; border-bottom: 2px solid transparent;
+    }
+    .tab-btn[aria-selected="true"] { color: var(--accent-primary); border-bottom-color: var(--accent-primary); }
+    .grid-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 10px; }
+    .field label { display: block; font-size: 11px; color: var(--text-secondary); margin-bottom: 4px; }
+    .field input { width: 100%; height: 30px; padding: 0 8px; border: 1px solid var(--border-default); border-radius: 6px; background: var(--bg-app); color: var(--text-primary); }
+  </style>
+</head>
+<body>
+  <div class="desktop-stage">
+    <div class="macos-window">
+      <div class="window-titlebar">
+        <div class="traffic-lights" aria-hidden="true">
+          <span class="dot-close"></span>
+          <span class="dot-min"></span>
+          <span class="dot-max"></span>
+        </div>
+        <span class="window-title">DrawTeam (FSD)</span>
+      </div>
+
+      <header class="topbar">
+        <div class="row">
+          <button class="btn" id="btnHome">← Trang chủ</button>
+          <button class="btn btn-icon" id="btnToggleLeft" aria-pressed="true" title="Thu gọn thanh công cụ">◧</button>
+          <div class="row" style="padding-left:4px;">
+            <span class="brand-badge">◫</span>
+            <span class="board-title" contenteditable="true" id="topbarTitle">onboarding-v1</span>
+          </div>
+        </div>
+
+        <div class="zoom-box">
+          <button id="zoomOut" title="Thu nhỏ">−</button>
+          <span class="zoom-label" id="zoomLabel">371%</span>
+          <button id="zoomIn" title="Phóng to">+</button>
+          <button id="zoomReset" title="Đặt lại góc nhìn (100%)">↻</button>
+        </div>
+
+        <div class="row">
+          <button class="btn role-dev" id="roleToggle" title="Công tắc dev: thử chuyển quyền Can edit / Can view">Can edit</button>
+          <button class="btn" id="btnNew">+ Tạo mới</button>
+          <button class="btn" id="btnOpen">Mở</button>
+          <button class="btn" id="btnSave">Lưu</button>
+          <button class="btn btn-primary" id="btnShare">Chia sẻ</button>
+          <button class="btn" id="btnExport">Export</button>
+          <button class="btn btn-icon" id="btnToggleRight" aria-pressed="true" title="Thu gọn bảng thuộc tính">◨</button>
+        </div>
+      </header>
+
+      <div class="main-row">
+        <aside class="left-sidebar" id="leftSidebar">
+          <div class="panel-head"><span>❖ Khối thành phần</span></div>
+          <div class="panel-scroll">
+            <p class="section-title">7 khối cơ bản (v1)</p>
+            <p class="hint">Nhấn để thêm vào tâm hoặc kéo thả trực tiếp lên Canvas.</p>
+            <div class="palette" id="palette"></div>
+          </div>
+        </aside>
+
+        <main class="canvas-stage" id="canvasStage">
+          <div class="grid-layer" id="gridLayer">
+            <div class="canvas-error" id="canvasError">Không thể mở board.</div>
+            <div class="canvas-world" id="canvasWorld"></div>
+          </div>
+          <div class="grid-status" id="gridStatus">Lưới: Bật</div>
+        </main>
+
+        <aside class="right-sidebar" id="rightSidebar">
+          <div class="panel-head">
+            <span>≡ Thuộc tính</span>
+            <span id="selectedCount" style="font-size:11px;font-weight:400;color:var(--text-secondary);"></span>
+          </div>
+
+          <div id="boardEmptyState" class="panel-scroll" style="display:flex;flex-direction:column;gap:16px;">
+            <div>
+              <p class="section-title">Thông tin Board</p>
+              <p style="margin:0 0 2px;font-size:14px;font-weight:600;" id="metaTitle">onboarding-v1</p>
+              <p style="margin:0;font-size:12px;color:var(--text-secondary);">Cập nhật: 00:48 23/12/2026</p>
+            </div>
+            <div style="border-top:1px solid var(--border-default);padding-top:16px;">
+              <p class="section-title" style="margin-bottom:8px;">Hiển thị Canvas</p>
+              <div class="switch-card">
+                <span style="font-size:12px;font-weight:500;">⊞ Lưới nền (Grid)</span>
+                <button class="switch-btn" id="gridSwitch" role="switch" aria-checked="true"></button>
+              </div>
+            </div>
+            <p class="hint">Chọn một hoặc nhiều khối trên Canvas để chỉnh kích thước (X, Y, W, H) và giao diện (Fill, Stroke, Bo góc, Opacity, Chữ).</p>
+          </div>
+
+          <div id="inspectorPanel" style="display:none;flex:1;min-height:0;overflow-y:auto;">
+            <div class="tabs" role="tablist">
+              <button class="tab-btn" role="tab" aria-selected="true" data-tab="style">Style</button>
+              <button class="tab-btn" role="tab" aria-selected="false" data-tab="text">Text</button>
+              <button class="tab-btn" role="tab" aria-selected="false" data-tab="arrange">Arrange</button>
+            </div>
+            <div class="panel-scroll">
+              <div id="tabStyle">
+                <div class="grid-2">
+                  <div class="field"><label>Fill</label><input type="color" id="propFill" value="#ffffff" /></div>
+                  <div class="field"><label>Stroke</label><input type="color" id="propStroke" value="#475569" /></div>
+                </div>
+                <div class="grid-2">
+                  <div class="field"><label>Bo góc (px)</label><input type="number" id="propRadius" min="0" max="64" value="6" /></div>
+                  <div class="field"><label>Opacity</label><input type="number" id="propOpacity" min="0" max="1" step="0.05" value="1" /></div>
+                </div>
+              </div>
+              <div id="tabText" style="display:none;">
+                <div class="field"><label>Nội dung chữ</label><input type="text" id="propText" /></div>
+              </div>
+              <div id="tabArrange" style="display:none;">
+                <div class="grid-2">
+                  <div class="field"><label>X</label><input type="number" id="propX" /></div>
+                  <div class="field"><label>Y</label><input type="number" id="propY" /></div>
+                  <div class="field"><label>W</label><input type="number" id="propW" /></div>
+                  <div class="field"><label>H</label><input type="number" id="propH" /></div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const SHAPES = [
+      { kind: "frame", icon: "#", name: "Khung (Frame)", desc: "Vùng màn hình / trang", w: 360, h: 240, text: "Screen Frame", fill: "#ffffff", stroke: "#475569" },
+      { kind: "rect", icon: "□", name: "Hình chữ nhật", desc: "Khối bố cục cơ bản", w: 160, h: 96, text: "", fill: "#ffffff", stroke: "#475569" },
+      { kind: "text", icon: "T", name: "Văn bản", desc: "Tiêu đề, đoạn chữ", w: 180, h: 32, text: "Tiêu đề wireframe", fill: "#ffffff", stroke: "#475569" },
+      { kind: "button", icon: "▭", name: "Nút bấm", desc: "Hành động chính / phụ", w: 132, h: 38, text: "Xác nhận", fill: "#0f172a", stroke: "#0f172a" },
+      { kind: "input", icon: "⇥", name: "Ô nhập liệu", desc: "Trường nhập biểu mẫu", w: 220, h: 38, text: "Nhập email...", fill: "#ffffff", stroke: "#475569" },
+      { kind: "image", icon: "🖼", name: "Hình ảnh", desc: "Khung ảnh giữ chỗ", w: 180, h: 120, text: "Image Placeholder", fill: "#f8fafc", stroke: "#475569" },
+      { kind: "navbar", icon: "▤", name: "Thanh điều hướng", desc: "Thanh menu đầu trang", w: 520, h: 48, text: "Brand · Home · Docs", fill: "#ffffff", stroke: "#475569" }
+    ];
+
+    const state = { scale: 3.71, gridVisible: true, canEdit: true, nodes: [], selectedId: null, activeTab: "style", seq: 1 };
+    const $ = (id) => document.getElementById(id);
+
+    function renderPalette() {
+      $("palette").innerHTML = "";
+      SHAPES.forEach((s) => {
+        const btn = document.createElement("button");
+        btn.className = "palette-item";
+        btn.disabled = !state.canEdit;
+        btn.draggable = state.canEdit;
+        btn.innerHTML = `<span class="palette-ico">${s.icon}</span><span><div style="font-size:12.5px;font-weight:600;">${s.name}</div><div style="font-size:11px;color:var(--text-secondary);">${s.desc}</div></span>`;
+        btn.onclick = () => addNode(s, 40 + state.seq * 18, 56 + state.seq * 18);
+        btn.ondragstart = (e) => e.dataTransfer.setData("text/plain", s.kind);
+        $("palette").appendChild(btn);
+      });
+    }
+
+    function addNode(shape, x, y) {
+      if (!state.canEdit) return;
+      const node = {
+        id: "node-" + (state.seq++),
+        kind: shape.kind,
+        x: Math.round(x),
+        y: Math.round(y),
+        w: shape.w,
+        h: shape.h,
+        text: shape.text,
+        fill: shape.fill,
+        stroke: shape.stroke,
+        radius: 6,
+        opacity: 1
+      };
+      state.nodes.push(node);
+      state.selectedId = node.id;
+      renderNodes();
+      syncRightSidebar();
+    }
+
+    function renderNodes() {
+      const world = $("canvasWorld");
+      world.innerHTML = "";
+      state.nodes.forEach((n) => {
+        const el = document.createElement("div");
+        el.className = "node" + (n.id === state.selectedId ? " selected" : "");
+        el.dataset.kind = n.kind;
+        el.textContent = n.text;
+        Object.assign(el.style, {
+          left: n.x + "px",
+          top: n.y + "px",
+          width: n.w + "px",
+          height: n.h + "px",
+          background: n.kind === "frame" ? "rgba(255,255,255,0.72)" : n.fill,
+          borderColor: n.stroke,
+          borderRadius: n.radius + "px",
+          opacity: n.opacity
+        });
+        el.onmousedown = (e) => {
+          e.stopPropagation();
+          state.selectedId = n.id;
+          renderNodes();
+          syncRightSidebar();
+          if (!state.canEdit) return;
+          const sx = e.clientX, sy = e.clientY, ox = n.x, oy = n.y;
+          const move = (ev) => {
+            n.x = Math.round(ox + (ev.clientX - sx) / state.scale);
+            n.y = Math.round(oy + (ev.clientY - sy) / state.scale);
+            renderNodes();
+            syncInspectorInputs();
+          };
+          const up = () => { window.removeEventListener("mousemove", move); window.removeEventListener("mouseup", up); };
+          window.addEventListener("mousemove", move);
+          window.addEventListener("mouseup", up);
+        };
+        world.appendChild(el);
+      });
+    }
+
+    function syncInspectorInputs() {
+      const n = state.nodes.find((x) => x.id === state.selectedId);
+      if (!n) return;
+      $("propFill").value = n.fill;
+      $("propStroke").value = n.stroke;
+      $("propRadius").value = n.radius;
+      $("propOpacity").value = n.opacity;
+      $("propText").value = n.text;
+      $("propX").value = n.x;
+      $("propY").value = n.y;
+      $("propW").value = n.w;
+      $("propH").value = n.h;
+    }
+
+    function syncRightSidebar() {
+      const n = state.nodes.find((x) => x.id === state.selectedId);
+      $("selectedCount").textContent = n ? "Đang chọn 1 khối" : "";
+      $("boardEmptyState").style.display = n ? "none" : "flex";
+      $("inspectorPanel").style.display = n ? "block" : "none";
+      ["propFill", "propStroke", "propRadius", "propOpacity", "propText", "propX", "propY", "propW", "propH"].forEach((id) => {
+        $(id).disabled = !state.canEdit;
+      });
+      syncInspectorInputs();
+    }
+
+    function applyZoom() {
+      $("zoomLabel").textContent = Math.round(state.scale * 100) + "%";
+    }
+
+    $("zoomIn").onclick = () => { state.scale = Math.min(8, +(state.scale + 0.1).toFixed(2)); applyZoom(); };
+    $("zoomOut").onclick = () => { state.scale = Math.max(0.25, +(state.scale - 0.1).toFixed(2)); applyZoom(); };
+    $("zoomReset").onclick = () => { state.scale = 1; applyZoom(); };
+
+    $("btnToggleLeft").onclick = () => {
+      const c = $("leftSidebar").classList.toggle("collapsed");
+      $("btnToggleLeft").setAttribute("aria-pressed", String(!c));
+    };
+    $("btnToggleRight").onclick = () => {
+      const c = $("rightSidebar").classList.toggle("collapsed");
+      $("btnToggleRight").setAttribute("aria-pressed", String(!c));
+    };
+
+    $("gridSwitch").onclick = () => {
+      state.gridVisible = !state.gridVisible;
+      $("gridSwitch").setAttribute("aria-checked", String(state.gridVisible));
+      $("gridLayer").classList.toggle("off", !state.gridVisible);
+      $("gridStatus").textContent = "Lưới: " + (state.gridVisible ? "Bật" : "Tắt");
+    };
+
+    $("roleToggle").onclick = () => {
+      state.canEdit = !state.canEdit;
+      $("roleToggle").textContent = state.canEdit ? "Can edit" : "Can view";
+      $("roleToggle").classList.toggle("readonly", !state.canEdit);
+      $("btnNew").disabled = !state.canEdit;
+      $("btnSave").disabled = !state.canEdit;
+      renderPalette();
+      syncRightSidebar();
+    };
+
+    $("topbarTitle").oninput = (e) => { $("metaTitle").textContent = e.target.textContent; };
+
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.onclick = () => {
+        state.activeTab = btn.dataset.tab;
+        document.querySelectorAll(".tab-btn").forEach((b) => b.setAttribute("aria-selected", String(b === btn)));
+        $("tabStyle").style.display = state.activeTab === "style" ? "block" : "none";
+        $("tabText").style.display = state.activeTab === "text" ? "block" : "none";
+        $("tabArrange").style.display = state.activeTab === "arrange" ? "block" : "none";
+      };
+    });
+
+    const bindProp = (id, fn) => {
+      $(id).oninput = () => {
+        const n = state.nodes.find((x) => x.id === state.selectedId);
+        if (!n || !state.canEdit) return;
+        fn(n);
+        renderNodes();
+      };
+    };
+    bindProp("propFill", (n) => (n.fill = $("propFill").value));
+    bindProp("propStroke", (n) => (n.stroke = $("propStroke").value));
+    bindProp("propRadius", (n) => (n.radius = Math.max(0, Number($("propRadius").value) || 0)));
+    bindProp("propOpacity", (n) => (n.opacity = Math.min(1, Math.max(0, Number($("propOpacity").value) || 0))));
+    bindProp("propText", (n) => (n.text = $("propText").value));
+    bindProp("propX", (n) => (n.x = Number($("propX").value) || 0));
+    bindProp("propY", (n) => (n.y = Number($("propY").value) || 0));
+    bindProp("propW", (n) => (n.w = Math.max(20, Number($("propW").value) || 20)));
+    bindProp("propH", (n) => (n.h = Math.max(20, Number($("propH").value) || 20)));
+
+    const stage = $("canvasStage");
+    stage.ondragover = (e) => e.preventDefault();
+    stage.ondrop = (e) => {
+      e.preventDefault();
+      const shape = SHAPES.find((s) => s.kind === e.dataTransfer.getData("text/plain"));
+      if (!shape) return;
+      const r = stage.getBoundingClientRect();
+      addNode(shape, (e.clientX - r.left) / state.scale, (e.clientY - r.top) / state.scale);
+    };
+    stage.onmousedown = () => { state.selectedId = null; renderNodes(); syncRightSidebar(); };
+
+    renderPalette();
+    applyZoom();
+    syncRightSidebar();
+  </script>
+</body>
+</html>
