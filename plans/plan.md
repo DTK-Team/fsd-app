@@ -1,11 +1,8 @@
-# DRA-25 Plan
+# Plan: drawteam-workspace.html
+Scope: Full-bleed 100dvh, displayName() ẩn .fsd, master-detail Team Space, lọc All/Solo/Team + List/Grid.
+Files: drawteam-workspace.html
 
-## Scope & Files
-- Add `docs/test-cases.md` (>= 15 test cases mapped to AC-01..AC-07) and core Rust unit tests.
-- Target files: `docs/test-cases.md`, `crates/fsd-contract/tests/contract_tests.rs`.
-
-## TODO
-- [x] G1: Map repo crates, schemas, and existing tests.
-- [x] G2: Write `docs/test-cases.md` with >= 15 cases and AC-01..AC-07 mapping.
-- [x] G3: Add Rust unit tests for `.fsd` 7-component schema and document/manifest edge cases.
-- [x] G4: Run `cargo test` and report results with `file:line`.
+- [x] G1: Chuyển layout sang full-bleed 100dvh & topbar 52px (bỏ .window + traffic lights)
+- [ ] G2: Thêm sidebar lọc + master-detail panel Team Space (joinCode, role, iroh P2P, danh sách file)
+- [ ] G3: Thống nhất displayName() ẩn .fsd, gom Space + quyền 1 dòng, hỗ trợ List/Grid & ⌘K
+- [ ] G4: Kiểm tra cú pháp/JS nhanh bằng node --check

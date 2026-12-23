@@ -1,195 +1,229 @@
 <script setup lang="ts">
-import { onMounted, ref } from "vue";
-import { FileText, FolderOpen, FolderPlus, Plus, RefreshCw, Users } from "lucide-vue-next";
+import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { toast } from "vue-sonner";
 import type { BoardMeta } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
-import { useBoards } from "../composables/useBoards";
-import CreateBoardDialog from "../components/dialogs/CreateBoardDialog.vue";
-import { formatDateTime } from "../lib/format";
+import { useBoards, type SpaceKind, type WorkspaceFilter } from "../composables/useBoards";
+import BoardListSection from "../components/workspace/BoardListSection.vue";
+import JoinRoomModal from "../components/workspace/JoinRoomModal.vue";
+import SpaceAccessModal from "../components/workspace/SpaceAccessModal.vue";
+import WorkspaceHeader from "../components/workspace/WorkspaceHeader.vue";
+
+const WORKSPACE_TITLES: Record<WorkspaceFilter, string> = {
+  all: "Tất cả trang",
+  solo: "Solo (Local)",
+  team: "Team Space",
+};
 
 const props = defineProps<{ adapter: BackendAdapter }>();
 const emit = defineEmits<{ (e: "open-board", board: BoardMeta): void }>();
 
-const { soloBoards, loading, error, loadBoards } = useBoards(props.adapter);
+const {
+  items,
+  filteredItems,
+  groupedTeamItems,
+  livePeersCount,
+  roomMembers,
+  loading,
+  error,
+  activeFilter,
+  activeView,
+  searchQuery,
+  loadBoards,
+  createBoardItem,
+  joinRoomItem,
+  updateMemberRole,
+  kickMember,
+} = useBoards(props.adapter);
 
-const showCreateModal = ref(false);
+const headerRef = ref<{ focusSearch: () => void } | null>(null);
+const creatingBoard = ref(false);
+const modalJoinOpen = ref(false);
+const modalAccessOpen = ref(false);
+const activeAccessSpace = ref("Core");
+
+const workspaceTitle = computed(() => WORKSPACE_TITLES[activeFilter.value]);
+
+const workspaceMeta = computed(() => {
+  const peerLabel =
+    livePeersCount.value > 0 ? `${livePeersCount.value} peer đang hoạt động` : "Chỉ lưu trên máy";
+  return `${filteredItems.value.length} tệp · ${peerLabel}`;
+});
+
+const filterCounts = computed<Record<WorkspaceFilter, number>>(() => ({
+  all: items.value.length,
+  solo: items.value.filter((i) => i.space === "solo").length,
+  team: items.value.filter((i) => i.space === "team").length,
+}));
+
+const teamGroups = computed(() => Object.entries(groupedTeamItems.value));
+
+function buildUntitledName(): string {
+  const existing = new Set(items.value.map((item) => item.name.toLowerCase()));
+  if (!existing.has("untitled.fsd")) return "Untitled.fsd";
+  let index = 2;
+  while (existing.has(`untitled-${index}.fsd`)) index += 1;
+  return `Untitled-${index}.fsd`;
+}
+
+async function handleQuickCreate(space: SpaceKind, spaceLabel?: string): Promise<void> {
+  if (creatingBoard.value) return;
+  creatingBoard.value = true;
+  try {
+    const created = createBoardItem(buildUntitledName(), space, spaceLabel);
+    if (!created.ok) {
+      toast.error(created.message);
+      return;
+    }
+    toast.success(
+      space === "team"
+        ? `Đã tạo ${created.item.name} trong ${created.item.spaceLabel}`
+        : `Đã tạo ${created.item.name}`
+    );
+    emit("open-board", created.item.meta);
+  } finally {
+    creatingBoard.value = false;
+  }
+}
+
+function handleJoinSubmit(payload: {
+  code: string;
+  displayName: string;
+  colorLabel: string;
+}): void {
+  const created = joinRoomItem(payload.code, payload.displayName, payload.colorLabel);
+  if (!created) {
+    toast.error("Mã phòng không hợp lệ.");
+    return;
+  }
+  modalJoinOpen.value = false;
+  toast.success(
+    `Đã tham gia ${created.spaceLabel} (${payload.displayName} · ${payload.colorLabel})`
+  );
+}
+
+function openAccessModal(spaceName: string): void {
+  activeAccessSpace.value = spaceName;
+  modalAccessOpen.value = true;
+}
+
+function handleRoleChange(memberId: string, role: "edit" | "view"): void {
+  const updated = updateMemberRole(memberId, role);
+  if (updated) {
+    toast.success(`Đã đổi quyền ${updated.name} → ${role === "edit" ? "Edit" : "View"}`);
+  }
+}
+
+function handleKickMember(memberId: string): void {
+  const removed = kickMember(memberId);
+  if (removed) {
+    toast.success(`Đã mời ${removed.name} ra khỏi phòng`);
+  }
+}
+
+function handleCloseRoom(): void {
+  modalAccessOpen.value = false;
+  toast.info(`Đã đóng phòng P2P của ${activeAccessSpace.value}`);
+}
+
+function handleKeydown(event: KeyboardEvent): void {
+  if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "k") {
+    event.preventDefault();
+    headerRef.value?.focusSearch();
+    return;
+  }
+  if (event.key === "Escape") {
+    if (modalAccessOpen.value) modalAccessOpen.value = false;
+    else if (modalJoinOpen.value) modalJoinOpen.value = false;
+  }
+}
 
 onMounted(() => {
+  window.addEventListener("keydown", handleKeydown);
   void loadBoards();
 });
 
-function openCreateModal() {
-  showCreateModal.value = true;
-}
-
-function handleCreateBoard() {
-  // TODO(DRA-10): gọi Tauri IPC tạo tệp .fsd thật khi DRA-10 hoàn tất.
-  showCreateModal.value = false;
-  toast.info("Tính năng tạo tệp .fsd mới đang được tích hợp (DRA-10).");
-}
-
-function handleOpenFile() {
-  // TODO(DRA-10): kết nối hộp thoại mở file .fsd ZIP thật.
-  toast.info("Tính năng mở tệp .fsd từ ổ đĩa đang được tích hợp (DRA-10).");
-}
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleKeydown);
+});
 </script>
 
 <template>
-  <div class="min-h-screen bg-[var(--bg-canvas)] text-[var(--text-primary)]">
-    <header
-      class="flex h-14 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-app)] px-6"
-    >
-      <div class="flex items-center gap-2.5">
-        <img src="/brand/logo-transparent.png" alt="DrawTeam" class="h-7 w-7" />
-        <span class="text-base font-semibold tracking-tight">DrawTeam (FSD)</span>
+  <div class="workspace-shell">
+    <WorkspaceHeader
+      ref="headerRef"
+      :search-query="searchQuery"
+      :creating-board="creatingBoard"
+      :workspace-title="workspaceTitle"
+      :workspace-meta="workspaceMeta"
+      :active-filter="activeFilter"
+      :active-view="activeView"
+      :filter-counts="filterCounts"
+      :workspace-titles="WORKSPACE_TITLES"
+      @update:search-query="searchQuery = $event"
+      @update:active-filter="activeFilter = $event"
+      @update:active-view="activeView = $event"
+      @open-join="modalJoinOpen = true"
+      @create-solo="handleQuickCreate('solo')"
+    />
+
+    <main class="workspace-main">
+      <div class="content">
+        <BoardListSection
+          :loading="loading"
+          :error="error"
+          :active-filter="activeFilter"
+          :active-view="activeView"
+          :filtered-items="filteredItems"
+          :team-groups="teamGroups"
+          @retry="loadBoards"
+          @open-board="emit('open-board', $event.meta)"
+          @create-team-board="handleQuickCreate('team', $event)"
+          @open-access="openAccessModal"
+        />
       </div>
-      <div class="flex items-center gap-2">
-        <button
-          type="button"
-          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-sm font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface)]"
-          @click="handleOpenFile"
-        >
-          <FolderOpen class="h-4 w-4 text-[var(--text-secondary)]" />
-          Mở file .fsd
-        </button>
-        <button
-          type="button"
-          class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-fg)] transition hover:opacity-90"
-          @click="openCreateModal"
-        >
-          <Plus class="h-4 w-4" />
-          Tạo trang mới
-        </button>
-      </div>
-    </header>
-
-    <main class="mx-auto max-w-5xl space-y-8 p-6">
-      <!-- Khu vực 1: Solo (Local) -->
-      <section class="space-y-3" aria-labelledby="solo-heading">
-        <div class="flex items-center justify-between">
-          <div>
-            <h2 id="solo-heading" class="text-base font-semibold">Solo (Local)</h2>
-            <p class="text-xs text-[var(--text-secondary)]">
-              Các Board (.fsd) lưu cục bộ trên máy của bạn
-            </p>
-          </div>
-          <span class="text-xs text-[var(--text-secondary)]"> {{ soloBoards.length }} Board </span>
-        </div>
-
-        <!-- Loading -->
-        <div v-if="loading" class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <div
-            v-for="i in 3"
-            :key="i"
-            class="h-28 animate-pulse rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)]"
-          />
-        </div>
-
-        <!-- Error -->
-        <div
-          v-else-if="error"
-          role="alert"
-          class="flex items-center justify-between rounded-lg border border-[var(--danger)] bg-[var(--danger-soft)] p-4 text-sm text-[var(--danger)]"
-        >
-          <span>{{ error }}</span>
-          <button
-            type="button"
-            class="inline-flex cursor-pointer items-center gap-1 rounded border border-[var(--danger)] px-2.5 py-1 text-xs font-medium"
-            @click="loadBoards"
-          >
-            <RefreshCw class="h-3.5 w-3.5" />
-            Thử lại
-          </button>
-        </div>
-
-        <!-- Empty -->
-        <div
-          v-else-if="soloBoards.length === 0"
-          class="flex flex-col items-center justify-center rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-app)] py-10 text-center"
-        >
-          <FileText class="mb-2 h-8 w-8 text-[var(--text-secondary)]" />
-          <p class="text-sm font-medium">Chưa có trang wireframe nào</p>
-          <p class="mb-4 text-xs text-[var(--text-secondary)]">
-            Tạo Board đầu tiên để bắt đầu vẽ wireframe cục bộ.
-          </p>
-          <button
-            type="button"
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-fg)]"
-            @click="openCreateModal"
-          >
-            <Plus class="h-4 w-4" />
-            Tạo trang wireframe đầu tiên
-          </button>
-        </div>
-
-        <!-- Populated -->
-        <div v-else class="grid grid-cols-1 gap-4 sm:grid-cols-3">
-          <button
-            v-for="board in soloBoards"
-            :key="board.id"
-            type="button"
-            class="group flex cursor-pointer flex-col items-start rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] p-4 text-left transition hover:border-[var(--accent-primary)] hover:shadow-xs"
-            @click="emit('open-board', board)"
-          >
-            <div class="flex w-full items-center justify-between">
-              <FileText
-                class="h-4 w-4 text-[var(--text-secondary)] group-hover:text-[var(--accent-primary)]"
-              />
-              <span class="text-[11px] text-[var(--text-secondary)]">
-                v{{ board.schemaVersion }}
-              </span>
-            </div>
-            <span class="mt-3 line-clamp-1 text-sm font-semibold">{{ board.title }}</span>
-            <span class="mt-1 text-xs text-[var(--text-secondary)]">
-              Cập nhật: {{ formatDateTime(board.updatedAt) }}
-            </span>
-          </button>
-        </div>
-      </section>
-
-      <hr class="border-[var(--border-default)]" />
-
-      <!-- Khu vực 2: Team Space -->
-      <section class="space-y-3" aria-labelledby="teamspace-heading">
-        <div class="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 id="teamspace-heading" class="text-base font-semibold">Team Space</h2>
-            <p class="text-xs text-[var(--text-secondary)]">
-              Thư mục chia sẻ nhiều tệp .fsd & đồng bộ P2P cùng nhóm
-            </p>
-          </div>
-          <div class="flex items-center gap-2">
-            <button
-              type="button"
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-3 py-1.5 text-sm font-medium transition hover:bg-[var(--bg-surface)]"
-            >
-              <Users class="h-4 w-4 text-[var(--text-secondary)]" />
-              Tham gia Team Space
-            </button>
-            <button
-              type="button"
-              class="inline-flex cursor-pointer items-center gap-1.5 rounded-md bg-[var(--primary)] px-3 py-1.5 text-sm font-medium text-[var(--primary-fg)] transition hover:opacity-90"
-            >
-              <FolderPlus class="h-4 w-4" />
-              Tạo Team Space
-            </button>
-          </div>
-        </div>
-
-        <div
-          class="rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--bg-app)] p-6 text-center text-sm text-[var(--text-secondary)]"
-        >
-          Chưa có Team Space nào. Nhấn <strong>Tạo Team Space</strong> hoặc
-          <strong>Tham gia Team Space</strong> để cộng tác cùng nhóm.
-        </div>
-      </section>
     </main>
 
-    <CreateBoardDialog
-      :open="showCreateModal"
-      @close="showCreateModal = false"
-      @submit="handleCreateBoard"
+    <JoinRoomModal
+      :open="modalJoinOpen"
+      @close="modalJoinOpen = false"
+      @submit="handleJoinSubmit"
+    />
+
+    <SpaceAccessModal
+      :open="modalAccessOpen"
+      :space-name="activeAccessSpace"
+      :members="roomMembers"
+      @close="modalAccessOpen = false"
+      @role-change="handleRoleChange"
+      @kick="handleKickMember"
+      @close-room="handleCloseRoom"
     />
   </div>
 </template>
+
+<style scoped>
+.workspace-shell {
+  height: 100dvh;
+  width: 100%;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+}
+
+.workspace-main {
+  flex: 1;
+  min-width: 0;
+  overflow: auto;
+}
+
+.content {
+  flex: 1;
+  padding: 24px 28px;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+</style>
