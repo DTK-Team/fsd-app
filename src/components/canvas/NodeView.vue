@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import Konva from "konva";
+import type Konva from "konva";
 import type { VueKonvaRef } from "vue-konva";
 import type { ShadowDirection, ShapeNode } from "@drawteam/contract";
 import { CANVAS_COLORS, NODE_COLORS } from "../../lib/canvas/tokens";
 import { DEFAULT_TEXT } from "../../lib/canvas/defaults";
+import { measureTextBounds } from "../../lib/canvas/measureText";
 
 const props = defineProps<{ node: ShapeNode; draggable: boolean }>();
 
@@ -168,16 +169,21 @@ const textConfig = computed(() => {
     perfectDrawEnabled: false,
   };
 });
-//đo chiều rộng/chiều cao thực tế của chữ
+// Đo kích thước thực tế của vùng chữ bằng helper dùng chung (có cache)
 const textBoxConfig = computed(() => {
   const { width, height, style } = props.node;
   if ((!style.textBgColor && !style.textBorderColor) || !label.value) return null;
   const cfg = textConfig.value;
-  const probe = new Konva.Text(cfg);
-  const lines = probe.textArr;
-  const maxLineW = lines.reduce((max, line) => Math.max(max, line.width), 0);
-  const textW = Math.min(cfg.width, maxLineW);
-  const textH = Math.min(height, Math.max(1, lines.length) * probe.fontSize() * probe.lineHeight());
+  const { width: textW, height: textH } = measureTextBounds({
+    text: cfg.text,
+    width: cfg.width,
+    height,
+    fontFamily: cfg.fontFamily,
+    fontSize: cfg.fontSize,
+    fontStyle: cfg.fontStyle,
+    wrap: cfg.wrap,
+    ellipsis: cfg.ellipsis,
+  });
   if (textW <= 0 || textH <= 0) return null;
 
   const rawX =
