@@ -131,15 +131,7 @@ pub fn spawn_core_event_forwarder(
                 }
                 CoreEvent::DeltaApplied { topic_id, .. } => (
                     FSDCore::topic_id_to_hex(topic_id),
-                    Some((
-                        "delta",
-                        serde_json::json!({
-                            "source": "peer",
-                            "added": [],
-                            "updated": [],
-                            "removedIds": [],
-                        }),
-                    )),
+                    Some(("delta", serde_json::json!({ "source": "peer" }))),
                 ),
                 CoreEvent::PeerJoined { topic_id, peer_id } => {
                     let hex = FSDCore::topic_id_to_hex(topic_id);

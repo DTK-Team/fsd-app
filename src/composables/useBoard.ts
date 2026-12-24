@@ -23,7 +23,10 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
       !Array.isArray(delta.added) ||
       !Array.isArray(delta.updated)
     ) {
-      void adapter.openBoard(boardId).then(applySnapshot).catch(() => undefined);
+      void adapter
+        .openBoard(boardId)
+        .then(applySnapshot)
+        .catch(() => undefined);
       return;
     }
     const next = new Map(nodes.value);

@@ -118,7 +118,10 @@ export class MockAdapter implements BackendAdapter {
   }
 
   async renameBoard(boardId: string, title: string): Promise<BoardMeta> {
-    const clean = title.trim().replace(/\.fsd$/i, "").trim();
+    const clean = title
+      .trim()
+      .replace(/\.fsd$/i, "")
+      .trim();
     if (!clean) {
       throw new Error("Tên board không được để trống");
     }

@@ -200,7 +200,10 @@ async function handleRenameTab(tabId: string, newTitle: string) {
     toast.warning("Bạn chỉ có quyền xem trong phòng này.");
     return;
   }
-  const cleanTitle = newTitle.trim().replace(/\.fsd$/i, "").trim();
+  const cleanTitle = newTitle
+    .trim()
+    .replace(/\.fsd$/i, "")
+    .trim();
   if (!cleanTitle) return;
   const target = tabs.value.find((t) => t.id === tabId);
   if (!target) return;

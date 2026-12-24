@@ -223,8 +223,8 @@ onBeforeUnmount(() => {
         <h2 id="delete-board-title" class="confirm-title">Xóa board?</h2>
         <p class="confirm-desc">
           Bạn có chắc muốn xóa
-          <strong>{{ pendingDelete.name.replace(/\.fsd$/i, "") }}</strong> không? Thao tác này
-          không thể hoàn tác.
+          <strong>{{ pendingDelete.name.replace(/\.fsd$/i, "") }}</strong> không? Thao tác này không
+          thể hoàn tác.
         </p>
         <div class="confirm-actions">
           <button

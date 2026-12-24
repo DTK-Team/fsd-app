@@ -112,9 +112,7 @@ impl AppState {
     }
 
     pub fn open_board_sync(&self, board_id: &str) -> Result<BoardSnapshot, String> {
-        if board_id.trim().is_empty() {
-            return Err("board_id không được rỗng".to_string());
-        }
+        validate_board_id(board_id)?;
 
         if let Ok(guard) = self.boards.try_read() {
             if let Some(record) = guard.get(board_id) {
@@ -161,9 +159,7 @@ impl AppState {
     }
 
     pub fn rename_board_sync(&self, board_id: &str, title: &str) -> Result<BoardMeta, String> {
-        if board_id.trim().is_empty() {
-            return Err("board_id không được rỗng".to_string());
-        }
+        validate_board_id(board_id)?;
         let trimmed = title.trim();
         let base_title = if trimmed.len() >= 4
             && trimmed.is_char_boundary(trimmed.len() - 4)
@@ -196,12 +192,7 @@ impl AppState {
     }
 
     pub fn delete_board_sync(&self, board_id: &str) -> Result<(), String> {
-        if board_id.trim().is_empty() {
-            return Err("board_id không được rỗng".to_string());
-        }
-        if board_id.contains('/') || board_id.contains('\\') || board_id.contains("..") {
-            return Err("board_id không hợp lệ".to_string());
-        }
+        validate_board_id(board_id)?;
 
         let mut guard = self
             .boards
@@ -233,9 +224,7 @@ impl AppState {
         board_id: &str,
         command: fsd_contract::BoardCommand,
     ) -> Result<(BoardSnapshot, fsd_contract::BoardDelta), String> {
-        if board_id.trim().is_empty() {
-            return Err("board_id không được rỗng".to_string());
-        }
+        validate_board_id(board_id)?;
 
         let mut guard = self
             .boards
@@ -312,6 +301,9 @@ impl AppState {
                         if let Some(v) = style.shadow {
                             node.style.shadow = v;
                         }
+                        if let Some(v) = style.shadow_direction {
+                            node.style.shadow_direction = Some(v);
+                        }
                         if let Some(v) = style.sketch {
                             node.style.sketch = v;
                         }
@@ -335,6 +327,9 @@ impl AppState {
                         }
                         if let Some(v) = style.text_align {
                             node.style.text_align = Some(v);
+                        }
+                        if let Some(v) = style.vertical_align {
+                            node.style.vertical_align = Some(v);
                         }
                         if let Some(v) = style.word_wrap {
                             node.style.word_wrap = Some(v);
@@ -476,10 +471,21 @@ fn build_default_board_record(data_root: &Path, board_id: &str) -> StoredBoardRe
     }
 }
 
+fn validate_board_id(board_id: &str) -> Result<(), String> {
+    if board_id.trim().is_empty() {
+        return Err("board_id không được rỗng".to_string());
+    }
+    if board_id.contains('/') || board_id.contains('\\') || board_id.contains("..") {
+        return Err("board_id không hợp lệ".to_string());
+    }
+    Ok(())
+}
+
 fn load_board_record_from_disk(
     data_root: &Path,
     board_id: &str,
 ) -> Result<Option<StoredBoardRecord>, String> {
+    validate_board_id(board_id)?;
     let board_dir = data_root.join("boards").join(board_id);
     let manifest_path = board_dir.join("manifest.json");
     let document_path = board_dir.join("document.json");
@@ -837,12 +843,54 @@ mod tests {
 
         assert!(state.delete_board_sync("../escape").is_err());
         assert!(state.delete_board_sync("a/b").is_err());
+        assert!(state.open_board_sync("../escape").is_err());
+        assert!(state.rename_board_sync("../escape", "x").is_err());
+        assert!(state
+            .dispatch_command_with_delta(
+                "../escape",
+                BoardCommand::DeleteShapes { ids: vec![] },
+            )
+            .is_err());
 
         state.delete_board_sync("b1").expect("delete should succeed");
         assert!(!board_dir.exists());
         assert!(!state.boards.try_read().expect("read").contains_key("b1"));
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_props_applies_shadow_direction_and_vertical_align() {
+        let state = AppState::new(std::env::temp_dir().join("fsd-test-style-props"));
+        let node = sample_node("s1", 0.0, 0.0);
+        state
+            .dispatch_command_with_delta("1", BoardCommand::CreateShape { node })
+            .expect("create should succeed");
+
+        let patch = fsd_contract::ShapePropsPatch {
+            locked: None,
+            visible: None,
+            name: None,
+            text: None,
+            asset_ref: None,
+            style: Some(fsd_contract::ShapeStylePatch {
+                shadow_direction: Some(fsd_contract::ShadowDirection::TopLeft),
+                vertical_align: Some(fsd_contract::VerticalAlign::Bottom),
+                ..Default::default()
+            }),
+        };
+        let (snap, delta) = state
+            .dispatch_command_with_delta(
+                "1",
+                BoardCommand::UpdateProps {
+                    id: "s1".to_string(),
+                    patch,
+                },
+            )
+            .expect("update props should succeed");
+        assert_eq!(snap.nodes[0].style.shadow_direction, Some(fsd_contract::ShadowDirection::TopLeft));
+        assert_eq!(snap.nodes[0].style.vertical_align, Some(fsd_contract::VerticalAlign::Bottom));
+        assert_eq!(delta.updated.len(), 1);
     }
 }
 

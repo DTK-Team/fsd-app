@@ -96,7 +96,10 @@ function cancelRename() {
 function commitRename() {
   const id = editingTabId.value;
   if (!id) return;
-  const nextTitle = editingTitle.value.trim().replace(/\.fsd$/i, "").trim();
+  const nextTitle = editingTitle.value
+    .trim()
+    .replace(/\.fsd$/i, "")
+    .trim();
   const current = props.tabs.find((t) => t.id === id);
   cancelRename();
   if (!current || !nextTitle) return;

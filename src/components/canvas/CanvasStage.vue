@@ -111,11 +111,7 @@ onMounted(async () => {
     errorMessage.value = null;
   } catch (err: unknown) {
     const detail =
-      err instanceof Error
-        ? err.message
-        : typeof err === "string"
-          ? err
-          : JSON.stringify(err);
+      err instanceof Error ? err.message : typeof err === "string" ? err : JSON.stringify(err);
     errorMessage.value = detail ? `Không thể mở board: ${detail}` : "Không thể mở board.";
   }
 });
@@ -386,7 +382,12 @@ defineExpose({
       <v-layer :config="{ listening: false }">
         <v-shape :config="gridConfig" />
       </v-layer>
-      <v-layer ref="contentLayerRef">
+      <v-layer
+        ref="contentLayerRef"
+        @dragstart="transform.onDragStart"
+        @dragmove="transform.onDragMove"
+        @dragend="transform.onDragEnd"
+      >
         <NodeView
           v-for="node in board.sorted.value"
           :key="node.id"
