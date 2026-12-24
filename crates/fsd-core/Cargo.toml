@@ -3,6 +3,14 @@ name = "FSD_Core"
 version = "0.1.0"
 edition = "2024"
 
+[lib]
+name = "fsd_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "FSD_Core"
+path = "src/main.rs"
+
 [dependencies]
 anyhow = "1.0.105"
 bytes = "1.12.2"
@@ -12,6 +20,8 @@ iroh-blobs = "0.105.0"
 iroh-gossip = "0.103.0"
 loro = "1.21.2"
 rand = "0.10.5"
-serde = "1.0.230"
+fsd-contract = { path = "../fsd-contract" }
+serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 tokio = { version = "1.54.2", features = ["full"] }
+zip = { version = "2", default-features = false, features = ["deflate"] }

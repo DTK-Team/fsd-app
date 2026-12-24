@@ -1,19 +1,392 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 
-use fsd_contract::ContractError;
+use fsd_contract::{
+    BoardAccessRole, BoardDocument, BoardMeta, BoardSnapshot, ContractError, OpenFsdResult,
+    CURRENT_SCHEMA_VERSION,
+};
 use fsd_core::utils::fsd_archive::{
-    collect_referenced_assets, write_fsd_zip_atomic, ArchiveError,
+    collect_referenced_assets, extract_fsd_zip_staged, write_fsd_zip_atomic, ArchiveError,
+    ImportError,
 };
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::utils::{acl::manifest, config::CapabilityEntry::Reference};
+use tokio::sync::RwLock;
+
+#[derive(Debug, Clone)]
+pub struct FsdBundle {
+    pub meta: BoardMeta,
+    pub document: BoardDocument,
+    pub asset_roots: Vec<PathBuf>,
+}
+
+impl FsdBundle {
+    pub fn read_asset_bytes(&self, entry: &str) -> Result<Vec<u8>, ArchiveError> {
+        for root in &self.asset_roots {
+            let candidate = root.join(entry);
+            if candidate.is_file() {
+                return std::fs::read(&candidate).map_err(ArchiveError::from);
+            }
+        }
+        Err(ArchiveError::Io(format!("Asset not available: {entry}")))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct StoredBoardRecord {
+    pub meta: BoardMeta,
+    pub document: BoardDocument,
+    pub board_dir: PathBuf,
+}
+
+#[derive(Debug, Clone)]
+pub struct AppState {
+    pub data_root: PathBuf,
+    pub boards: Arc<RwLock<HashMap<String, StoredBoardRecord>>>,
+}
+
+impl AppState {
+    pub fn new(data_root: PathBuf) -> Self {
+        Self {
+            data_root,
+            boards: Arc::new(RwLock::new(HashMap::new())),
+        }
+    }
+
+    pub fn local_storage_root(&self) -> PathBuf {
+        self.data_root.clone()
+    }
+
+    pub fn boards_assets_dir(&self, board_id: &str) -> PathBuf {
+        self.data_root.join("boards").join(board_id).join("assets")
+    }
+
+    pub async fn upsert_board(&self, meta: BoardMeta, document: BoardDocument) -> PathBuf {
+        let board_dir = self.data_root.join("boards").join(&meta.id);
+        let mut guard = self.boards.write().await;
+        guard.insert(
+            meta.id.clone(),
+            StoredBoardRecord {
+                meta,
+                document,
+                board_dir: board_dir.clone(),
+            },
+        );
+        board_dir
+    }
+
+    pub fn list_boards_sync(&self) -> Result<Vec<BoardMeta>, String> {
+        let mut metas: Vec<BoardMeta> = if let Ok(guard) = self.boards.try_read() {
+            guard.values().map(|record| record.meta.clone()).collect()
+        } else {
+            Vec::new()
+        };
+
+        let boards_dir = self.data_root.join("boards");
+        if let Ok(entries) = std::fs::read_dir(&boards_dir) {
+            for entry in entries.flatten() {
+                let manifest_path = entry.path().join("manifest.json");
+                if !manifest_path.is_file() {
+                    continue;
+                }
+                if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+                    if let Ok(meta) = serde_json::from_str::<BoardMeta>(&raw) {
+                        if !metas.iter().any(|existing| existing.id == meta.id) {
+                            metas.push(meta);
+                        }
+                    }
+                }
+            }
+        }
+
+        metas.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(metas)
+    }
+
+    pub fn open_board_sync(&self, board_id: &str) -> Result<BoardSnapshot, String> {
+        if board_id.trim().is_empty() {
+            return Err("board_id không được rỗng".to_string());
+        }
+
+        if let Ok(guard) = self.boards.try_read() {
+            if let Some(record) = guard.get(board_id) {
+                return Ok(BoardSnapshot {
+                    meta: record.meta.clone(),
+                    nodes: record.document.nodes.clone(),
+                    snapshots: record.document.snapshots.clone(),
+                    tabs: record.document.tabs.clone(),
+                    active_tab_id: record.document.active_tab_id.clone(),
+                });
+            }
+        }
+
+        let board_dir = self.data_root.join("boards").join(board_id);
+        let manifest_path = board_dir.join("manifest.json");
+        let document_path = board_dir.join("document.json");
+        if manifest_path.is_file() && document_path.is_file() {
+            let meta: BoardMeta = serde_json::from_str(
+                &std::fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+            let document: BoardDocument = serde_json::from_str(
+                &std::fs::read_to_string(&document_path).map_err(|e| e.to_string())?,
+            )
+            .map_err(|e| e.to_string())?;
+
+            return Ok(BoardSnapshot {
+                meta,
+                nodes: document.nodes,
+                snapshots: document.snapshots,
+                tabs: document.tabs,
+                active_tab_id: document.active_tab_id,
+            });
+        }
+
+        Err(format!("Board not found: {board_id}"))
+    }
+
+    pub fn dispatch_command_sync(
+        &self,
+        board_id: &str,
+        command: fsd_contract::BoardCommand,
+    ) -> Result<BoardSnapshot, String> {
+        if board_id.trim().is_empty() {
+            return Err("board_id không được rỗng".to_string());
+        }
+
+        let mut guard = self
+            .boards
+            .try_write()
+            .map_err(|_| "Board state đang bận".to_string())?;
+
+        let record = guard
+            .get_mut(board_id)
+            .ok_or_else(|| format!("Board not found: {board_id}"))?;
+
+        match command {
+            fsd_contract::BoardCommand::CreateShape { node } => {
+                if let Some(existing) = record.document.nodes.iter_mut().find(|n| n.id == node.id) {
+                    *existing = node;
+                } else {
+                    record.document.nodes.push(node);
+                }
+            }
+            fsd_contract::BoardCommand::CommitTransform { transforms } => {
+                for t in transforms {
+                    if let Some(node) = record.document.nodes.iter_mut().find(|n| n.id == t.id) {
+                        node.x = t.x;
+                        node.y = t.y;
+                        node.width = t.width;
+                        node.height = t.height;
+                        node.rotation = t.rotation;
+                    }
+                }
+            }
+            fsd_contract::BoardCommand::UpdateProps { id, patch } => {
+                if let Some(node) = record.document.nodes.iter_mut().find(|n| n.id == id) {
+                    if let Some(locked) = patch.locked {
+                        node.locked = locked;
+                    }
+                    if let Some(visible) = patch.visible {
+                        node.visible = visible;
+                    }
+                    if let Some(name) = patch.name {
+                        node.name = name;
+                    }
+                    if let Some(text) = patch.text {
+                        node.text = text;
+                    }
+                    if let Some(asset_ref) = patch.asset_ref {
+                        node.asset_ref = asset_ref;
+                    }
+                    if let Some(style) = patch.style {
+                        if let Some(fill) = style.fill {
+                            node.style.fill = fill;
+                        }
+                        if let Some(v) = style.gradient_enabled {
+                            node.style.gradient_enabled = v;
+                        }
+                        if let Some(v) = style.gradient_direction {
+                            node.style.gradient_direction = Some(v);
+                        }
+                        if let Some(v) = style.gradient_color {
+                            node.style.gradient_color = v;
+                        }
+                        if let Some(v) = style.stroke {
+                            node.style.stroke = v;
+                        }
+                        if let Some(v) = style.stroke_style {
+                            node.style.stroke_style = Some(v);
+                        }
+                        if let Some(v) = style.stroke_width {
+                            node.style.stroke_width = v;
+                        }
+                        if let Some(v) = style.border_radius {
+                            node.style.border_radius = v;
+                        }
+                        if let Some(v) = style.shadow {
+                            node.style.shadow = v;
+                        }
+                        if let Some(v) = style.sketch {
+                            node.style.sketch = v;
+                        }
+                        if let Some(v) = style.font_family {
+                            node.style.font_family = Some(v);
+                        }
+                        if let Some(v) = style.font_size {
+                            node.style.font_size = v;
+                        }
+                        if let Some(v) = style.font_bold {
+                            node.style.font_bold = v;
+                        }
+                        if let Some(v) = style.font_italic {
+                            node.style.font_italic = v;
+                        }
+                        if let Some(v) = style.text_underline {
+                            node.style.text_underline = v;
+                        }
+                        if let Some(v) = style.text_strikethrough {
+                            node.style.text_strikethrough = v;
+                        }
+                        if let Some(v) = style.text_align {
+                            node.style.text_align = Some(v);
+                        }
+                        if let Some(v) = style.word_wrap {
+                            node.style.word_wrap = Some(v);
+                        }
+                        if let Some(v) = style.color {
+                            node.style.color = v;
+                        }
+                        if let Some(v) = style.text_bg_color {
+                            node.style.text_bg_color = v;
+                        }
+                        if let Some(v) = style.text_border_color {
+                            node.style.text_border_color = v;
+                        }
+                        if let Some(v) = style.flip_h {
+                            node.style.flip_h = v;
+                        }
+                        if let Some(v) = style.flip_v {
+                            node.style.flip_v = v;
+                        }
+                        if let Some(v) = style.opacity {
+                            node.style.opacity = v;
+                        }
+                    }
+                }
+            }
+            fsd_contract::BoardCommand::DeleteShapes { ids } => {
+                record.document.nodes.retain(|n| !ids.contains(&n.id));
+            }
+            fsd_contract::BoardCommand::ReorderLayer { id, z_index } => {
+                if let Some(node) = record.document.nodes.iter_mut().find(|n| n.id == id) {
+                    node.z_index = z_index;
+                }
+            }
+            fsd_contract::BoardCommand::Group { ids, group_id } => {
+                let gid = group_id.unwrap_or_else(|| "group-1".to_string());
+                for node in &mut record.document.nodes {
+                    if ids.contains(&node.id) {
+                        node.group_id = Some(gid.clone());
+                    }
+                }
+            }
+            fsd_contract::BoardCommand::Ungroup { group_id } => {
+                for node in &mut record.document.nodes {
+                    if node.group_id.as_deref() == Some(group_id.as_str()) {
+                        node.group_id = None;
+                    }
+                }
+            }
+        }
+
+        Ok(BoardSnapshot {
+            meta: record.meta.clone(),
+            nodes: record.document.nodes.clone(),
+            snapshots: record.document.snapshots.clone(),
+            tabs: record.document.tabs.clone(),
+            active_tab_id: record.document.active_tab_id.clone(),
+        })
+    }
+
+    pub async fn build_fsd_bundle(&self, board_id: &str) -> Result<FsdBundle, ArchiveError> {
+        if board_id.trim().is_empty() {
+            return Err(ArchiveError::InvalidPath("board_id không được rỗng".into()));
+        }
+
+        if let Some(record) = self.boards.read().await.get(board_id).cloned() {
+            return Ok(FsdBundle {
+                meta: record.meta,
+                document: record.document,
+                asset_roots: vec![record.board_dir, self.data_root.clone()],
+            });
+        }
+
+        let board_dir = self.data_root.join("boards").join(board_id);
+        let manifest_path = board_dir.join("manifest.json");
+        let document_path = board_dir.join("document.json");
+
+        if manifest_path.is_file() && document_path.is_file() {
+            let manifest_raw = std::fs::read_to_string(&manifest_path).map_err(ArchiveError::from)?;
+            let document_raw = std::fs::read_to_string(&document_path).map_err(ArchiveError::from)?;
+            let meta: BoardMeta = serde_json::from_str(&manifest_raw)
+                .map_err(|err| ArchiveError::Io(format!("Manifest JSON lỗi: {err}")))?;
+            let document: BoardDocument = serde_json::from_str(&document_raw)
+                .map_err(|err| ArchiveError::Io(format!("Document JSON lỗi: {err}")))?;
+
+            return Ok(FsdBundle {
+                meta,
+                document,
+                asset_roots: vec![board_dir, self.data_root.clone()],
+            });
+        }
+
+        Err(ArchiveError::Io(format!("Board not found: {board_id}")))
+    }
+}
+
+impl Default for AppState {
+    fn default() -> Self {
+        let fallback_root = std::env::current_dir()
+            .unwrap_or_else(|_| PathBuf::from("."))
+            .join(".fsd-data");
+        let state = Self::new(fallback_root);
+        let default_meta = BoardMeta {
+            id: "default".to_string(),
+            title: "Untitled Board".to_string(),
+            schema_version: CURRENT_SCHEMA_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            created_at: "2026-12-24T00:00:00Z".to_string(),
+            updated_at: "2026-12-24T00:00:00Z".to_string(),
+        };
+        let default_doc = BoardDocument {
+            nodes: Vec::new(),
+            snapshots: Vec::new(),
+            tabs: None,
+            active_tab_id: None,
+        };
+        if let Ok(mut guard) = state.boards.try_write() {
+            let board_dir = state.data_root.join("boards").join(&default_meta.id);
+            guard.insert(
+                default_meta.id.clone(),
+                StoredBoardRecord {
+                    meta: default_meta,
+                    document: default_doc,
+                    board_dir,
+                },
+            );
+        }
+        state
+    }
+}
 
 // Lỗi IPC trả về cho Frontend khi xuất `.fsd` thất bại.
-#[derive(Debug,Clone,Serialize,Deserialize, Type)]
-#[serde(rename_all= "camelCase", tag = "kind")]
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase", tag = "kind")]
 pub enum ExportFsdError {
-    Contract(ContractError),
-    Io {message: String},
+    Contract(String),
+    Io { message: String },
 }
 
 impl From<ArchiveError> for ExportFsdError {
@@ -24,42 +397,104 @@ impl From<ArchiveError> for ExportFsdError {
     }
 }
 
+impl From<ContractError> for ExportFsdError {
+    fn from(err: ContractError) -> Self {
+        Self::Contract(err.to_string())
+    }
+}
+
 // Xuất board hiện tại ra tệp `.fsd` (ZIP) trên luồng blocking để không chặn UI/async runtime.
 #[tauri::command]
-#[specta::specta]
 pub async fn export_fsd_archive(
     state: tauri::State<'_, AppState>,
     board_id: String,
-    dest_path: PathBuf
+    dest_path: PathBuf,
 ) -> Result<(), ExportFsdError> {
     let bundle = state
         .build_fsd_bundle(&board_id)
         .await
-        .map_err(|err| ExportFsdError::Io { message: err.to_string() })?;
+        .map_err(|err| ExportFsdError::Io {
+            message: err.to_string(),
+        })?;
 
     let reference_assets = collect_referenced_assets(&bundle.document)?;
     let manifest_json = serialize_pretty(&bundle.meta)?;
     let document_json = serialize_pretty(&bundle.document)?;
 
     // File I/O và nén ZIP chạy trong spawn_blocking để giữ nhịp phản hồi của Tauri.
-    tauri::async_runtime::spawn_blocking(move ||{
+    tauri::async_runtime::spawn_blocking(move || {
         write_fsd_zip_atomic(
-            &dest_path,&manifest_json,&document_json,&reference_assets,
-            |entry| {
-                bundle
-                    .read_asset_bytes(entry)
-                    .map_err(|err| ArchiveError::Io(err.to_string()))
-            },
+            &dest_path,
+            &manifest_json,
+            &document_json,
+            &reference_assets,
+            |entry| bundle.read_asset_bytes(entry),
         )
-    }).await
-    .map_err(|err| ExportFsdError::Io { message: err.to_string() })??;
-        
+    })
+    .await
+    .map_err(|err| ExportFsdError::Io {
+        message: err.to_string(),
+    })??;
+
     Ok(())
 }
 
-fn serialize_pretty<T: Serialize> (value: &T) -> Result<String, ExportFsdError>
-{
-    serde_json::to_string_pretty(value).map_err(|err| ExportFsdError::Io { 
-        message: err.to_string(), 
+fn serialize_pretty<T: Serialize>(value: &T) -> Result<String, ExportFsdError> {
+    serde_json::to_string_pretty(value).map_err(|err| ExportFsdError::Io {
+        message: err.to_string(),
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", tag = "kind")]
+pub enum OpenFsdError {
+    Contract(String),
+    Security { message: String },
+    Io { message: String },
+}
+
+// Mở tệp `.fsd` an toàn; mặc định `CanEdit` cho mở local, RBAC ép khi vào Team Space.
+#[tauri::command]
+pub async fn open_fsd_archive(
+    state: tauri::State<'_, AppState>,
+    archive_path: PathBuf,
+) -> Result<OpenFsdResult, OpenFsdError> {
+    let storage_root = state.local_storage_root();
+    let package = tauri::async_runtime::spawn_blocking(move || {
+        extract_fsd_zip_staged(&archive_path, &storage_root)
+    })
+    .await
+    .map_err(|err| OpenFsdError::Io {
+        message: err.to_string(),
+    })?
+    .map_err(|err| match err {
+        ImportError::Contract(c) => OpenFsdError::Contract(c.to_string()),
+        ImportError::Security(message) => OpenFsdError::Security { message },
+        ImportError::Io(message) => OpenFsdError::Io { message },
+    })?;
+
+    // Commit asset + lưu board record vào AppState.
+    let board_assets_dir = state.boards_assets_dir(&package.meta.id);
+    fsd_core::core::FSDCore::commit_staged_assets_atomic(&package, &board_assets_dir)
+        .map_err(|err| OpenFsdError::Io {
+            message: err.to_string(),
+        })?;
+
+    let snapshot = BoardSnapshot {
+        meta: package.meta.clone(),
+        nodes: package.document.nodes.clone(),
+        snapshots: package.document.snapshots.clone(),
+        tabs: package.document.tabs.clone(),
+        active_tab_id: package.document.active_tab_id.clone(),
+    };
+
+    state
+        .upsert_board(package.meta.clone(), package.document.clone())
+        .await;
+
+    Ok(OpenFsdResult {
+        snapshot,
+        role: BoardAccessRole::CanEdit,
+        missing_assets: package.missing_assets,
     })
 }

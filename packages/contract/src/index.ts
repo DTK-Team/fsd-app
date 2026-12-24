@@ -95,6 +95,8 @@ export interface BoardSnapshot {
   meta: BoardMeta;
   nodes: ShapeNode[];
   snapshots: DocumentSnapshot[];
+  tabs?: TabFile[];
+  activeTabId?: string | null;
 }
 
 export interface ShapeStylePatch {
@@ -179,16 +181,16 @@ export interface EphemeralPayload {
   draggingGhost?: DraggingGhost[] | null;
 }
 
-export interface ContractError {
-  code: "INVALID_FSD_MANIFEST" | "INVALID_FSD_DOCUMENT" | "UNSUPPORTED_SCHEMA_VERSION";
-  message: string;
-  detail: string;
-}
-
 export type BoardAccessRole = "can_view" | "can_edit";
 
 export interface OpenFsdResult {
   snapshot: BoardSnapshot;
   role: BoardAccessRole;
   missingAssets: string[];
+}
+
+export interface ContractError {
+  code: "INVALID_FSD_MANIFEST" | "INVALID_FSD_DOCUMENT" | "UNSUPPORTED_SCHEMA_VERSION";
+  message: string;
+  detail: string;
 }

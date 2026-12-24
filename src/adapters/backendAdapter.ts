@@ -4,6 +4,7 @@ import type {
   BoardMeta,
   BoardSnapshot,
   EphemeralPayload,
+  OpenFsdResult,
 } from "@drawteam/contract";
 
 export type BoardDeltaListener = (delta: BoardDelta) => void;
@@ -17,4 +18,6 @@ export interface BackendAdapter {
   dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot>;
   subscribeDelta(boardId: string, listener: BoardDeltaListener): Promise<Unsubscribe>;
   subscribeEphemeral(boardId: string, listener: EphemeralListener): Promise<Unsubscribe>;
+  exportFsdArchive?(boardId: string, destPath: string): Promise<void>;
+  openFsdArchive?(archivePath: string): Promise<OpenFsdResult>;
 }

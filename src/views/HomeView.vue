@@ -4,6 +4,7 @@ import { toast } from "vue-sonner";
 import type { BoardMeta } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
 import { useBoards, type SpaceKind, type WorkspaceFilter } from "../composables/useBoards";
+import { formatFsdErrorMessage, notifyMissingAssets } from "../lib/fsdArchiveUi";
 import BoardListSection from "../components/workspace/BoardListSection.vue";
 import JoinRoomModal from "../components/workspace/JoinRoomModal.vue";
 import SpaceAccessModal from "../components/workspace/SpaceAccessModal.vue";
@@ -38,6 +39,8 @@ const {
 
 const headerRef = ref<{ focusSearch: () => void } | null>(null);
 const creatingBoard = ref(false);
+const importingArchive = ref(false);
+const archiveInputRef = ref<HTMLInputElement | null>(null);
 const modalJoinOpen = ref(false);
 const modalAccessOpen = ref(false);
 const activeAccessSpace = ref("Core");
@@ -121,6 +124,37 @@ function handleKickMember(memberId: string): void {
   }
 }
 
+function triggerImportArchive(): void {
+  if (importingArchive.value) return;
+  archiveInputRef.value?.click();
+}
+
+async function handleArchiveFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement | null;
+  const file = input?.files?.[0];
+  if (input) input.value = "";
+  if (!file) return;
+
+  const filePath = (file as File & { path?: string }).path || file.name;
+  importingArchive.value = true;
+  try {
+    if (props.adapter.openFsdArchive) {
+      const result = await props.adapter.openFsdArchive(filePath);
+      const roleState = result.role === "can_view" ? "Can view" : "Can edit";
+      notifyMissingAssets(result.missingAssets, (msg) => toast.warning(msg));
+      toast.success(`Đã mở ${file.name} (${roleState})`);
+      await loadBoards();
+      emit("open-board", result.snapshot.meta);
+      return;
+    }
+    toast.error("Adapter hiện tại chưa hỗ trợ mở tệp .fsd.");
+  } catch (err: unknown) {
+    toast.error(formatFsdErrorMessage(err, "Không thể mở tệp .fsd."));
+  } finally {
+    importingArchive.value = false;
+  }
+}
+
 function handleCloseRoom(): void {
   modalAccessOpen.value = false;
   toast.info(`Đã đóng phòng P2P của ${activeAccessSpace.value}`);
@@ -165,6 +199,26 @@ onBeforeUnmount(() => {
       @update:active-view="activeView = $event"
       @open-join="modalJoinOpen = true"
       @create-solo="handleQuickCreate('solo')"
+    />
+
+    <div class="px-6 pt-2 flex justify-end">
+      <button
+        type="button"
+        class="text-xs underline"
+        :disabled="importingArchive"
+        @click="triggerImportArchive"
+      >
+        {{ importingArchive ? "Đang mở .fsd..." : "Mở tệp .fsd" }}
+      </button>
+    </div>
+
+    <input
+      ref="archiveInputRef"
+      type="file"
+      accept=".fsd"
+      class="hidden"
+      aria-label="Chọn tệp .fsd"
+      @change="handleArchiveFileChange"
     />
 
     <main class="workspace-main">
