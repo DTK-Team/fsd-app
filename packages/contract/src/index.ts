@@ -8,14 +8,7 @@ export type ShapeKind = (typeof SHAPE_KINDS)[number];
 
 export type GradientDirection = "south" | "north" | "east" | "west";
 export type ShadowDirection =
-  | "bottom-right"
-  | "bottom"
-  | "bottom-left"
-  | "right"
-  | "left"
-  | "top-right"
-  | "top"
-  | "top-left";
+  "bottom-right" | "bottom" | "bottom-left" | "right" | "left" | "top-right" | "top" | "top-left";
 export type StrokeStyle = "solid" | "dashed" | "dotted";
 export type TextAlign = "left" | "center" | "right";
 export type VerticalAlign = "top" | "middle" | "bottom";

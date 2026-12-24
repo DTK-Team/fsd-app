@@ -19,25 +19,12 @@
   "$defs": {
     "ShapeKind": {
       "type": "string",
-      "enum": [
-        "frame",
-        "rect",
-        "text",
-        "button",
-        "input",
-        "image",
-        "navbar"
-      ]
+      "enum": ["frame", "rect", "text", "button", "input", "image", "navbar"]
     },
     "ShapeStyle": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "strokeWidth",
-        "borderRadius",
-        "fontSize",
-        "opacity"
-      ],
+      "required": ["strokeWidth", "borderRadius", "fontSize", "opacity"],
       "properties": {
         "fill": { "type": ["string", "null"] },
         "gradientEnabled": { "type": "boolean", "default": false },
@@ -58,7 +45,16 @@
         "shadow": { "type": "boolean", "default": false },
         "shadowDirection": {
           "type": "string",
-          "enum": ["bottom-right", "bottom", "bottom-left", "right", "left", "top-right", "top", "top-left"],
+          "enum": [
+            "bottom-right",
+            "bottom",
+            "bottom-left",
+            "right",
+            "left",
+            "top-right",
+            "top",
+            "top-left"
+          ],
           "default": "bottom-right"
         },
         "sketch": { "type": "boolean", "default": false },

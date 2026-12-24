@@ -168,7 +168,7 @@ const textConfig = computed(() => {
     perfectDrawEnabled: false,
   };
 });
-//đo chiều rộng/chiều cao thực tế của chữ 
+//đo chiều rộng/chiều cao thực tế của chữ
 const textBoxConfig = computed(() => {
   const { width, height, style } = props.node;
   if ((!style.textBgColor && !style.textBorderColor) || !label.value) return null;

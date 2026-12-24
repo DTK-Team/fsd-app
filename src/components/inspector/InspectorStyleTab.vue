@@ -246,9 +246,7 @@ function toggleGradient() {
   styleError.value = null;
   if (!gradientEnabled.value) {
     const fill = fillEnabled.value ? undefined : "#FFFFFF";
-    const gradColor = sharedGradientColor.value.mixed
-      ? "#93C5FD"
-      : sharedGradientColor.value.value;
+    const gradColor = sharedGradientColor.value.mixed ? "#93C5FD" : sharedGradientColor.value.value;
     const gradDir = sharedGradientDirection.value.mixed
       ? "south"
       : sharedGradientDirection.value.value;
