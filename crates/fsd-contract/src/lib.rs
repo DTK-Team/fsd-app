@@ -517,12 +517,15 @@ pub fn parse_document(json: &str) -> Result<BoardDocument, ContractError> {
     if let Some(tabs) = &doc.tabs {
         for tab in tabs {
             if tab.id.trim().is_empty() {
-                return Err(ContractError::invalid_document("TabFile.id must not be empty"));
+                return Err(ContractError::invalid_document(
+                    "TabFile.id must not be empty",
+                ));
             }
             if tab.title.trim().is_empty() {
-                return Err(ContractError::invalid_document(
-                    format!("TabFile '{}' title must not be empty", tab.id),
-                ));
+                return Err(ContractError::invalid_document(format!(
+                    "TabFile '{}' title must not be empty",
+                    tab.id
+                )));
             }
             for node in &tab.nodes {
                 validate_shape_node(node)?;

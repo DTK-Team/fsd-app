@@ -163,7 +163,11 @@ export class MockAdapter implements BackendAdapter {
     if (!trimmed || !/\.fsd$/i.test(trimmed)) {
       throw new Error(INVALID_FSD_MESSAGE);
     }
-    const id = trimmed.split(/[\\/]/).pop()?.replace(/\.fsd$/i, "") || "imported-board";
+    const id =
+      trimmed
+        .split(/[\\/]/)
+        .pop()
+        ?.replace(/\.fsd$/i, "") || "imported-board";
     const now = new Date().toISOString();
     const snapshot: BoardSnapshot = {
       meta: {
@@ -217,9 +221,7 @@ export class MockAdapter implements BackendAdapter {
     const current = await this.getRoomShareState(boardId);
     return {
       ...current,
-      peers: current.peers.map((peer) =>
-        peer.peerId === peerId ? { ...peer, role } : peer
-      ),
+      peers: current.peers.map((peer) => (peer.peerId === peerId ? { ...peer, role } : peer)),
     };
   }
 }

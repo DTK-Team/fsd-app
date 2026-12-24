@@ -75,10 +75,7 @@ export interface DocumentSnapshot {
   label?: string | null;
 }
 
-export type SheetComponentProperties = Record<
-  string,
-  Record<string, Record<string, unknown>>
->;
+export type SheetComponentProperties = Record<string, Record<string, Record<string, unknown>>>;
 
 export interface TabFile {
   id: string;

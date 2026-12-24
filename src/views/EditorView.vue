@@ -3,7 +3,11 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { toast } from "vue-sonner";
 import type { BoardMeta, EphemeralPayload, ShapeKind } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
-import { formatFsdErrorMessage, notifyMissingAssets, resolveAccessRoleLabel } from "../lib/fsdArchiveUi";
+import {
+  formatFsdErrorMessage,
+  notifyMissingAssets,
+  resolveAccessRoleLabel,
+} from "../lib/fsdArchiveUi";
 import CanvasStage from "../components/canvas/CanvasStage.vue";
 import AppTopbar, { type EditorDocTab } from "../components/layout/AppTopbar.vue";
 import LeftSidebar from "../components/layout/LeftSidebar.vue";
