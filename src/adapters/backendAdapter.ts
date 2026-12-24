@@ -31,6 +31,7 @@ export interface BackendAdapter {
   readonly mode: "tauri" | "mock";
   listBoards(): Promise<BoardMeta[]>;
   openBoard(boardId: string): Promise<BoardSnapshot>;
+  createBoard?(meta: BoardMeta): Promise<BoardSnapshot>;
   renameBoard?(boardId: string, title: string): Promise<BoardMeta>;
   deleteBoard?(boardId: string): Promise<void>;
   dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot>;

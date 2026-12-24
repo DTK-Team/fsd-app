@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 use std::path::PathBuf;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager};
@@ -73,6 +75,8 @@ pub fn dispatch_command_with_persist(
                 commands::fsd::schedule_persist_board(
                     board_id,
                     record.board_dir.clone(),
+                    record.meta.clone(),
+                    record.document.clone(),
                     record.doc.clone(),
                 );
             }

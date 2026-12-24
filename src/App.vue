@@ -14,15 +14,76 @@ const hasTauriRuntime = Boolean(
 );
 const adapter: BackendAdapter = hasTauriRuntime ? new TauriAdapter() : new PersistedMockAdapter();
 
+const SHARED_SPACE_STORAGE_KEY = "fsd.workspace.sharedSpaces";
+
+interface SharedSpaceEntry {
+  spaceLabel: string;
+  role: "Can edit" | "Can view";
+  peersOnline: number;
+}
+
+function persistSharedSpace(
+  boardId: string,
+  joinCode: string,
+  peersOnline: number,
+  title?: string
+): void {
+  try {
+    const raw = localStorage.getItem(SHARED_SPACE_STORAGE_KEY);
+    const entries: Record<string, SharedSpaceEntry> = raw ? JSON.parse(raw) : {};
+    const cleanTitle = title
+      ?.trim()
+      .replace(/\.fsd$/i, "")
+      .trim();
+    const slug = joinCode.split("/").filter(Boolean).pop() || "";
+    const spaceLabel =
+      cleanTitle ||
+      (slug &&
+      !slug.startsWith("mock-invite:") &&
+      !slug.startsWith("fsd-invite:") &&
+      !slug.startsWith("{")
+        ? slug.slice(0, 24)
+        : boardId);
+    entries[boardId] = {
+      spaceLabel,
+      role: "Can edit",
+      peersOnline: Math.max(1, peersOnline),
+    };
+    localStorage.setItem(SHARED_SPACE_STORAGE_KEY, JSON.stringify(entries));
+  } catch {
+    // Bỏ qua khi storage không khả dụng.
+  }
+}
+
+function clearSharedSpace(boardId: string): void {
+  try {
+    const raw = localStorage.getItem(SHARED_SPACE_STORAGE_KEY);
+    if (!raw) return;
+    const entries: Record<string, SharedSpaceEntry> = JSON.parse(raw);
+    if (boardId in entries) {
+      delete entries[boardId];
+      localStorage.setItem(SHARED_SPACE_STORAGE_KEY, JSON.stringify(entries));
+    }
+  } catch {
+    // Bỏ qua khi storage không khả dụng.
+  }
+}
+
 const activeBoard = ref<BoardMeta | null>(null);
+const activeInitialTabId = ref<string | null>(null);
 const editorRef = ref<InstanceType<typeof EditorView> | null>(null);
 const archiveInputRef = ref<HTMLInputElement | null>(null);
 let unsubscribeMenu: Unsubscribe | null = null;
 
-function createUntitledBoard(): void {
+function openBoardWithTab(board: BoardMeta, tabId?: string): void {
+  activeInitialTabId.value = tabId ?? null;
+  activeBoard.value = board;
+}
+
+async function createUntitledBoard(): Promise<void> {
   const id = String(Date.now());
   const now = new Date().toISOString();
-  activeBoard.value = {
+  const meta: BoardMeta = {
     id,
     title: "Untitled",
     schemaVersion: CURRENT_SCHEMA_VERSION,
@@ -30,6 +91,12 @@ function createUntitledBoard(): void {
     createdAt: now,
     updatedAt: now,
   };
+  try {
+    const snapshot = await adapter.createBoard?.(meta);
+    openBoardWithTab(snapshot?.meta ?? meta);
+  } catch (err: unknown) {
+    toast.error(err instanceof Error ? err.message : "Không thể tạo board.");
+  }
 }
 
 async function handleArchiveFileChange(event: Event): Promise<void> {
@@ -48,7 +115,7 @@ async function handleArchiveFileChange(event: Event): Promise<void> {
     const roleState = result.role === "can_view" ? "Can view" : "Can edit";
     notifyMissingAssets(result.missingAssets, (msg) => toast.warning(msg));
     toast.success(`Đã mở ${file.name} (${roleState})`);
-    activeBoard.value = result.snapshot.meta;
+    openBoardWithTab(result.snapshot.meta);
   } catch (err: unknown) {
     toast.error(formatFsdErrorMessage(err, "Không thể mở tệp .fsd."));
   }
@@ -58,10 +125,13 @@ onMounted(async () => {
   if (!adapter.subscribeFileMenu) return;
   unsubscribeMenu = await adapter
     .subscribeFileMenu((action) => {
-      if (action === "new") createUntitledBoard();
+      if (action === "new") void createUntitledBoard();
       else if (action === "open") archiveInputRef.value?.click();
       else if (action === "save") void editorRef.value?.save();
-      else if (action === "close") activeBoard.value = null;
+      else if (action === "close") {
+        activeInitialTabId.value = null;
+        activeBoard.value = null;
+      }
     })
     .catch(() => null);
 });
@@ -81,13 +151,21 @@ onBeforeUnmount(() => {
     aria-label="Chọn tệp .fsd"
     @change="handleArchiveFileChange"
   />
-  <HomeView v-if="!activeBoard" :adapter="adapter" @open-board="activeBoard = $event" />
+  <HomeView v-if="!activeBoard" :adapter="adapter" @open-board="openBoardWithTab" />
   <EditorView
     v-else
     ref="editorRef"
     :adapter="adapter"
     :board="activeBoard"
-    @go-home="activeBoard = null"
+    :initial-tab-id="activeInitialTabId"
+    @go-home="
+      activeInitialTabId = null;
+      activeBoard = null;
+    "
+    @board-shared="
+      persistSharedSpace($event.boardId, $event.joinCode, $event.peersOnline, $event.title)
+    "
+    @board-unshared="clearSharedSpace($event)"
   />
   <Toaster position="bottom-right" rich-colors />
 </template>

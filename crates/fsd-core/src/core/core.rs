@@ -241,9 +241,9 @@ impl FSDCore {
             bootstrap_peers: vec![my_id],
         };
 
-        // 3. Serialize ra chuỗi JSON (hoặc có thể bọc thêm base64 nếu muốn gọn đẹp)
-        let json = serde_json::to_string(&invite)?;
-        Ok(json)
+        // 3. Đóng gói gọn dạng fsd-invite:<base64url>
+        let code = invite.encode_compact()?;
+        Ok(code)
     }
 
     /// Peer khác truyền mã mời vào để tự tách topic_id + bootstrap_peers rồi gọi open_room
@@ -254,8 +254,7 @@ impl FSDCore {
         my_presence: PeerPresence,
         event_tx: mpsc::UnboundedSender<CoreEvent>,
     ) -> anyhow::Result<TopicId> {
-        let invite: RoomInvite =
-            serde_json::from_str(invite_code.trim()).context("invalid invite code")?;
+        let invite = RoomInvite::decode(invite_code).context("invalid invite code")?;
 
         self.open_room(
             invite.topic_id,

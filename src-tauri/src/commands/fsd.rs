@@ -68,6 +68,7 @@ impl AppState {
 
     pub async fn upsert_board(&self, meta: BoardMeta, document: BoardDocument) -> PathBuf {
         let board_dir = self.data_root.join("boards").join(&meta.id);
+        let _ = persist_board_files(&board_dir, &meta, &document);
         let doc = LoroDoc::new();
         let _ = sync_loro_from_document(&doc, &document);
         let mut guard = self.boards.write().await;
@@ -93,14 +94,32 @@ impl AppState {
         let boards_dir = self.data_root.join("boards");
         if let Ok(entries) = std::fs::read_dir(&boards_dir) {
             for entry in entries.flatten() {
-                let manifest_path = entry.path().join("manifest.json");
-                if !manifest_path.is_file() {
+                let path = entry.path();
+                if !path.is_dir() {
                     continue;
                 }
-                if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-                    if let Ok(meta) = serde_json::from_str::<BoardMeta>(&raw) {
-                        if !metas.iter().any(|existing| existing.id == meta.id) {
-                            metas.push(meta);
+                let manifest_path = path.join("manifest.json");
+                if manifest_path.is_file() {
+                    if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+                        if let Ok(meta) = serde_json::from_str::<BoardMeta>(&raw) {
+                            if !metas.iter().any(|existing| existing.id == meta.id) {
+                                metas.push(meta);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let loro_path = path.join("document.loro");
+                if loro_path.is_file() {
+                    if let Some(board_id) = path.file_name().and_then(|n| n.to_str()) {
+                        if validate_board_id(board_id).is_ok()
+                            && !metas.iter().any(|existing| existing.id == board_id)
+                        {
+                            if let Some((_doc, document)) = try_load_document_from_loro(&loro_path) {
+                                let meta = build_default_board_record(&self.data_root, board_id).meta;
+                                let _ = persist_board_files(&path, &meta, &document);
+                                metas.push(meta);
+                            }
                         }
                     }
                 }
@@ -149,7 +168,11 @@ impl AppState {
         if !guard.contains_key(board_id) {
             let record = match load_board_record_from_disk(&self.data_root, board_id)? {
                 Some(loaded) => loaded,
-                None => build_default_board_record(&self.data_root, board_id),
+                None => {
+                    let created = build_default_board_record(&self.data_root, board_id);
+                    persist_board_files(&created.board_dir, &created.meta, &created.document)?;
+                    created
+                }
             };
             guard.insert(board_id.to_string(), record);
         }
@@ -176,14 +199,7 @@ impl AppState {
             .map_err(|_| "Board state đang bận".to_string())?;
         let record = self.ensure_board_record_mut(&mut guard, board_id)?;
         record.meta.title = base_title.to_string();
-
-        let manifest_path = record.board_dir.join("manifest.json");
-        if manifest_path.is_file() {
-            let tmp_path = record.board_dir.join("manifest.json.tmp");
-            let json = serde_json::to_string_pretty(&record.meta).map_err(|e| e.to_string())?;
-            fs::write(&tmp_path, json).map_err(|e| e.to_string())?;
-            fs::rename(&tmp_path, &manifest_path).map_err(|e| e.to_string())?;
-        }
+        persist_manifest(&record.board_dir, &record.meta)?;
 
         Ok(record.meta.clone())
     }
@@ -478,6 +494,46 @@ fn validate_board_id(board_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp_name = path
+        .file_name()
+        .map(|name| format!("{}.tmp", name.to_string_lossy()))
+        .unwrap_or_else(|| "file.tmp".to_string());
+    let tmp_path = path.with_file_name(tmp_name);
+    fs::write(&tmp_path, content).map_err(|e| e.to_string())?;
+    fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn persist_manifest(board_dir: &Path, meta: &BoardMeta) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
+    write_file_atomic(&board_dir.join("manifest.json"), &json)
+}
+
+fn persist_board_files(
+    board_dir: &Path,
+    meta: &BoardMeta,
+    document: &BoardDocument,
+) -> Result<(), String> {
+    persist_manifest(board_dir, meta)?;
+    let doc_json = serde_json::to_string_pretty(document).map_err(|e| e.to_string())?;
+    write_file_atomic(&board_dir.join("document.json"), &doc_json)
+}
+
+fn try_load_document_from_loro(loro_path: &Path) -> Option<(LoroDoc, BoardDocument)> {
+    let bytes = fs::read(loro_path).ok()?;
+    let doc = LoroDoc::new();
+    doc.import(&bytes).ok()?;
+    let deep = doc.get_map("document").get_deep_value();
+    let val = serde_json::to_value(deep).ok()?;
+    let payload = val.get("payload")?.clone();
+    let document: BoardDocument = serde_json::from_value(payload).ok()?;
+    Some((doc, document))
+}
+
 fn load_board_record_from_disk(
     data_root: &Path,
     board_id: &str,
@@ -486,25 +542,47 @@ fn load_board_record_from_disk(
     let board_dir = data_root.join("boards").join(board_id);
     let manifest_path = board_dir.join("manifest.json");
     let document_path = board_dir.join("document.json");
-    if !(manifest_path.is_file() && document_path.is_file()) {
-        return Ok(None);
+    let loro_path = board_dir.join("document.loro");
+
+    if manifest_path.is_file() && document_path.is_file() {
+        let meta: BoardMeta =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let document: BoardDocument =
+            serde_json::from_str(&fs::read_to_string(&document_path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+
+        let doc = LoroDoc::new();
+        sync_loro_from_document(&doc, &document)?;
+        return Ok(Some(StoredBoardRecord {
+            meta,
+            document,
+            board_dir,
+            doc,
+        }));
     }
 
-    let meta: BoardMeta =
-        serde_json::from_str(&fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    let document: BoardDocument =
-        serde_json::from_str(&fs::read_to_string(&document_path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    if loro_path.is_file() {
+        if let Some((doc, document)) = try_load_document_from_loro(&loro_path) {
+            let meta: BoardMeta = if manifest_path.is_file() {
+                serde_json::from_str(
+                    &fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?,
+                )
+                .unwrap_or_else(|_| build_default_board_record(data_root, board_id).meta)
+            } else {
+                build_default_board_record(data_root, board_id).meta
+            };
+            let _ = persist_board_files(&board_dir, &meta, &document);
+            return Ok(Some(StoredBoardRecord {
+                meta,
+                document,
+                board_dir,
+                doc,
+            }));
+        }
+    }
 
-    let doc = LoroDoc::new();
-    sync_loro_from_document(&doc, &document)?;
-    Ok(Some(StoredBoardRecord {
-        meta,
-        document,
-        board_dir,
-        doc,
-    }))
+    Ok(None)
 }
 
 impl Default for AppState {
@@ -673,9 +751,18 @@ fn sync_loro_from_document(doc: &LoroDoc, document: &BoardDocument) -> Result<()
 }
 
 // Ghi snapshot ra đĩa ngoài RwLock để tránh giữ lock xuyên suốt I/O.
-pub fn schedule_persist_board(board_id: String, board_dir: PathBuf, doc: LoroDoc) {
+pub fn schedule_persist_board(
+    board_id: String,
+    board_dir: PathBuf,
+    meta: BoardMeta,
+    document: BoardDocument,
+    doc: LoroDoc,
+) {
     let loro_path = board_dir.join("document.loro");
     tauri::async_runtime::spawn(async move {
+        if let Err(err) = persist_board_files(&board_dir, &meta, &document) {
+            eprintln!("[fsd] lưu JSON thất bại ({board_id}): {err}");
+        }
         if let Err(err) = save_doc_to_disk(&doc, &loro_path).await {
             eprintln!("[fsd] lưu Loro thất bại ({board_id}): {err}");
         }
@@ -887,6 +974,66 @@ mod tests {
         assert_eq!(snap.nodes[0].style.shadow_direction, Some(fsd_contract::ShadowDirection::TopLeft));
         assert_eq!(snap.nodes[0].style.vertical_align, Some(fsd_contract::VerticalAlign::Bottom));
         assert_eq!(delta.updated.len(), 1);
+    }
+
+    #[test]
+    fn boards_persist_across_restart_and_recover_legacy_loro() {
+        let root = std::env::temp_dir().join("fsd-test-persist-restart");
+        let _ = fs::remove_dir_all(&root);
+
+        {
+            let state = AppState::new(root.clone());
+            let created = state.open_board_sync("my-board").expect("open creates on disk");
+            assert_eq!(created.meta.id, "my-board");
+            state
+                .rename_board_sync("my-board", "Ke hoach Q1")
+                .expect("rename persists manifest");
+            let node = sample_node("n1", 10.0, 20.0);
+            let (snap, _) = state
+                .dispatch_command_with_delta("my-board", BoardCommand::CreateShape { node })
+                .expect("create shape");
+            let record = state
+                .boards
+                .try_read()
+                .expect("read lock")
+                .get("my-board")
+                .expect("record exists")
+                .clone();
+            persist_board_files(&record.board_dir, &record.meta, &record.document)
+                .expect("persist board files");
+            assert_eq!(snap.nodes.len(), 1);
+
+            // Simulate legacy board containing only document.loro (no manifest/document.json)
+            let legacy_dir = root.join("boards").join("legacy-1");
+            fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+            let legacy_doc = LoroDoc::new();
+            sync_loro_from_document(&legacy_doc, &record.document).expect("sync legacy loro");
+            let snapshot_bytes = legacy_doc
+                .export(loro::ExportMode::Snapshot)
+                .expect("export loro snapshot");
+            fs::write(legacy_dir.join("document.loro"), snapshot_bytes)
+                .expect("write legacy loro");
+        }
+
+        let restarted = AppState::new(root.clone());
+        let listed = restarted.list_boards_sync().expect("list after restart");
+        let saved = listed
+            .iter()
+            .find(|m| m.id == "my-board")
+            .expect("my-board should persist");
+        assert_eq!(saved.title, "Ke hoach Q1");
+        assert!(listed.iter().any(|m| m.id == "legacy-1"));
+
+        let reopened = restarted.open_board_sync("my-board").expect("reopen my-board");
+        assert_eq!(reopened.meta.title, "Ke hoach Q1");
+        assert_eq!(reopened.nodes.len(), 1);
+        assert_eq!(reopened.nodes[0].id, "n1");
+
+        let legacy = restarted.open_board_sync("legacy-1").expect("reopen legacy-1");
+        assert_eq!(legacy.nodes.len(), 1);
+        assert_eq!(legacy.nodes[0].id, "n1");
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
 

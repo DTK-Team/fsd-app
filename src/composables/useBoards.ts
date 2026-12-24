@@ -2,6 +2,14 @@ import { computed, ref } from "vue";
 import type { BoardMeta } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
 import { validateBoardName } from "../lib/home/boardValidation";
+import {
+  addBoardTab,
+  clearBoardTabs,
+  getBoardTabs,
+  getChildTabIds,
+  removeBoardTab,
+  type BoardTabEntry,
+} from "../lib/workspace/boardTabs";
 
 export type WorkspaceFilter = "all" | "solo" | "team";
 export type WorkspaceViewMode = "list" | "grid";
@@ -17,6 +25,7 @@ export interface WorkspaceBoardItem {
   peersOnline: number;
   updatedAt: string;
   meta: BoardMeta;
+  tabs: BoardTabEntry[];
 }
 
 export interface RoomMember {
@@ -29,54 +38,6 @@ export interface RoomMember {
   tag?: string;
   color: string;
 }
-
-const DEFAULT_SEED_ITEMS: WorkspaceBoardItem[] = [
-  {
-    id: "1",
-    name: "checkout-flow.fsd",
-    space: "solo",
-    spaceLabel: "Solo (Local)",
-    role: "Local",
-    peersOnline: 0,
-    updatedAt: "Vừa xong",
-    meta: {
-      id: "1",
-      title: "checkout-flow",
-      schemaVersion: 1,
-      updatedAt: new Date().toISOString(),
-    } as BoardMeta,
-  },
-  {
-    id: "2",
-    name: "onboarding-v1.fsd",
-    space: "team",
-    spaceLabel: "Core",
-    role: "Can edit",
-    peersOnline: 3,
-    updatedAt: "2 phút trước",
-    meta: {
-      id: "2",
-      title: "onboarding-v1",
-      schemaVersion: 1,
-      updatedAt: new Date().toISOString(),
-    } as BoardMeta,
-  },
-  {
-    id: "3",
-    name: "billing-audit.fsd",
-    space: "team",
-    spaceLabel: "Design",
-    role: "Can view",
-    peersOnline: 1,
-    updatedAt: "1 giờ trước",
-    meta: {
-      id: "3",
-      title: "billing-audit",
-      schemaVersion: 1,
-      updatedAt: new Date().toISOString(),
-    } as BoardMeta,
-  },
-];
 
 const INITIAL_ROOM_MEMBERS: RoomMember[] = [
   {
@@ -115,9 +76,149 @@ const INITIAL_ROOM_MEMBERS: RoomMember[] = [
   },
 ];
 
-function mapBoardMetaToItem(board: BoardMeta): WorkspaceBoardItem {
+export interface ParsedJoinCode {
+  boardId: string;
+  title: string;
+  spaceLabel: string;
+}
+
+function topicIdToShortHex(rawTopicId: unknown): string | null {
+  if (typeof rawTopicId === "string" && rawTopicId.trim().length > 0) {
+    return rawTopicId.trim().replace(/^0x/i, "").slice(0, 8).toLowerCase();
+  }
+  if (
+    Array.isArray(rawTopicId) &&
+    rawTopicId.length >= 4 &&
+    rawTopicId.every((n) => typeof n === "number" && n >= 0 && n <= 255)
+  ) {
+    return rawTopicId
+      .slice(0, 4)
+      .map((byte) => byte.toString(16).padStart(2, "0"))
+      .join("");
+  }
+  return null;
+}
+
+function decodeCompactInviteTopicHex(rawCode: string): string | null {
+  if (!rawCode.startsWith("fsd-invite:")) return null;
+  const encoded = rawCode.slice("fsd-invite:".length).trim().replace(/=+$/, "");
+  if (!encoded || !/^[A-Za-z0-9_-]+$/.test(encoded) || encoded.length % 4 === 1) {
+    return null;
+  }
+  const base64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
+  const padded = base64 + "=".repeat((4 - (base64.length % 4)) % 4);
+  try {
+    const binary = atob(padded);
+    if (binary.length < 34) return null;
+    const version = binary.charCodeAt(0);
+    const peerCount = binary.charCodeAt(1);
+    if (version !== 1 || binary.length !== 34 + peerCount * 32) return null;
+    let hex = "";
+    for (let i = 2; i < 6; i += 1) {
+      hex += binary.charCodeAt(i).toString(16).padStart(2, "0");
+    }
+    return hex;
+  } catch {
+    return null;
+  }
+}
+
+export function parseJoinCode(rawCode: string, isMockMode: boolean): ParsedJoinCode | null {
+  const trimmed = rawCode.trim();
+  if (!trimmed) return null;
+
+  if (trimmed.startsWith("mock-invite:")) {
+    if (!isMockMode) return null;
+    const rawTarget = trimmed.slice("mock-invite:".length).trim();
+    const safeId = rawTarget.replace(/[/\\]/g, "").replace(/\.\./g, "").trim();
+    if (!safeId) return null;
+    const title = `room-${safeId}`;
+    return {
+      boardId: safeId,
+      title,
+      spaceLabel: title,
+    };
+  }
+
+  const compactHex = decodeCompactInviteTopicHex(trimmed);
+  if (compactHex) {
+    const title = `room-${compactHex}`;
+    return {
+      boardId: `p2p-${compactHex}`,
+      title,
+      spaceLabel: title,
+    };
+  }
+
+  try {
+    const parsed: unknown = JSON.parse(trimmed);
+    if (typeof parsed !== "object" || parsed === null) return null;
+    const topicHex = topicIdToShortHex((parsed as Record<string, unknown>).topic_id);
+    if (!topicHex) return null;
+    const title = `room-${topicHex}`;
+    return {
+      boardId: `p2p-${topicHex}`,
+      title,
+      spaceLabel: title,
+    };
+  } catch {
+    return null;
+  }
+}
+
+function formatPeerRole(role: "can_edit" | "can_view"): "Can edit" | "Can view" {
+  return role === "can_edit" ? "Can edit" : "Can view";
+}
+
+const SHARED_SPACE_STORAGE_KEY = "fsd.workspace.sharedSpaces";
+
+interface SharedSpaceEntry {
+  spaceLabel: string;
+  role: "Can edit" | "Can view";
+  peersOnline: number;
+}
+
+function readSharedSpaces(): Record<string, SharedSpaceEntry> {
+  try {
+    const raw = localStorage.getItem(SHARED_SPACE_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw) as Record<string, SharedSpaceEntry>;
+    return parsed && typeof parsed === "object" ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeSharedSpaces(entries: Record<string, SharedSpaceEntry>): void {
+  try {
+    localStorage.setItem(SHARED_SPACE_STORAGE_KEY, JSON.stringify(entries));
+  } catch {
+    // Bỏ qua khi storage không khả dụng.
+  }
+}
+
+function mapBoardMetaToItem(
+  board: BoardMeta,
+  sharedEntries: Record<string, SharedSpaceEntry>
+): WorkspaceBoardItem {
   const rawName = board.title?.trim() || board.id;
-  const name = rawName.toLowerCase().endsWith(".fsd") ? rawName : `${rawName}.fsd`;
+  const baseName = rawName.replace(/\.fsd$/i, "").trim() || board.id;
+  const name = `${baseName}.fsd`;
+  const tabs = getBoardTabs(board.id);
+  const shared = sharedEntries[board.id];
+  if (shared) {
+    return {
+      id: board.id,
+      name,
+      space: "team",
+      spaceLabel: baseName,
+      role: shared.role,
+      peersOnline: Math.max(1, shared.peersOnline),
+      updatedAt: board.updatedAt || "Vừa xong",
+      meta: board,
+      tabs,
+    };
+  }
   return {
     id: board.id,
     name,
@@ -127,6 +228,7 @@ function mapBoardMetaToItem(board: BoardMeta): WorkspaceBoardItem {
     peersOnline: 0,
     updatedAt: board.updatedAt || "Vừa xong",
     meta: board,
+    tabs,
   };
 }
 
@@ -166,17 +268,52 @@ export function useBoards(adapter: BackendAdapter) {
     filteredItems.value.reduce((acc, i) => acc + i.peersOnline, 0)
   );
 
+  async function enrichWithRoomState(item: WorkspaceBoardItem): Promise<WorkspaceBoardItem> {
+    if (!adapter.getRoomShareState) return item;
+    try {
+      const state = await adapter.getRoomShareState(item.id);
+      const isShared =
+        state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
+      if (!isShared) return item;
+      const onlineCount = state.peers.filter((peer) => peer.online).length;
+      const baseName = item.name.replace(/\.fsd$/i, "").trim() || item.id;
+      return {
+        ...item,
+        space: "team",
+        spaceLabel: baseName,
+        role: formatPeerRole(state.role),
+        peersOnline: Math.max(1, onlineCount),
+      };
+    } catch {
+      return item;
+    }
+  }
+
   async function loadBoards(): Promise<void> {
     loading.value = true;
     error.value = null;
     try {
       const remoteBoards = await adapter.listBoards();
-      const mappedRemote = remoteBoards.map(mapBoardMetaToItem);
-      const existingNames = new Set(mappedRemote.map((i) => i.name.toLowerCase()));
-      const extraSeeds = DEFAULT_SEED_ITEMS.filter(
-        (seed) => !existingNames.has(seed.name.toLowerCase())
-      ).map((item) => ({ ...item, meta: { ...item.meta } }));
-      items.value = [...mappedRemote, ...extraSeeds];
+      const childTabIds = getChildTabIds();
+      const sharedEntries = readSharedSpaces();
+      const mappedRemote = await Promise.all(
+        remoteBoards
+          .filter((board) => !childTabIds.has(board.id))
+          .map(async (board) => {
+            const base = mapBoardMetaToItem(board, sharedEntries);
+            const enriched = await enrichWithRoomState(base);
+            if (enriched.space === "team") {
+              sharedEntries[board.id] = {
+                spaceLabel: enriched.name.replace(/\.fsd$/i, "").trim() || board.id,
+                role: enriched.role === "Can view" ? "Can view" : "Can edit",
+                peersOnline: Math.max(1, enriched.peersOnline),
+              };
+              writeSharedSpaces(sharedEntries);
+            }
+            return enriched;
+          })
+      );
+      items.value = mappedRemote;
     } catch (err: unknown) {
       error.value = err instanceof Error ? err.message : "Không thể tải danh sách trang.";
     } finally {
@@ -199,7 +336,7 @@ export function useBoards(adapter: BackendAdapter) {
     const id = String(Date.now());
     const nowIso = new Date().toISOString();
     const resolvedSpaceLabel =
-      space === "solo" ? "Solo (Local)" : targetSpaceLabel?.trim() || "Core";
+      space === "solo" ? "Solo (Local)" : targetSpaceLabel?.trim() || title;
     const newItem: WorkspaceBoardItem = {
       id,
       name: fileName,
@@ -214,47 +351,274 @@ export function useBoards(adapter: BackendAdapter) {
         schemaVersion: 1,
         updatedAt: nowIso,
       } as BoardMeta,
+      tabs: [{ id, title: "Trang 1", order: 0 }],
     };
     items.value = [newItem, ...items.value];
     return { ok: true, item: newItem };
   }
 
-  function joinRoomItem(
+  async function renameBoardItem(
+    boardId: string,
+    rawTitle: string
+  ): Promise<{ ok: true; item: WorkspaceBoardItem } | { ok: false; message: string }> {
+    const target = items.value.find((item) => item.id === boardId);
+    if (!target) {
+      return { ok: false, message: "Không tìm thấy tệp." };
+    }
+    const cleanTitle = rawTitle
+      .trim()
+      .replace(/\.fsd$/i, "")
+      .trim();
+    const validationError = validateBoardName(cleanTitle);
+    if (validationError) {
+      return { ok: false, message: validationError };
+    }
+    const currentBase = target.name.replace(/\.fsd$/i, "").trim();
+    if (cleanTitle === currentBase) {
+      return { ok: true, item: target };
+    }
+
+    let nextMeta: BoardMeta = {
+      ...target.meta,
+      title: cleanTitle,
+      updatedAt: new Date().toISOString(),
+    };
+    try {
+      if (adapter.renameBoard) {
+        try {
+          nextMeta = await adapter.renameBoard(boardId, cleanTitle);
+        } catch {
+          if (adapter.createBoard) {
+            await adapter.createBoard(target.meta);
+            nextMeta = await adapter.renameBoard(boardId, cleanTitle);
+          } else {
+            throw new Error("Không thể đổi tên tệp.");
+          }
+        }
+      }
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        message:
+          err instanceof Error && err.message.trim() ? err.message : "Không thể đổi tên tệp.",
+      };
+    }
+
+    const resolvedTitle =
+      nextMeta.title
+        ?.trim()
+        .replace(/\.fsd$/i, "")
+        .trim() || cleanTitle;
+    const nextFileName = `${resolvedTitle}.fsd`;
+    const entries = readSharedSpaces();
+    if (boardId in entries) {
+      entries[boardId] = {
+        ...entries[boardId],
+        spaceLabel: resolvedTitle,
+      };
+      writeSharedSpaces(entries);
+    }
+    const updatedItem: WorkspaceBoardItem = {
+      ...target,
+      name: nextFileName,
+      spaceLabel: target.space === "team" ? resolvedTitle : target.spaceLabel,
+      updatedAt: nextMeta.updatedAt || target.updatedAt,
+      meta: { ...target.meta, ...nextMeta, title: resolvedTitle },
+    };
+    items.value = items.value.map((item) => (item.id === boardId ? updatedItem : item));
+    return { ok: true, item: updatedItem };
+  }
+
+  async function joinRoomWithBackend(
     rawCode: string,
     displayName: string,
-    cursorLabel: string
-  ): WorkspaceBoardItem | null {
+    customSpaceName?: string
+  ): Promise<{ ok: true; item: WorkspaceBoardItem } | { ok: false; message: string }> {
     const trimmedCode = rawCode.trim();
-    if (!trimmedCode) return null;
-    const roomSlug = trimmedCode.split("/").filter(Boolean).pop() || trimmedCode;
-    const id = String(Date.now());
-    const fileName = `${roomSlug.toLowerCase()}.fsd`;
-    const newItem: WorkspaceBoardItem = {
-      id,
+    if (!trimmedCode) {
+      return { ok: false, message: "Vui lòng nhập mã mời P2P." };
+    }
+    const cleanCustomName = customSpaceName
+      ?.trim()
+      .replace(/\.fsd$/i, "")
+      .trim();
+    if (cleanCustomName) {
+      const nameError = validateBoardName(cleanCustomName);
+      if (nameError) {
+        return { ok: false, message: nameError };
+      }
+    }
+    if (!adapter.joinRoom) {
+      return { ok: false, message: "Adapter hiện tại chưa hỗ trợ tham gia phòng P2P." };
+    }
+    const parsed = parseJoinCode(trimmedCode, adapter.mode === "mock");
+    if (!parsed) {
+      return {
+        ok: false,
+        message:
+          adapter.mode === "mock"
+            ? "Mã mời không hợp lệ. Dùng mã fsd-invite:..., mock-invite:<id> hoặc JSON cũ."
+            : "Mã mời P2P không hợp lệ. Hãy dán đúng mã fsd-invite:... do chủ phòng tạo.",
+      };
+    }
+
+    try {
+      await adapter.joinRoom(parsed.boardId, trimmedCode, displayName.trim() || undefined);
+    } catch (err: unknown) {
+      const message =
+        typeof err === "string" && err.trim()
+          ? err.trim()
+          : err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : "Không thể tham gia phòng P2P.";
+      return { ok: false, message };
+    }
+
+    let role: "Can edit" | "Can view" = "Can view";
+    let peersOnline = 1;
+    if (adapter.getRoomShareState) {
+      try {
+        const state = await adapter.getRoomShareState(parsed.boardId);
+        role = formatPeerRole(state.role);
+        peersOnline = Math.max(1, state.peers.filter((peer) => peer.online).length);
+      } catch {
+        // Giữ mặc định Can view khi backend chưa trả danh sách peer.
+      }
+    }
+
+    const existing = items.value.find((item) => item.id === parsed.boardId);
+    const title =
+      cleanCustomName || (existing ? existing.name.replace(/\.fsd$/i, "") : parsed.title);
+    const fileName = /\.fsd$/i.test(title) ? title : `${title}.fsd`;
+    const baseTitle = fileName.replace(/\.fsd$/i, "");
+    if (adapter.renameBoard && (cleanCustomName || !existing)) {
+      await adapter.renameBoard(parsed.boardId, baseTitle).catch(() => undefined);
+    }
+    const meta: BoardMeta = existing?.meta
+      ? { ...existing.meta, title: baseTitle, updatedAt: new Date().toISOString() }
+      : {
+          id: parsed.boardId,
+          title: baseTitle,
+          schemaVersion: 1,
+          appVersion: "0.1.0",
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        };
+    const entries = readSharedSpaces();
+    entries[parsed.boardId] = {
+      spaceLabel: baseTitle,
+      role,
+      peersOnline,
+    };
+    writeSharedSpaces(entries);
+    const nextItem: WorkspaceBoardItem = {
+      id: parsed.boardId,
       name: fileName,
       space: "team",
-      spaceLabel: roomSlug,
-      role: "Can view",
-      peersOnline: 2,
+      spaceLabel: baseTitle,
+      role,
+      peersOnline,
       updatedAt: "Vừa kết nối",
-      meta: {
-        id,
-        title: roomSlug,
-        schemaVersion: 1,
-        updatedAt: new Date().toISOString(),
-      } as BoardMeta,
+      meta,
+      tabs: getBoardTabs(parsed.boardId),
     };
-    items.value = [newItem, ...items.value];
-    void displayName;
-    void cursorLabel;
-    return newItem;
+    items.value = [nextItem, ...items.value.filter((item) => item.id !== parsed.boardId)];
+    return { ok: true, item: nextItem };
   }
 
   async function deleteBoardItem(boardId: string): Promise<void> {
     if (adapter.deleteBoard) {
       await adapter.deleteBoard(boardId);
     }
+    const childTabIds = clearBoardTabs(boardId);
+    if (adapter.deleteBoard) {
+      await Promise.all(
+        childTabIds.map((tabId) => adapter.deleteBoard?.(tabId).catch(() => undefined))
+      );
+    }
+    const entries = readSharedSpaces();
+    if (boardId in entries) {
+      delete entries[boardId];
+      writeSharedSpaces(entries);
+    }
     items.value = items.value.filter((item) => item.id !== boardId);
+  }
+
+  async function createTabInBoard(boardId: string, title?: string): Promise<BoardTabEntry | null> {
+    const target = items.value.find((item) => item.id === boardId);
+    if (!target) return null;
+    const { tab, tabs } = addBoardTab(boardId, title);
+    if (adapter.createBoard) {
+      const now = new Date().toISOString();
+      await adapter.createBoard({
+        id: tab.id,
+        title: tab.title,
+        schemaVersion: target.meta.schemaVersion || 1,
+        appVersion: target.meta.appVersion || "0.1.0",
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+    items.value = items.value.map((item) => (item.id === boardId ? { ...item, tabs } : item));
+    return tab;
+  }
+
+  async function deleteTabInBoard(boardId: string, tabId: string): Promise<void> {
+    const target = items.value.find((item) => item.id === boardId);
+    if (!target || target.tabs.length <= 1) return;
+    const nextTabs = removeBoardTab(boardId, tabId);
+    if (tabId !== boardId && adapter.deleteBoard) {
+      await adapter.deleteBoard(tabId).catch(() => undefined);
+    }
+    items.value = items.value.map((item) =>
+      item.id === boardId ? { ...item, tabs: nextTabs } : item
+    );
+  }
+
+  function markBoardShared(boardId: string, spaceLabel?: string, peersOnline = 1): void {
+    const entries = readSharedSpaces();
+    const current = items.value.find((i) => i.id === boardId);
+    const fallbackLabel = current ? current.name.replace(/\.fsd$/i, "").trim() : boardId;
+    const resolvedLabel = spaceLabel?.trim() || fallbackLabel;
+    const resolvedPeers = Math.max(1, peersOnline);
+    entries[boardId] = {
+      spaceLabel: resolvedLabel,
+      role: "Can edit",
+      peersOnline: resolvedPeers,
+    };
+    writeSharedSpaces(entries);
+    if (!current) return;
+    items.value = items.value.map((item) =>
+      item.id === boardId
+        ? {
+            ...item,
+            space: "team",
+            spaceLabel: resolvedLabel,
+            role: "Can edit",
+            peersOnline: resolvedPeers,
+            updatedAt: "Vừa chia sẻ",
+          }
+        : item
+    );
+  }
+
+  function markBoardUnshared(boardId: string): void {
+    const entries = readSharedSpaces();
+    if (boardId in entries) {
+      delete entries[boardId];
+      writeSharedSpaces(entries);
+    }
+    items.value = items.value.map((item) =>
+      item.id === boardId
+        ? {
+            ...item,
+            space: "solo",
+            spaceLabel: "Solo (Local)",
+            role: "Local",
+            peersOnline: 0,
+          }
+        : item
+    );
   }
 
   function updateMemberRole(memberId: string, role: "edit" | "view"): RoomMember | null {
@@ -286,8 +650,13 @@ export function useBoards(adapter: BackendAdapter) {
     searchQuery,
     loadBoards,
     createBoardItem,
+    renameBoardItem,
     deleteBoardItem,
-    joinRoomItem,
+    createTabInBoard,
+    deleteTabInBoard,
+    joinRoomWithBackend,
+    markBoardShared,
+    markBoardUnshared,
     updateMemberRole,
     kickMember,
   };

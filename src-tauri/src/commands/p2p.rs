@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use fsd_contract::BoardAccessRole;
-use fsd_core::core::{CoreEvent, FSDCore, PeerPresence, RoomRole};
+use fsd_core::core::{CoreEvent, FSDCore, PeerPresence, RoomInvite, RoomRole};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::Emitter;
@@ -302,9 +302,7 @@ pub async fn join_p2p_room(
     if trimmed.is_empty() {
         return Err("joinCode không được rỗng".to_string());
     }
-    let parsed_invite = serde_json::from_str::<serde_json::Value>(trimmed)
-        .map_err(|_| "joinCode không hợp lệ".to_string())?;
-    let _ = &parsed_invite;
+    RoomInvite::decode(trimmed).map_err(|_| "Mã mời P2P không hợp lệ.".to_string())?;
     let peer_name = normalize_display_name(display_name);
     let core = room_state.require_core().await?;
     let (event_tx, event_rx) = mpsc::unbounded_channel();

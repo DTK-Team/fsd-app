@@ -14,6 +14,8 @@ import JoinRoomModal from "../components/workspace/JoinRoomModal.vue";
 import SpaceAccessModal from "../components/workspace/SpaceAccessModal.vue";
 import WorkspaceHeader from "../components/workspace/WorkspaceHeader.vue";
 
+import { BOARD_TABS_STORAGE_KEY } from "../lib/workspace/boardTabs";
+
 const WORKSPACE_TITLES: Record<WorkspaceFilter, string> = {
   all: "Tất cả trang",
   solo: "Solo (Local)",
@@ -21,7 +23,7 @@ const WORKSPACE_TITLES: Record<WorkspaceFilter, string> = {
 };
 
 const props = defineProps<{ adapter: BackendAdapter }>();
-const emit = defineEmits<{ (e: "open-board", board: BoardMeta): void }>();
+const emit = defineEmits<{ (e: "open-board", board: BoardMeta, tabId?: string): void }>();
 
 const {
   items,
@@ -36,8 +38,11 @@ const {
   searchQuery,
   loadBoards,
   createBoardItem,
+  renameBoardItem,
   deleteBoardItem,
-  joinRoomItem,
+  createTabInBoard,
+  deleteTabInBoard,
+  joinRoomWithBackend,
   updateMemberRole,
   kickMember,
 } = useBoards(props.adapter);
@@ -45,16 +50,22 @@ const {
 const headerRef = ref<{ focusSearch: () => void } | null>(null);
 const creatingBoard = ref(false);
 const deletingBoard = ref(false);
+const joiningRoom = ref(false);
+const joinError = ref<string | null>(null);
 const pendingDelete = ref<WorkspaceBoardItem | null>(null);
 const modalJoinOpen = ref(false);
 const modalAccessOpen = ref(false);
-const activeAccessSpace = ref("Core");
+const activeAccessSpace = ref("Team Space");
 
 const workspaceTitle = computed(() => WORKSPACE_TITLES[activeFilter.value]);
 
 const workspaceMeta = computed(() => {
   const peerLabel =
     livePeersCount.value > 0 ? `${livePeersCount.value} peer đang hoạt động` : "Chỉ lưu trên máy";
+  if (activeFilter.value === "team") {
+    const totalTabs = filteredItems.value.reduce((sum, item) => sum + item.tabs.length, 0);
+    return `${filteredItems.value.length} tệp · ${totalTabs} tab · ${peerLabel}`;
+  }
   return `${filteredItems.value.length} tệp · ${peerLabel}`;
 });
 
@@ -83,31 +94,92 @@ async function handleQuickCreate(space: SpaceKind, spaceLabel?: string): Promise
       toast.error(created.message);
       return;
     }
-    toast.success(
-      space === "team"
-        ? `Đã tạo ${created.item.name} trong ${created.item.spaceLabel}`
-        : `Đã tạo ${created.item.name}`
-    );
-    emit("open-board", created.item.meta);
+    let metaToOpen = created.item.meta;
+    if (props.adapter.createBoard) {
+      const snapshot = await props.adapter.createBoard(created.item.meta);
+      metaToOpen = snapshot.meta;
+    }
+    toast.success(`Đã tạo ${created.item.name}`);
+    emit("open-board", metaToOpen, metaToOpen.id);
+  } catch (err: unknown) {
+    toast.error(err instanceof Error ? err.message : "Không thể tạo board.");
+    await loadBoards();
   } finally {
     creatingBoard.value = false;
   }
 }
 
-function handleJoinSubmit(payload: {
-  code: string;
-  displayName: string;
-  colorLabel: string;
-}): void {
-  const created = joinRoomItem(payload.code, payload.displayName, payload.colorLabel);
-  if (!created) {
-    toast.error("Mã phòng không hợp lệ.");
+async function handleOpenBoard(item: WorkspaceBoardItem, tabId?: string): Promise<void> {
+  try {
+    let metaToOpen = item.meta;
+    if (props.adapter.createBoard) {
+      const snapshot = await props.adapter.createBoard(item.meta);
+      metaToOpen = snapshot.meta;
+    }
+    emit("open-board", metaToOpen, tabId ?? item.tabs[0]?.id ?? metaToOpen.id);
+  } catch (err: unknown) {
+    toast.error(err instanceof Error ? err.message : "Không thể mở board.");
+  }
+}
+
+async function handleRenameBoard(item: WorkspaceBoardItem, nextTitle: string): Promise<void> {
+  const result = await renameBoardItem(item.id, nextTitle);
+  if (!result.ok) {
+    toast.error(result.message);
     return;
   }
-  modalJoinOpen.value = false;
-  toast.success(
-    `Đã tham gia ${created.spaceLabel} (${payload.displayName} · ${payload.colorLabel})`
-  );
+  toast.success(`Đã đổi tên thành ${result.item.name.replace(/\.fsd$/i, "")}`);
+}
+
+async function handleCreateTeamTab(item: WorkspaceBoardItem): Promise<void> {
+  try {
+    if (props.adapter.createBoard) {
+      await props.adapter.createBoard(item.meta);
+    }
+    const createdTab = await createTabInBoard(item.id);
+    if (!createdTab) return;
+    toast.success(`Đã thêm ${createdTab.title} vào ${item.name.replace(/\.fsd$/i, "")}`);
+    emit("open-board", item.meta, createdTab.id);
+  } catch (err: unknown) {
+    toast.error(err instanceof Error ? err.message : "Không thể thêm tab mới.");
+  }
+}
+
+async function handleDeleteTeamTab(item: WorkspaceBoardItem, tabId: string): Promise<void> {
+  const target = item.tabs.find((t) => t.id === tabId);
+  try {
+    await deleteTabInBoard(item.id, tabId);
+    if (target) {
+      toast.success(`Đã xóa tab ${target.title}`);
+    }
+  } catch (err: unknown) {
+    toast.error(err instanceof Error ? err.message : "Không thể xóa tab.");
+  }
+}
+
+async function handleJoinSubmit(payload: {
+  code: string;
+  displayName: string;
+  spaceName?: string;
+  colorLabel: string;
+}): Promise<void> {
+  if (joiningRoom.value) return;
+  joiningRoom.value = true;
+  joinError.value = null;
+  try {
+    const result = await joinRoomWithBackend(payload.code, payload.displayName, payload.spaceName);
+    if (!result.ok) {
+      joinError.value = result.message;
+      return;
+    }
+    modalJoinOpen.value = false;
+    toast.success(
+      `Đã tham gia ${result.item.name.replace(/\.fsd$/i, "")} (${payload.displayName} · ${result.item.role})`
+    );
+    emit("open-board", result.item.meta, result.item.tabs[0]?.id ?? result.item.meta.id);
+  } finally {
+    joiningRoom.value = false;
+  }
 }
 
 function openAccessModal(spaceName: string): void {
@@ -166,13 +238,21 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
+function handleStorageSync(event: StorageEvent): void {
+  if (event.key === "fsd.workspace.sharedSpaces" || event.key === BOARD_TABS_STORAGE_KEY) {
+    void loadBoards();
+  }
+}
+
 onMounted(() => {
   window.addEventListener("keydown", handleKeydown);
+  window.addEventListener("storage", handleStorageSync);
   void loadBoards();
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", handleKeydown);
+  window.removeEventListener("storage", handleStorageSync);
 });
 </script>
 
@@ -205,9 +285,11 @@ onBeforeUnmount(() => {
           :filtered-items="filteredItems"
           :team-groups="teamGroups"
           @retry="loadBoards"
-          @open-board="emit('open-board', $event.meta)"
+          @open-board="handleOpenBoard"
+          @rename-board="handleRenameBoard"
           @delete-board="requestDeleteBoard"
-          @create-team-board="handleQuickCreate('team', $event)"
+          @create-team-tab="handleCreateTeamTab"
+          @delete-team-tab="handleDeleteTeamTab"
           @open-access="openAccessModal"
         />
       </div>
@@ -249,7 +331,10 @@ onBeforeUnmount(() => {
 
     <JoinRoomModal
       :open="modalJoinOpen"
+      :joining="joiningRoom"
+      :error="joinError"
       @close="modalJoinOpen = false"
+      @clear-error="joinError = null"
       @submit="handleJoinSubmit"
     />
 

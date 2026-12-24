@@ -71,6 +71,19 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<BoardSnapshot>("open_board", { boardId });
   }
 
+  async createBoard(meta: BoardMeta): Promise<BoardSnapshot> {
+    const snapshot = await this.openBoard(meta.id);
+    const cleanTitle = meta.title
+      .trim()
+      .replace(/\.fsd$/i, "")
+      .trim();
+    if (!cleanTitle || snapshot.meta.title === cleanTitle) {
+      return snapshot;
+    }
+    const updatedMeta = await this.renameBoard(meta.id, cleanTitle);
+    return { ...snapshot, meta: updatedMeta };
+  }
+
   async renameBoard(boardId: string, title: string): Promise<BoardMeta> {
     return getTauriInvoke()<BoardMeta>("rename_board", { boardId, title });
   }
