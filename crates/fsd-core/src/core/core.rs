@@ -526,6 +526,16 @@ impl FSDCore {
         }
     }
 
+    /// Đọc quyền của chính thiết bị hiện tại theo EndpointId thật
+    pub async fn get_my_role(&self, topic_id: &TopicId) -> RoomRole {
+        let my_id = self.endpoint.id().to_string();
+        let rooms = self.active_rooms.read().await;
+        match rooms.get(topic_id) {
+            Some(session) => Self::get_peer_role_from_doc(&session.doc, &my_id),
+            None => RoomRole::ReadOnly,
+        }
+    }
+
     /// Hàm riêng để chỉnh quyền (chỉ Owner mới có quyền gọi)
     pub async fn set_peer_role(
         &self,
@@ -574,6 +584,60 @@ impl FSDCore {
         }
 
         Ok(())
+    }
+
+    /// Ghi và phát toàn bộ payload BoardDocument vào phòng P2P qua LoroMap("document")["payload"]
+    pub async fn sync_document_payload(
+        &self,
+        topic_id: &TopicId,
+        payload_json: JsonValue,
+    ) -> anyhow::Result<()> {
+        let my_id = self.endpoint.id().to_string();
+
+        let (sender, delta_bytes) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let doc = &session.doc;
+
+            let my_role = Self::get_peer_role_from_doc(doc, &my_id);
+            if !my_role.can_edit() {
+                anyhow::bail!("permission denied: read-only peer cannot sync document");
+            }
+
+            let before_vv = doc.oplog_vv();
+            let root = doc.get_map("document");
+            root.insert("payload", json_to_loro(payload_json))?;
+            doc.commit();
+
+            Self::schedule_auto_save(
+                *topic_id,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.save_scheduled.clone(),
+            );
+
+            let delta = doc.export(ExportMode::updates(&before_vv))?;
+            (session.sender.clone(), delta)
+        };
+
+        if !delta_bytes.is_empty() {
+            sender
+                .broadcast_neighbors(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+
+        Ok(())
+    }
+
+    /// Đọc payload BoardDocument hiện tại từ LoroMap("document")["payload"]
+    pub async fn get_document_payload(&self, topic_id: &TopicId) -> Option<JsonValue> {
+        let rooms = self.active_rooms.read().await;
+        let session = rooms.get(topic_id)?;
+        let deep = session.doc.get_map("document").get_deep_value();
+        let val = serde_json::to_value(deep).ok()?;
+        val.get("payload").cloned()
     }
 
     /// 1. Thêm ảnh bằng bytes vào FsStore & gắn tag giữ lại trên đĩa.
@@ -776,7 +840,7 @@ impl FSDCore {
         save_scheduled: Arc<AtomicBool>, // <-- thêm dòng này
     ) -> JoinHandle<()> {
         tokio::spawn(async move {
-            let my_id = my_presence.peer_id.clone();
+            let my_id = endpoint.id().to_string();
             while let Some(event) = receiver.next().await {
                 match event {
                     Ok(Event::NeighborUp(peer_id)) => {

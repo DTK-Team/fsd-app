@@ -73,13 +73,23 @@ pub fn dispatch_command_with_persist(
         if let Ok(guard) = state.boards.try_read() {
             if let Some(record) = guard.get(&board_id) {
                 commands::fsd::schedule_persist_board(
-                    board_id,
+                    board_id.clone(),
                     record.board_dir.clone(),
                     record.meta.clone(),
                     record.document.clone(),
                     record.doc.clone(),
                 );
             }
+        }
+        if let (Some(room_state), Some(app_state)) = (
+            app.try_state::<P2pRoomState>(),
+            app.try_state::<AppState>(),
+        ) {
+            let room_state = room_state.inner().clone();
+            let app_state = app_state.inner().clone();
+            tauri::async_runtime::spawn(async move {
+                commands::p2p::broadcast_board_document(room_state, app_state, board_id).await;
+            });
         }
     }
     Ok(snapshot)

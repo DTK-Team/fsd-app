@@ -84,6 +84,7 @@ const roomJoinCode = ref("");
 const roomLocalRole = ref<BoardAccessRole>("can_edit");
 const roomPeers = ref<RoomPeerPresence[]>([]);
 const remoteCursors = ref<Record<string, EphemeralPayload>>({});
+const canvasViewportRef = ref<HTMLDivElement | null>(null);
 const showShareModal = ref(false);
 const shareCreating = ref(false);
 const shareClosing = ref(false);
@@ -93,6 +94,55 @@ let unsubscribeEphemeral: (() => void) | null = null;
 let unsubscribeRoomState: (() => void) | null = null;
 let lastCursorSentAt = 0;
 const CURSOR_THROTTLE_MS = 50;
+const CURSOR_EXPIRY_MS = 6000;
+const cursorExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+interface VisibleRemoteCursor {
+  peerId: string;
+  label: string;
+  color: string;
+  x: number;
+  y: number;
+}
+
+const visibleRemoteCursors = computed<VisibleRemoteCursor[]>(() => {
+  if (!roomIsShared.value) return [];
+  const result: VisibleRemoteCursor[] = [];
+  for (const payload of Object.values(remoteCursors.value)) {
+    if (!payload.cursor || payload.peerId === "local") continue;
+    const peer = roomPeers.value.find((p) => p.peerId === payload.peerId);
+    const label =
+      peer?.displayName?.trim() || payload.peerName?.trim() || payload.peerId.slice(0, 8);
+    result.push({
+      peerId: payload.peerId,
+      label,
+      color: peerColor(payload.peerId),
+      x: payload.cursor.x,
+      y: payload.cursor.y,
+    });
+  }
+  return result;
+});
+
+function clearCursorExpiryTimers(): void {
+  for (const timer of cursorExpiryTimers.values()) clearTimeout(timer);
+  cursorExpiryTimers.clear();
+}
+
+function scheduleCursorExpiry(peerId: string): void {
+  const existing = cursorExpiryTimers.get(peerId);
+  if (existing) clearTimeout(existing);
+  cursorExpiryTimers.set(
+    peerId,
+    setTimeout(() => {
+      cursorExpiryTimers.delete(peerId);
+      if (!(peerId in remoteCursors.value)) return;
+      const next = { ...remoteCursors.value };
+      delete next[peerId];
+      remoteCursors.value = next;
+    }, CURSOR_EXPIRY_MS)
+  );
+}
 
 const collaborators = computed<CollaboratorAvatar[]>(() => {
   if (!roomIsShared.value) return [];
@@ -512,6 +562,7 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
   unsubscribeEphemeral = null;
   unsubscribeRoomState?.();
   unsubscribeRoomState = null;
+  clearCursorExpiryTimers();
   remoteCursors.value = {};
   resetRoomState();
   await loadRoomPeers(boardId);
@@ -532,10 +583,12 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
   }
   const unsubEphemeral = await props.adapter.subscribeEphemeral(boardId, (payload) => {
     if (!payload.cursor || activeBoardId.value !== boardId) return;
+    if (payload.peerId === "local") return;
     remoteCursors.value = {
       ...remoteCursors.value,
       [payload.peerId]: payload,
     };
+    scheduleCursorExpiry(payload.peerId);
   });
   if (activeBoardId.value !== boardId) {
     unsubEphemeral();
@@ -546,14 +599,20 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
 
 function handlePointerMove(e: PointerEvent): void {
   if (!roomIsShared.value || !props.adapter.publishCursor) return;
+  const viewport = canvasViewportRef.value;
+  if (!viewport) return;
   const now = performance.now();
   if (now - lastCursorSentAt < CURSOR_THROTTLE_MS) return;
+  const rect = viewport.getBoundingClientRect();
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+  if (x < 0 || y < 0 || x > rect.width || y > rect.height) return;
   lastCursorSentAt = now;
   const localPeer = roomPeers.value.find((p) => p.peerId === "local");
   const payload: EphemeralPayload = {
     peerId: "local",
     peerName: localPeer?.displayName || "You",
-    cursor: { x: e.clientX, y: e.clientY },
+    cursor: { x, y },
     selectedIds: selectedIds.value,
     draggingGhost: null,
   };
@@ -585,6 +644,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeyDown);
+  clearCursorExpiryTimers();
   unsubscribeEphemeral?.();
   unsubscribeEphemeral = null;
   unsubscribeRoomState?.();
@@ -631,7 +691,7 @@ defineExpose({ save: handleSave });
           @rename-tab="handleRenamePageTab"
           @remove-tab="handleRemovePageTab"
         />
-        <div class="relative min-h-0 flex-1 overflow-hidden">
+        <div ref="canvasViewportRef" class="relative min-h-0 flex-1 overflow-hidden">
           <CanvasStage
             ref="canvas"
             :key="activeCanvasId"
@@ -640,6 +700,40 @@ defineExpose({ save: handleSave });
             :can-edit="canEdit"
             @selection-change="selectedIds = $event"
           />
+          <div
+            v-if="roomIsShared && visibleRemoteCursors.length > 0"
+            class="pointer-events-none absolute inset-0 z-20 overflow-hidden"
+            aria-hidden="true"
+          >
+            <div
+              v-for="cursor in visibleRemoteCursors"
+              :key="cursor.peerId"
+              class="absolute left-0 top-0 transition-transform duration-75 ease-out will-change-transform"
+              :style="{ transform: `translate3d(${cursor.x}px, ${cursor.y}px, 0)` }"
+            >
+              <svg
+                width="16"
+                height="20"
+                viewBox="0 0 16 20"
+                fill="none"
+                class="-ml-[1px] -mt-[1px] drop-shadow-sm"
+              >
+                <path
+                  d="M1 1L14.5 9.5L8.2 11.1L5.2 18L1 1Z"
+                  :fill="cursor.color"
+                  stroke="#ffffff"
+                  stroke-width="1.5"
+                  stroke-linejoin="round"
+                />
+              </svg>
+              <span
+                class="-mt-1 ml-3 inline-block max-w-[140px] truncate rounded-full px-2 py-0.5 text-[11px] font-medium leading-tight text-white shadow-sm"
+                :style="{ backgroundColor: cursor.color }"
+              >
+                {{ cursor.label }}
+              </span>
+            </div>
+          </div>
         </div>
       </main>
 
