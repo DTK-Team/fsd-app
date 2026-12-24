@@ -99,10 +99,20 @@ export class MockAdapter implements BackendAdapter {
   private readonly snapshots = new Map<string, BoardSnapshot>();
   private readonly deltaListeners = new Set<BoardDeltaListener>();
   private readonly ephemeralListeners = new Set<EphemeralListener>();
+  private readonly roomStates = new Map<string, RoomShareState>();
+  private readonly roomListeners = new Map<string, Set<(state: RoomShareState) => void>>();
 
   constructor(initial?: BoardSnapshot) {
     const starter = initial ?? createStarterSnapshot();
     this.snapshots.set(starter.meta.id, starter);
+  }
+
+  private emitRoomState(boardId: string, state: RoomShareState): void {
+    const listeners = this.roomListeners.get(boardId);
+    if (!listeners) return;
+    for (const listener of listeners) {
+      listener(state);
+    }
   }
 
   async listBoards(): Promise<BoardMeta[]> {
@@ -137,6 +147,7 @@ export class MockAdapter implements BackendAdapter {
 
   async deleteBoard(boardId: string): Promise<void> {
     this.snapshots.delete(boardId);
+    this.roomStates.delete(boardId);
   }
 
   async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
@@ -176,6 +187,21 @@ export class MockAdapter implements BackendAdapter {
     };
   }
 
+  async subscribeRoomState(
+    boardId: string,
+    listener: (state: RoomShareState) => void
+  ): Promise<Unsubscribe> {
+    let bucket = this.roomListeners.get(boardId);
+    if (!bucket) {
+      bucket = new Set();
+      this.roomListeners.set(boardId, bucket);
+    }
+    bucket.add(listener);
+    return () => {
+      bucket?.delete(listener);
+    };
+  }
+
   async exportFsdArchive(boardId: string, _destPath: string): Promise<void> {
     await this.openBoard(boardId);
   }
@@ -210,13 +236,60 @@ export class MockAdapter implements BackendAdapter {
     return { snapshot, role, missingAssets: [] };
   }
 
-  async createRoomInvite(boardId: string): Promise<string> {
-    await this.openBoard(boardId);
-    return `mock-invite:${boardId}`;
+  async createRoomInvite(boardId: string, displayName?: string): Promise<string> {
+    const ownerName = displayName?.trim() || "You";
+    const existing = this.roomStates.get(boardId);
+    if (existing?.isShared) {
+      const updated: RoomShareState = {
+        ...existing,
+        peers: existing.peers.map((peer) =>
+          peer.peerId === "local" ? { ...peer, displayName: ownerName } : peer
+        ),
+      };
+      this.roomStates.set(boardId, updated);
+      this.emitRoomState(boardId, updated);
+      return updated.joinCode;
+    }
+    const joinCode = `mock-invite:${boardId}`;
+    const state: RoomShareState = {
+      joinCode,
+      role: "can_edit",
+      isShared: true,
+      peers: [{ peerId: "local", displayName: ownerName, role: "can_edit", online: true }],
+    };
+    this.roomStates.set(boardId, state);
+    this.emitRoomState(boardId, state);
+    return joinCode;
   }
 
-  async joinRoom(boardId: string, _joinCode: string): Promise<void> {
-    await this.openBoard(boardId);
+  async joinRoom(boardId: string, joinCode: string, displayName?: string): Promise<void> {
+    const state: RoomShareState = {
+      joinCode: joinCode.trim(),
+      role: "can_view",
+      isShared: true,
+      peers: [
+        {
+          peerId: "local",
+          displayName: displayName?.trim() || "You",
+          role: "can_view",
+          online: true,
+        },
+      ],
+    };
+    this.roomStates.set(boardId, state);
+    this.emitRoomState(boardId, state);
+  }
+
+  async closeRoom(boardId: string): Promise<RoomShareState> {
+    this.roomStates.delete(boardId);
+    const state: RoomShareState = {
+      joinCode: `fsd-room:${boardId}`,
+      role: "can_edit",
+      isShared: false,
+      peers: [{ peerId: "local", displayName: "You", role: "can_edit", online: true }],
+    };
+    this.emitRoomState(boardId, state);
+    return state;
   }
 
   async publishCursor(_boardId: string, payload: EphemeralPayload): Promise<void> {
@@ -227,10 +300,12 @@ export class MockAdapter implements BackendAdapter {
 
   // Mặc định mở local là can_edit; đồng bộ RBAC cho phòng chia sẻ trong mock.
   async getRoomShareState(boardId: string): Promise<RoomShareState> {
-    await this.openBoard(boardId);
+    const existing = this.roomStates.get(boardId);
+    if (existing) return existing;
     return {
-      joinCode: `mock-invite:${boardId}`,
+      joinCode: `fsd-room:${boardId}`,
       role: "can_edit",
+      isShared: false,
       peers: [{ peerId: "local", displayName: "You", role: "can_edit", online: true }],
     };
   }
@@ -241,9 +316,12 @@ export class MockAdapter implements BackendAdapter {
     role: BoardAccessRole
   ): Promise<RoomShareState> {
     const current = await this.getRoomShareState(boardId);
-    return {
+    const updated: RoomShareState = {
       ...current,
       peers: current.peers.map((peer) => (peer.peerId === peerId ? { ...peer, role } : peer)),
     };
+    this.roomStates.set(boardId, updated);
+    this.emitRoomState(boardId, updated);
+    return updated;
   }
 }

@@ -9,8 +9,10 @@ import type {
   BackendAdapter,
   BoardDeltaListener,
   EphemeralListener,
+  RoomShareState,
   Unsubscribe,
 } from "../../adapters/backendAdapter";
+import type { BoardAccessRole } from "@drawteam/contract";
 
 const STORAGE_KEY = "fsd.dev.board-snapshot";
 
@@ -123,5 +125,32 @@ export class PersistedMockAdapter implements BackendAdapter {
 
   subscribeEphemeral(boardId: string, listener: EphemeralListener): Promise<Unsubscribe> {
     return this.inner.subscribeEphemeral(boardId, listener);
+  }
+
+  subscribeRoomState(
+    boardId: string,
+    listener: (state: RoomShareState) => void
+  ): Promise<Unsubscribe> {
+    return this.inner.subscribeRoomState(boardId, listener);
+  }
+
+  createRoomInvite(boardId: string, displayName?: string): Promise<string> {
+    return this.inner.createRoomInvite(boardId, displayName);
+  }
+
+  joinRoom(boardId: string, joinCode: string, displayName?: string): Promise<void> {
+    return this.inner.joinRoom(boardId, joinCode, displayName);
+  }
+
+  closeRoom(boardId: string): Promise<RoomShareState> {
+    return this.inner.closeRoom(boardId);
+  }
+
+  getRoomShareState(boardId: string): Promise<RoomShareState> {
+    return this.inner.getRoomShareState(boardId);
+  }
+
+  setPeerRole(boardId: string, peerId: string, role: BoardAccessRole): Promise<RoomShareState> {
+    return this.inner.setPeerRole(boardId, peerId, role);
   }
 }

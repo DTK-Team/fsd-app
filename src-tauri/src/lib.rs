@@ -6,8 +6,8 @@ mod commands;
 
 pub use commands::fsd::{export_fsd_archive, open_fsd_archive, AppState, FsdBundle, StoredBoardRecord};
 pub use commands::p2p::{
-    create_p2p_invite, get_p2p_room_state, join_p2p_room, set_p2p_peer_role, update_p2p_cursor,
-    P2pRoomState, RoomPeerPresence, RoomShareState,
+    close_p2p_room, create_p2p_invite, get_p2p_room_state, join_p2p_room, set_p2p_peer_role,
+    update_p2p_cursor, P2pRoomState, RoomPeerPresence, RoomShareState,
 };
 
 pub fn list_boards_impl(state: &AppState) -> Result<Vec<fsd_contract::BoardMeta>, String> {
@@ -203,7 +203,8 @@ pub fn run() {
             join_p2p_room,
             update_p2p_cursor,
             get_p2p_room_state,
-            set_p2p_peer_role
+            set_p2p_peer_role,
+            close_p2p_room
         ])
         .run(tauri::generate_context!());
     if let Err(err) = app {

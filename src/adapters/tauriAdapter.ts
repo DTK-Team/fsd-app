@@ -110,12 +110,23 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<OpenFsdResult>("open_fsd_archive", { archivePath });
   }
 
-  async createRoomInvite(boardId: string): Promise<string> {
-    return getTauriInvoke()<string>("create_p2p_invite", { boardId });
+  async createRoomInvite(boardId: string, displayName?: string): Promise<string> {
+    return getTauriInvoke()<string>("create_p2p_invite", {
+      boardId,
+      displayName: displayName?.trim() || null,
+    });
   }
 
-  async joinRoom(boardId: string, joinCode: string): Promise<void> {
-    await getTauriInvoke()<void>("join_p2p_room", { boardId, joinCode });
+  async joinRoom(boardId: string, joinCode: string, displayName?: string): Promise<void> {
+    await getTauriInvoke()<void>("join_p2p_room", {
+      boardId,
+      joinCode,
+      displayName: displayName?.trim() || null,
+    });
+  }
+
+  async closeRoom(boardId: string): Promise<RoomShareState> {
+    return getTauriInvoke()<RoomShareState>("close_p2p_room", { boardId });
   }
 
   async publishCursor(boardId: string, payload: EphemeralPayload): Promise<void> {

@@ -161,14 +161,11 @@ impl AppState {
     pub fn rename_board_sync(&self, board_id: &str, title: &str) -> Result<BoardMeta, String> {
         validate_board_id(board_id)?;
         let trimmed = title.trim();
-        let base_title = if trimmed.len() >= 4
-            && trimmed.is_char_boundary(trimmed.len() - 4)
-            && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".fsd")
-        {
-            trimmed[..trimmed.len() - 4].trim()
-        } else {
-            trimmed
-        };
+        let base_title = trimmed
+            .strip_suffix(".fsd")
+            .or_else(|| trimmed.strip_suffix(".FSD"))
+            .unwrap_or(trimmed)
+            .trim();
         if base_title.is_empty() {
             return Err("Tên board không được để trống".to_string());
         }
@@ -676,7 +673,6 @@ fn sync_loro_from_document(doc: &LoroDoc, document: &BoardDocument) -> Result<()
 }
 
 // Ghi snapshot ra đĩa ngoài RwLock để tránh giữ lock xuyên suốt I/O.
-#[allow(dead_code)]
 pub fn schedule_persist_board(board_id: String, board_dir: PathBuf, doc: LoroDoc) {
     let loro_path = board_dir.join("document.loro");
     tauri::async_runtime::spawn(async move {

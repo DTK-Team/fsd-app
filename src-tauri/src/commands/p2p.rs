@@ -23,6 +23,8 @@ pub struct RoomShareState {
     pub join_code: String,
     pub role: BoardAccessRole,
     pub peers: Vec<RoomPeerPresence>,
+    #[serde(default)]
+    pub is_shared: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -78,10 +80,17 @@ pub fn map_access_to_room_role(role: BoardAccessRole) -> RoomRole {
     }
 }
 
-fn local_presence() -> PeerPresence {
+fn normalize_display_name(display_name: Option<String>) -> String {
+    display_name
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "You".to_string())
+}
+
+fn local_presence(display_name: &str) -> PeerPresence {
     PeerPresence {
         peer_id: "local".to_string(),
-        display_name: "You".to_string(),
+        display_name: display_name.to_string(),
         color: "#18181b".to_string(),
     }
 }
@@ -95,6 +104,7 @@ fn build_share_state(board_id: &str, entry: Option<&P2pRoomEntry>) -> RoomShareS
                 join_code: room.join_code.clone(),
                 role: room.local_role,
                 peers,
+                is_shared: true,
             }
         }
         None => RoomShareState {
@@ -106,7 +116,26 @@ fn build_share_state(board_id: &str, entry: Option<&P2pRoomEntry>) -> RoomShareS
                 role: BoardAccessRole::CanEdit,
                 online: true,
             }],
+            is_shared: false,
         },
+    }
+}
+
+async fn emit_peer_updates(
+    app: &tauri::AppHandle,
+    room_state: &P2pRoomState,
+    topic_hex: &str,
+    mut update: impl FnMut(&mut P2pRoomEntry),
+) {
+    let mut updates = Vec::new();
+    let mut guard = room_state.rooms_by_board.write().await;
+    for (board_id, entry) in guard.iter_mut().filter(|(_, e)| e.topic_hex == topic_hex) {
+        update(entry);
+        updates.push((board_id.clone(), build_share_state(board_id, Some(entry))));
+    }
+    drop(guard);
+    for (board_id, state) in updates {
+        let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
     }
 }
 
@@ -135,9 +164,7 @@ pub fn spawn_core_event_forwarder(
                 ),
                 CoreEvent::PeerJoined { topic_id, peer_id } => {
                     let hex = FSDCore::topic_id_to_hex(topic_id);
-                    let mut updates = Vec::new();
-                    let mut guard = room_state.rooms_by_board.write().await;
-                    for (board_id, entry) in guard.iter_mut().filter(|(_, e)| e.topic_hex == hex) {
+                    emit_peer_updates(&app, &room_state, &hex, |entry| {
                         let id = peer_id.to_string();
                         let peer_entry = entry.peers.entry(id.clone()).or_insert(RoomPeerPresence {
                             peer_id: id,
@@ -146,48 +173,32 @@ pub fn spawn_core_event_forwarder(
                             online: true,
                         });
                         peer_entry.online = true;
-                        updates.push((board_id.clone(), build_share_state(board_id, Some(entry))));
-                    }
-                    drop(guard);
-                    for (board_id, state) in updates {
-                        let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
-                    }
+                    })
+                    .await;
                     (hex, None)
                 }
                 CoreEvent::PeerLeft { topic_id, peer_id } => {
                     let hex = FSDCore::topic_id_to_hex(topic_id);
-                    let mut updates = Vec::new();
-                    let mut guard = room_state.rooms_by_board.write().await;
-                    for (board_id, entry) in guard.iter_mut().filter(|(_, e)| e.topic_hex == hex) {
+                    emit_peer_updates(&app, &room_state, &hex, |entry| {
                         if let Some(peer) = entry.peers.get_mut(&peer_id.to_string()) {
                             peer.online = false;
                         }
-                        updates.push((board_id.clone(), build_share_state(board_id, Some(entry))));
-                    }
-                    drop(guard);
-                    for (board_id, state) in updates {
-                        let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
-                    }
+                    })
+                    .await;
                     (hex, None)
                 }
                 CoreEvent::RoleChanged { topic_id, peer_id, new_role } => {
                     let hex = FSDCore::topic_id_to_hex(topic_id);
                     let access = map_room_role_to_access(*new_role);
-                    let mut updates = Vec::new();
-                    let mut guard = room_state.rooms_by_board.write().await;
-                    for (board_id, entry) in guard.iter_mut().filter(|(_, e)| e.topic_hex == hex) {
+                    emit_peer_updates(&app, &room_state, &hex, |entry| {
                         if let Some(peer) = entry.peers.get_mut(peer_id) {
                             peer.role = access;
                         }
                         if peer_id == "local" {
                             entry.local_role = access;
                         }
-                        updates.push((board_id.clone(), build_share_state(board_id, Some(entry))));
-                    }
-                    drop(guard);
-                    for (board_id, state) in updates {
-                        let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
-                    }
+                    })
+                    .await;
                     (hex, None)
                 }
                 CoreEvent::SyncError { topic_id, message } => {
@@ -225,16 +236,25 @@ pub async fn create_p2p_invite(
     app: tauri::AppHandle,
     room_state: tauri::State<'_, P2pRoomState>,
     board_id: String,
+    display_name: Option<String>,
 ) -> Result<String, String> {
-    if let Some(existing) = room_state.rooms_by_board.read().await.get(&board_id) {
+    let owner_name = normalize_display_name(display_name);
+    if let Some(existing) = room_state.rooms_by_board.write().await.get_mut(&board_id) {
         if !existing.join_code.is_empty() {
+            if owner_name != "You" {
+                if let Some(local) = existing.peers.get_mut("local") {
+                    local.display_name = owner_name;
+                }
+                let updated = build_share_state(&board_id, Some(existing));
+                let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &updated);
+            }
             return Ok(existing.join_code.clone());
         }
     }
     let core = room_state.require_core().await?;
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let topic_id = core
-        .create_room(local_presence(), event_tx)
+        .create_room(local_presence(&owner_name), event_tx)
         .await
         .map_err(|e| e.to_string())?;
     let join_code = core
@@ -248,20 +268,24 @@ pub async fn create_p2p_invite(
         "local".to_string(),
         RoomPeerPresence {
             peer_id: "local".to_string(),
-            display_name: "You".to_string(),
+            display_name: owner_name,
             role: BoardAccessRole::CanEdit,
             online: true,
         },
     );
-    room_state.rooms_by_board.write().await.insert(
-        board_id,
-        P2pRoomEntry {
-            topic_hex,
-            join_code: join_code.clone(),
-            local_role: BoardAccessRole::CanEdit,
-            peers,
-        },
-    );
+    let entry = P2pRoomEntry {
+        topic_hex,
+        join_code: join_code.clone(),
+        local_role: BoardAccessRole::CanEdit,
+        peers,
+    };
+    let share_state = build_share_state(&board_id, Some(&entry));
+    room_state
+        .rooms_by_board
+        .write()
+        .await
+        .insert(board_id.clone(), entry);
+    let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &share_state);
     spawn_core_event_forwarder(app, room_state.inner().clone(), event_rx);
     Ok(join_code)
 }
@@ -272,6 +296,7 @@ pub async fn join_p2p_room(
     room_state: tauri::State<'_, P2pRoomState>,
     board_id: String,
     join_code: String,
+    display_name: Option<String>,
 ) -> Result<(), String> {
     let trimmed = join_code.trim();
     if trimmed.is_empty() {
@@ -280,10 +305,11 @@ pub async fn join_p2p_room(
     let parsed_invite = serde_json::from_str::<serde_json::Value>(trimmed)
         .map_err(|_| "joinCode không hợp lệ".to_string())?;
     let _ = &parsed_invite;
+    let peer_name = normalize_display_name(display_name);
     let core = room_state.require_core().await?;
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let topic_id = core
-        .join_room_by_invite(trimmed, None, local_presence(), event_tx)
+        .join_room_by_invite(trimmed, None, local_presence(&peer_name), event_tx)
         .await
         .map_err(|e| e.to_string())?;
 
@@ -292,20 +318,24 @@ pub async fn join_p2p_room(
         "local".to_string(),
         RoomPeerPresence {
             peer_id: "local".to_string(),
-            display_name: "You".to_string(),
+            display_name: peer_name,
             role: BoardAccessRole::CanView,
             online: true,
         },
     );
-    room_state.rooms_by_board.write().await.insert(
-        board_id,
-        P2pRoomEntry {
-            topic_hex: FSDCore::topic_id_to_hex(&topic_id),
-            join_code: trimmed.to_string(),
-            local_role: BoardAccessRole::CanView,
-            peers,
-        },
-    );
+    let entry = P2pRoomEntry {
+        topic_hex: FSDCore::topic_id_to_hex(&topic_id),
+        join_code: trimmed.to_string(),
+        local_role: BoardAccessRole::CanView,
+        peers,
+    };
+    let share_state = build_share_state(&board_id, Some(&entry));
+    room_state
+        .rooms_by_board
+        .write()
+        .await
+        .insert(board_id.clone(), entry);
+    let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &share_state);
     spawn_core_event_forwarder(app, room_state.inner().clone(), event_rx);
     Ok(())
 }
@@ -385,6 +415,25 @@ pub async fn set_p2p_peer_role(
     Ok(state)
 }
 
+#[tauri::command]
+pub async fn close_p2p_room(
+    app: tauri::AppHandle,
+    room_state: tauri::State<'_, P2pRoomState>,
+    board_id: String,
+) -> Result<RoomShareState, String> {
+    let removed = room_state.rooms_by_board.write().await.remove(&board_id);
+    if let Some(entry) = removed {
+        if let Some(core) = room_state.core.read().await.clone() {
+            if let Ok(topic_id) = FSDCore::parse_topic_id_hex(&entry.topic_hex) {
+                core.close_room(&topic_id).await;
+            }
+        }
+    }
+    let state = build_share_state(&board_id, None);
+    let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
+    Ok(state)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -400,8 +449,16 @@ mod tests {
     }
 
     #[test]
+    fn normalize_display_name_trims_and_falls_back() {
+        assert_eq!(normalize_display_name(None), "You");
+        assert_eq!(normalize_display_name(Some("   ".to_string())), "You");
+        assert_eq!(normalize_display_name(Some("  Lâm Thư ".to_string())), "Lâm Thư");
+    }
+
+    #[test]
     fn build_share_state_defaults_to_local_can_edit_and_sorts_peers() {
         let default_state = build_share_state("board-1", None);
+        assert!(!default_state.is_shared);
         assert_eq!(default_state.join_code, "fsd-room:board-1");
         assert_eq!(default_state.role, BoardAccessRole::CanEdit);
         assert_eq!(default_state.peers.len(), 1);
@@ -433,6 +490,7 @@ mod tests {
             peers,
         };
         let state = build_share_state("board-1", Some(&entry));
+        assert!(state.is_shared);
         assert_eq!(state.role, BoardAccessRole::CanView);
         assert_eq!(state.peers[0].peer_id, "peer-a");
         assert_eq!(state.peers[1].peer_id, "peer-b");

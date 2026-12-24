@@ -68,28 +68,14 @@ const CURSOR_THROTTLE_MS = 50;
 const collaborators = computed<CollaboratorAvatar[]>(() => {
   const seen = new Set<string>();
   const list: CollaboratorAvatar[] = [];
-  for (const peer of roomPeers.value) {
-    if (!peer.online || seen.has(peer.peerId)) continue;
-    seen.add(peer.peerId);
-    const label = peer.displayName.trim() || peer.peerId;
-    list.push({
-      id: peer.peerId,
-      initials: peerInitials(label, peer.peerId),
-      name: label,
-      color: peerColor(peer.peerId),
-    });
-  }
-  for (const payload of Object.values(remoteCursors.value)) {
-    if (!payload.peerId || seen.has(payload.peerId)) continue;
-    seen.add(payload.peerId);
-    const label = payload.peerName.trim() || payload.peerId;
-    list.push({
-      id: payload.peerId,
-      initials: peerInitials(label, payload.peerId),
-      name: label,
-      color: peerColor(payload.peerId),
-    });
-  }
+  const add = (id: string, displayName: string) => {
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const label = displayName.trim() || id;
+    list.push({ id, initials: peerInitials(label, id), name: label, color: peerColor(id) });
+  };
+  for (const peer of roomPeers.value) if (peer.online) add(peer.peerId, peer.displayName);
+  for (const payload of Object.values(remoteCursors.value)) add(payload.peerId, payload.peerName);
   return list;
 });
 
