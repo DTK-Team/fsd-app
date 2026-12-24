@@ -7,8 +7,18 @@ export const SHAPE_KINDS = ["frame", "rect", "text", "button", "input", "image",
 export type ShapeKind = (typeof SHAPE_KINDS)[number];
 
 export type GradientDirection = "south" | "north" | "east" | "west";
+export type ShadowDirection =
+  | "bottom-right"
+  | "bottom"
+  | "bottom-left"
+  | "right"
+  | "left"
+  | "top-right"
+  | "top"
+  | "top-left";
 export type StrokeStyle = "solid" | "dashed" | "dotted";
 export type TextAlign = "left" | "center" | "right";
+export type VerticalAlign = "top" | "middle" | "bottom";
 
 export interface ShapeStyle {
   fill?: string | null;
@@ -20,6 +30,7 @@ export interface ShapeStyle {
   strokeWidth: number;
   borderRadius: number;
   shadow?: boolean;
+  shadowDirection?: ShadowDirection;
   sketch?: boolean;
   fontFamily?: string;
   fontSize: number;
@@ -28,6 +39,7 @@ export interface ShapeStyle {
   textUnderline?: boolean;
   textStrikethrough?: boolean;
   textAlign?: TextAlign;
+  verticalAlign?: VerticalAlign;
   wordWrap?: boolean;
   color?: string | null;
   textBgColor?: string | null;
@@ -91,6 +103,7 @@ export interface ShapeStylePatch {
   strokeWidth?: number;
   borderRadius?: number;
   shadow?: boolean;
+  shadowDirection?: ShadowDirection;
   sketch?: boolean;
   fontFamily?: string;
   fontSize?: number;
@@ -99,6 +112,7 @@ export interface ShapeStylePatch {
   textUnderline?: boolean;
   textStrikethrough?: boolean;
   textAlign?: TextAlign;
+  verticalAlign?: VerticalAlign;
   wordWrap?: boolean;
   color?: string | null;
   textBgColor?: string | null;

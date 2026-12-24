@@ -1,7 +1,14 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { AlignCenter, AlignLeft, AlignRight } from "lucide-vue-next";
-import type { ShapeNode, ShapeStylePatch, TextAlign } from "@drawteam/contract";
+import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  ArrowDownToLine,
+  ArrowUpToLine,
+  FoldVertical,
+} from "lucide-vue-next";
+import type { ShapeNode, ShapeStylePatch, TextAlign, VerticalAlign } from "@drawteam/contract";
 import {
   hasTextSupport,
   MAX_TEXT_LENGTH,
@@ -11,6 +18,7 @@ import {
 } from "../../lib/inspector/propertyUtils";
 import { COLOR_DEBOUNCE_MS, normalizeHexColor, toColorPickerHex } from "../../lib/format";
 import FlatSelect, { type FlatSelectOption } from "../ui/FlatSelect.vue";
+import NumericStepper from "../ui/NumericStepper.vue";
 
 const props = defineProps<{
   nodes: ShapeNode[];
@@ -31,9 +39,9 @@ const FONT_FAMILIES = [
   "Verdana",
 ] as const;
 
-const FONT_FAMILY_OPTIONS: readonly FlatSelectOption[] = FONT_FAMILIES.map((font) => ({
-  value: font,
-  label: font,
+const FONT_FAMILY_OPTIONS: readonly FlatSelectOption[] = FONT_FAMILIES.map((family) => ({
+  value: family,
+  label: family,
 }));
 
 const textNodes = computed(() => props.nodes.filter((n) => hasTextSupport(n.kind)));
@@ -60,8 +68,11 @@ const sharedAlign = computed(() =>
     (n) => n.style.textAlign ?? (n.kind === "button" ? "center" : "left")
   )
 );
-const sharedWordWrap = computed(() =>
-  readSharedValue(textNodes.value, (n) => n.style.wordWrap ?? n.kind === "text")
+const sharedVerticalAlign = computed(() =>
+  readSharedValue<VerticalAlign>(
+    textNodes.value,
+    (n) => n.style.verticalAlign ?? (n.kind === "text" ? "top" : "middle")
+  )
 );
 const sharedColor = computed(() =>
   readSharedValue(textNodes.value, (n) => n.style.color ?? "#09090B")
@@ -77,7 +88,6 @@ const isBold = computed(() => !sharedBold.value.mixed && sharedBold.value.value)
 const isItalic = computed(() => !sharedItalic.value.mixed && sharedItalic.value.value);
 const isUnderline = computed(() => !sharedUnderline.value.mixed && sharedUnderline.value.value);
 const isStrike = computed(() => !sharedStrike.value.mixed && sharedStrike.value.value);
-const isWordWrap = computed(() => !sharedWordWrap.value.mixed && sharedWordWrap.value.value);
 const hasTextBg = computed(() => !sharedTextBg.value.mixed && sharedTextBg.value.value !== "");
 const hasTextBorder = computed(
   () => !sharedTextBorder.value.mixed && sharedTextBorder.value.value !== ""
@@ -86,10 +96,12 @@ const hasTextBorder = computed(
 const textDraft = ref("");
 const fontSizeDraft = ref("");
 const colorDraft = ref("");
+const textBgDraft = ref("");
+const textBorderDraft = ref("");
 const textError = ref<string | null>(null);
 const isComposing = ref(false);
 
-type TextFocusField = "text" | "fontSize" | "color";
+type TextFocusField = "text" | "fontSize" | "color" | "textBg" | "textBorder";
 const focused = ref<TextFocusField | null>(null);
 
 function syncFromNodes() {
@@ -102,9 +114,15 @@ function syncFromNodes() {
   if (focused.value !== "color") {
     colorDraft.value = sharedColor.value.mixed ? "" : sharedColor.value.value;
   }
+  if (focused.value !== "textBg") {
+    textBgDraft.value = sharedTextBg.value.mixed ? "" : sharedTextBg.value.value;
+  }
+  if (focused.value !== "textBorder") {
+    textBorderDraft.value = sharedTextBorder.value.mixed ? "" : sharedTextBorder.value.value;
+  }
 }
 
-watch([sharedText, sharedFontSize, sharedColor], syncFromNodes, {
+watch([sharedText, sharedFontSize, sharedColor, sharedTextBg, sharedTextBorder], syncFromNodes, {
   immediate: true,
   deep: true,
 });
@@ -127,7 +145,10 @@ function emitDebouncedColor(patch: ShapeStylePatch) {
 
 onBeforeUnmount(clearPendingColorTimer);
 
-function emitTextIfValid(value: string) {
+function handleTextInput(e: Event) {
+  const value = (e.target as HTMLTextAreaElement).value;
+  textDraft.value = value;
+  if (isComposing.value || props.disabled) return;
   const err = validateTextContent(value);
   if (err) {
     textError.value = err;
@@ -137,176 +158,239 @@ function emitTextIfValid(value: string) {
   emit("update-text", value);
 }
 
-function handleTextInput(e: Event) {
-  if (props.disabled) return;
-  const value = (e.target as HTMLTextAreaElement).value;
-  textDraft.value = value;
-  // Bảo toàn bộ gõ tiếng Việt (Telex / VNI) trong quá trình composition.
-  if (isComposing.value) return;
-  emitTextIfValid(value);
-}
-
 function handleCompositionEnd(e: CompositionEvent) {
   isComposing.value = false;
   if (props.disabled) return;
   const value = (e.target as HTMLTextAreaElement).value;
   textDraft.value = value;
-  emitTextIfValid(value);
+  const err = validateTextContent(value);
+  if (err) {
+    textError.value = err;
+    return;
+  }
+  textError.value = null;
+  emit("update-text", value);
 }
 
-function handleFontFamily(fontFamily: string) {
+function handleFontFamily(value: string) {
   if (props.disabled) return;
-  emit("update-style", { fontFamily });
+  emit("update-style", { fontFamily: value });
 }
 
 function commitFontSize() {
   focused.value = null;
   if (props.disabled) return;
-  if (!fontSizeDraft.value.trim() && sharedFontSize.value.mixed) return;
-  const res = validatePositiveFontSize(fontSizeDraft.value);
-  if (!res.ok) {
-    textError.value = res.error;
+  if (fontSizeDraft.value.trim() === "" && sharedFontSize.value.mixed) return;
+  const result = validatePositiveFontSize(fontSizeDraft.value);
+  if (!result.ok) {
+    textError.value = result.error;
     syncFromNodes();
     return;
   }
   textError.value = null;
-  emit("update-style", { fontSize: res.value });
+  fontSizeDraft.value = String(result.value);
+  emit("update-style", { fontSize: result.value });
+}
+
+function stepFontSize(dir: 1 | -1) {
+  if (props.disabled) return;
+  const current = sharedFontSize.value.mixed ? 14 : sharedFontSize.value.value;
+  const next = Math.max(1, Math.round(current + dir));
+  fontSizeDraft.value = String(next);
+  textError.value = null;
+  emit("update-style", { fontSize: next });
 }
 
 function handleColorPicker(e: Event) {
   if (props.disabled) return;
   const value = (e.target as HTMLInputElement).value.toUpperCase();
   colorDraft.value = value;
+  textError.value = null;
   emitDebouncedColor({ color: value });
 }
 
 function commitColorHex() {
   focused.value = null;
   if (props.disabled) return;
-  clearPendingColorTimer();
-  const trimmed = colorDraft.value.trim();
-  if (!trimmed) {
-    syncFromNodes();
-    return;
-  }
-  const normalized = normalizeHexColor(trimmed);
-  if (!normalized) {
-    textError.value = "Mã màu không hợp lệ (vd: #09090B).";
+  if (colorDraft.value.trim() === "" && sharedColor.value.mixed) return;
+  const hex = normalizeHexColor(colorDraft.value);
+  if (!hex) {
+    textError.value = "Mã màu chữ không hợp lệ (ví dụ #09090B).";
     syncFromNodes();
     return;
   }
   textError.value = null;
-  colorDraft.value = normalized;
-  emit("update-style", { color: normalized });
+  colorDraft.value = hex;
+  emit("update-style", { color: hex });
 }
 
-function toggleTextBg(checked: boolean) {
+function toggleTextBg() {
   if (props.disabled) return;
-  clearPendingColorTimer();
-  emit("update-style", { textBgColor: checked ? "#FEF8E5" : null });
+  textError.value = null;
+  if (hasTextBg.value) {
+    textBgDraft.value = "";
+    emit("update-style", { textBgColor: null });
+  } else {
+    const next = normalizeHexColor(textBgDraft.value) ?? "#FEF8E5";
+    textBgDraft.value = next;
+    emit("update-style", { textBgColor: next });
+  }
 }
 
 function handleTextBgPicker(e: Event) {
   if (props.disabled) return;
-  emitDebouncedColor({ textBgColor: (e.target as HTMLInputElement).value.toUpperCase() });
+  const value = (e.target as HTMLInputElement).value.toUpperCase();
+  textBgDraft.value = value;
+  textError.value = null;
+  emitDebouncedColor({ textBgColor: value });
 }
 
-function toggleTextBorder(checked: boolean) {
+function commitTextBgHex() {
+  focused.value = null;
   if (props.disabled) return;
-  clearPendingColorTimer();
-  emit("update-style", { textBorderColor: checked ? "#2563EB" : null });
+  const trimmed = textBgDraft.value.trim();
+  if (!trimmed) {
+    if (sharedTextBg.value.mixed) return;
+    emit("update-style", { textBgColor: null });
+    return;
+  }
+  const hex = normalizeHexColor(trimmed);
+  if (!hex) {
+    textError.value = "Mã màu nền chữ không hợp lệ (ví dụ #FEF8E5).";
+    syncFromNodes();
+    return;
+  }
+  textError.value = null;
+  textBgDraft.value = hex;
+  emit("update-style", { textBgColor: hex });
+}
+
+function toggleTextBorder() {
+  if (props.disabled) return;
+  textError.value = null;
+  if (hasTextBorder.value) {
+    textBorderDraft.value = "";
+    emit("update-style", { textBorderColor: null });
+  } else {
+    const next = normalizeHexColor(textBorderDraft.value) ?? "#2563EB";
+    textBorderDraft.value = next;
+    emit("update-style", { textBorderColor: next });
+  }
 }
 
 function handleTextBorderPicker(e: Event) {
   if (props.disabled) return;
-  emitDebouncedColor({ textBorderColor: (e.target as HTMLInputElement).value.toUpperCase() });
+  const value = (e.target as HTMLInputElement).value.toUpperCase();
+  textBorderDraft.value = value;
+  textError.value = null;
+  emitDebouncedColor({ textBorderColor: value });
+}
+
+function commitTextBorderHex() {
+  focused.value = null;
+  if (props.disabled) return;
+  const trimmed = textBorderDraft.value.trim();
+  if (!trimmed) {
+    if (sharedTextBorder.value.mixed) return;
+    emit("update-style", { textBorderColor: null });
+    return;
+  }
+  const hex = normalizeHexColor(trimmed);
+  if (!hex) {
+    textError.value = "Mã màu viền chữ không hợp lệ (ví dụ #2563EB).";
+    syncFromNodes();
+    return;
+  }
+  textError.value = null;
+  textBorderDraft.value = hex;
+  emit("update-style", { textBorderColor: hex });
 }
 </script>
 
 <template>
   <div
     v-if="textNodes.length === 0"
-    class="p-4 text-xs leading-relaxed text-[var(--text-secondary)]"
+    class="px-4 py-8 text-center text-[11px] leading-relaxed text-[var(--text-secondary)]"
   >
-    Khối hiện tại không có thuộc tính văn bản. Chọn <strong>Văn bản</strong>,
-    <strong>Nút bấm</strong>, <strong>Ô nhập liệu</strong> hoặc <strong>Thanh điều hướng</strong>
-    để chỉnh sửa.
+    The selected element has no text properties.
   </div>
 
   <div v-else class="divide-y divide-[var(--border-default)]">
-    <!-- NỘI DUNG VĂN BẢN -->
-    <section class="space-y-2 p-3.5">
+    <!-- Content -->
+    <section class="space-y-2 px-3.5 py-3">
       <div class="flex items-center justify-between">
-        <h3 class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
-          Nội dung văn bản
-        </h3>
+        <span class="text-[11px] font-medium text-[var(--text-secondary)]">Content</span>
         <span class="text-[10px] text-[var(--text-secondary)] tabular-nums">
           {{ textDraft.length }}/{{ MAX_TEXT_LENGTH }}
         </span>
       </div>
       <textarea
         :value="textDraft"
-        rows="3"
+        rows="2"
         :disabled="disabled"
-        :placeholder="sharedText.mixed ? 'Mixed' : 'Nhập nội dung chữ...'"
-        class="w-full resize-none rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs outline-none focus:border-[var(--accent-primary)] focus:bg-[var(--bg-app)] disabled:cursor-not-allowed disabled:opacity-60"
+        :placeholder="sharedText.mixed ? 'Mixed' : 'Enter text...'"
+        class="w-full resize-none rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs outline-none transition hover:border-[var(--border-strong)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-app)] disabled:cursor-not-allowed disabled:opacity-55"
         @focus="focused = 'text'"
         @blur="focused = null"
         @compositionstart="isComposing = true"
         @compositionend="handleCompositionEnd"
         @input="handleTextInput"
       />
-      <p v-if="textError" role="alert" class="text-xs text-[var(--danger)]">
+      <p v-if="textError" role="alert" class="text-[11px] text-[var(--danger)]">
         {{ textError }}
       </p>
     </section>
 
-    <!-- FONT -->
-    <section class="space-y-2.5 p-3.5">
-      <h3 class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
-        Font
-      </h3>
-      <div class="grid grid-cols-3 gap-2">
+    <!-- Typography -->
+    <section class="space-y-2.5 px-3.5 py-3">
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Typography</span>
+
+      <div class="grid grid-cols-3 gap-1.5">
         <div class="col-span-2">
           <FlatSelect
             :model-value="sharedFontFamily.mixed ? 'Inter' : sharedFontFamily.value"
             :options="FONT_FAMILY_OPTIONS"
             :disabled="disabled"
-            size="sm"
-            aria-label="Phông chữ"
+            size="xs"
+            aria-label="Font family"
             @change="handleFontFamily"
           />
         </div>
         <label
-          class="flex h-8 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          class="flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pr-1 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
         >
           <input
             v-model="fontSizeDraft"
             type="text"
             inputmode="numeric"
             :disabled="disabled"
-            :placeholder="sharedFontSize.mixed ? 'Mixed' : '14'"
-            class="w-full min-w-0 bg-transparent text-xs tabular-nums outline-none disabled:cursor-not-allowed"
+            :placeholder="sharedFontSize.mixed ? '—' : '14'"
+            class="w-full min-w-0 bg-transparent text-right text-[11px] font-medium tabular-nums outline-none disabled:cursor-not-allowed"
             @focus="focused = 'fontSize'"
             @blur="commitFontSize"
             @keydown.enter="commitFontSize"
+            @keydown.up.prevent="stepFontSize(1)"
+            @keydown.down.prevent="stepFontSize(-1)"
           />
           <span class="text-[10px] text-[var(--text-secondary)]">pt</span>
+          <NumericStepper :disabled="disabled" @step="stepFontSize" />
         </label>
       </div>
 
-      <!-- B / I / U / S -->
-      <div class="grid grid-cols-4 gap-1.5">
+      <!-- B / I / U / S segmented -->
+      <div
+        class="grid grid-cols-4 gap-0.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5"
+      >
         <button
           type="button"
-          title="In đậm (Bold)"
+          title="Bold"
           :aria-pressed="isBold"
           :disabled="disabled"
-          class="h-7 cursor-pointer rounded border text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-50"
+          class="h-6 cursor-pointer rounded text-xs font-bold transition disabled:cursor-not-allowed disabled:opacity-50"
           :class="
             isBold
-              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-              : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-app)]'
+              ? 'bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs ring-1 ring-black/5'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
           "
           @click="emit('update-style', { fontBold: !isBold })"
         >
@@ -314,14 +398,14 @@ function handleTextBorderPicker(e: Event) {
         </button>
         <button
           type="button"
-          title="In nghiêng (Italic)"
+          title="Italic"
           :aria-pressed="isItalic"
           :disabled="disabled"
-          class="h-7 cursor-pointer rounded border text-xs italic transition disabled:cursor-not-allowed disabled:opacity-50"
+          class="h-6 cursor-pointer rounded text-xs italic transition disabled:cursor-not-allowed disabled:opacity-50"
           :class="
             isItalic
-              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-              : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-app)]'
+              ? 'bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs ring-1 ring-black/5'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
           "
           @click="emit('update-style', { fontItalic: !isItalic })"
         >
@@ -329,14 +413,14 @@ function handleTextBorderPicker(e: Event) {
         </button>
         <button
           type="button"
-          title="Gạch chân (Underline)"
+          title="Underline"
           :aria-pressed="isUnderline"
           :disabled="disabled"
-          class="h-7 cursor-pointer rounded border text-xs underline transition disabled:cursor-not-allowed disabled:opacity-50"
+          class="h-6 cursor-pointer rounded text-xs underline transition disabled:cursor-not-allowed disabled:opacity-50"
           :class="
             isUnderline
-              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-              : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-app)]'
+              ? 'bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs ring-1 ring-black/5'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
           "
           @click="emit('update-style', { textUnderline: !isUnderline })"
         >
@@ -344,108 +428,153 @@ function handleTextBorderPicker(e: Event) {
         </button>
         <button
           type="button"
-          title="Gạch ngang (Strikethrough)"
+          title="Strikethrough"
           :aria-pressed="isStrike"
           :disabled="disabled"
-          class="h-7 cursor-pointer rounded border text-xs line-through transition disabled:cursor-not-allowed disabled:opacity-50"
+          class="h-6 cursor-pointer rounded text-xs line-through transition disabled:cursor-not-allowed disabled:opacity-50"
           :class="
             isStrike
-              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-              : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-app)]'
+              ? 'bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs ring-1 ring-black/5'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
           "
           @click="emit('update-style', { textStrikethrough: !isStrike })"
         >
           S
         </button>
       </div>
-    </section>
 
-    <!-- CĂN LỀ & NGẮT DÒNG -->
-    <section class="space-y-2.5 p-3.5">
-      <h3 class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
-        Căn lề &amp; Ngắt dòng
-      </h3>
-      <div class="grid grid-cols-3 gap-1.5">
-        <button
-          type="button"
-          title="Căn trái"
-          :aria-pressed="!sharedAlign.mixed && sharedAlign.value === 'left'"
-          :disabled="disabled"
-          class="inline-flex h-7 cursor-pointer items-center justify-center rounded border transition disabled:cursor-not-allowed disabled:opacity-50"
-          :class="
-            !sharedAlign.mixed && sharedAlign.value === 'left'
-              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-              : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-app)]'
-          "
-          @click="emit('update-style', { textAlign: 'left' })"
+      <!-- Horizontal & Vertical alignment -->
+      <div class="grid grid-cols-2 gap-1.5">
+        <div
+          class="grid grid-cols-3 gap-0.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5"
         >
-          <AlignLeft class="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          title="Căn giữa"
-          :aria-pressed="!sharedAlign.mixed && sharedAlign.value === 'center'"
-          :disabled="disabled"
-          class="inline-flex h-7 cursor-pointer items-center justify-center rounded border transition disabled:cursor-not-allowed disabled:opacity-50"
-          :class="
-            !sharedAlign.mixed && sharedAlign.value === 'center'
-              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-              : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-app)]'
-          "
-          @click="emit('update-style', { textAlign: 'center' })"
-        >
-          <AlignCenter class="h-3.5 w-3.5" />
-        </button>
-        <button
-          type="button"
-          title="Căn phải"
-          :aria-pressed="!sharedAlign.mixed && sharedAlign.value === 'right'"
-          :disabled="disabled"
-          class="inline-flex h-7 cursor-pointer items-center justify-center rounded border transition disabled:cursor-not-allowed disabled:opacity-50"
-          :class="
-            !sharedAlign.mixed && sharedAlign.value === 'right'
-              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-              : 'border-[var(--border-default)] bg-[var(--bg-surface)] hover:bg-[var(--bg-app)]'
-          "
-          @click="emit('update-style', { textAlign: 'right' })"
-        >
-          <AlignRight class="h-3.5 w-3.5" />
-        </button>
-      </div>
-      <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs">
-        <input
-          type="checkbox"
-          :checked="isWordWrap"
-          :disabled="disabled"
-          class="accent-[var(--accent-primary)]"
-          @change="emit('update-style', { wordWrap: ($event.target as HTMLInputElement).checked })"
-        />
-        <span>Word Wrap (Tự xuống dòng)</span>
-      </label>
-    </section>
-
-    <!-- MÀU SẮC CHỮ -->
-    <section class="space-y-2.5 p-3.5">
-      <h3 class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
-        Màu sắc chữ
-      </h3>
-
-      <div class="flex items-center justify-between gap-2">
-        <span class="text-xs font-medium">Font Color</span>
-        <div class="flex items-center gap-1.5">
-          <input
-            type="color"
+          <button
+            type="button"
+            title="Align left"
+            :aria-pressed="!sharedAlign.mixed && sharedAlign.value === 'left'"
             :disabled="disabled"
-            :value="toColorPickerHex(colorDraft, '#09090B')"
-            class="h-7 w-8 shrink-0 cursor-pointer rounded border border-[var(--border-default)] bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-60"
-            @input="handleColorPicker"
-          />
+            class="inline-flex h-6 cursor-pointer items-center justify-center rounded transition disabled:cursor-not-allowed disabled:opacity-50"
+            :class="
+              !sharedAlign.mixed && sharedAlign.value === 'left'
+                ? 'bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs ring-1 ring-black/5'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            "
+            @click="emit('update-style', { textAlign: 'left' })"
+          >
+            <AlignLeft class="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Align center"
+            :aria-pressed="!sharedAlign.mixed && sharedAlign.value === 'center'"
+            :disabled="disabled"
+            class="inline-flex h-6 cursor-pointer items-center justify-center rounded transition disabled:cursor-not-allowed disabled:opacity-50"
+            :class="
+              !sharedAlign.mixed && sharedAlign.value === 'center'
+                ? 'bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs ring-1 ring-black/5'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            "
+            @click="emit('update-style', { textAlign: 'center' })"
+          >
+            <AlignCenter class="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Align right"
+            :aria-pressed="!sharedAlign.mixed && sharedAlign.value === 'right'"
+            :disabled="disabled"
+            class="inline-flex h-6 cursor-pointer items-center justify-center rounded transition disabled:cursor-not-allowed disabled:opacity-50"
+            :class="
+              !sharedAlign.mixed && sharedAlign.value === 'right'
+                ? 'bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs ring-1 ring-black/5'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            "
+            @click="emit('update-style', { textAlign: 'right' })"
+          >
+            <AlignRight class="h-3.5 w-3.5" />
+          </button>
+        </div>
+
+        <div
+          class="grid grid-cols-3 gap-0.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5"
+        >
+          <button
+            type="button"
+            title="Align top"
+            :aria-pressed="!sharedVerticalAlign.mixed && sharedVerticalAlign.value === 'top'"
+            :disabled="disabled"
+            class="inline-flex h-6 cursor-pointer items-center justify-center rounded transition disabled:cursor-not-allowed disabled:opacity-50"
+            :class="
+              !sharedVerticalAlign.mixed && sharedVerticalAlign.value === 'top'
+                ? 'bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs ring-1 ring-black/5'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            "
+            @click="emit('update-style', { verticalAlign: 'top' })"
+          >
+            <ArrowUpToLine class="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Align middle"
+            :aria-pressed="!sharedVerticalAlign.mixed && sharedVerticalAlign.value === 'middle'"
+            :disabled="disabled"
+            class="inline-flex h-6 cursor-pointer items-center justify-center rounded transition disabled:cursor-not-allowed disabled:opacity-50"
+            :class="
+              !sharedVerticalAlign.mixed && sharedVerticalAlign.value === 'middle'
+                ? 'bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs ring-1 ring-black/5'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            "
+            @click="emit('update-style', { verticalAlign: 'middle' })"
+          >
+            <FoldVertical class="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            title="Align bottom"
+            :aria-pressed="!sharedVerticalAlign.mixed && sharedVerticalAlign.value === 'bottom'"
+            :disabled="disabled"
+            class="inline-flex h-6 cursor-pointer items-center justify-center rounded transition disabled:cursor-not-allowed disabled:opacity-50"
+            :class="
+              !sharedVerticalAlign.mixed && sharedVerticalAlign.value === 'bottom'
+                ? 'bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs ring-1 ring-black/5'
+                : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            "
+            @click="emit('update-style', { verticalAlign: 'bottom' })"
+          >
+            <ArrowDownToLine class="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <!-- Colors -->
+    <section class="space-y-2.5 px-3.5 py-3">
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Colors</span>
+
+      <!-- Font Color -->
+      <div class="grid grid-cols-2 items-center gap-1.5">
+        <span class="text-[11px] text-[var(--text-primary)]">Font Color</span>
+        <div
+          class="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+        >
+          <label
+            class="relative h-4 w-4 shrink-0 cursor-pointer rounded-[4px] border border-black/15"
+            :style="{ backgroundColor: toColorPickerHex(colorDraft, '#09090B') }"
+          >
+            <input
+              type="color"
+              :disabled="disabled"
+              :value="toColorPickerHex(colorDraft, '#09090B')"
+              class="sr-only"
+              @input="handleColorPicker"
+            />
+          </label>
           <input
             v-model="colorDraft"
             type="text"
             :disabled="disabled"
             :placeholder="sharedColor.mixed ? 'Mixed' : '#09090B'"
-            class="h-7 w-24 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-mono outline-none focus:border-[var(--accent-primary)] focus:bg-[var(--bg-app)] disabled:cursor-not-allowed disabled:opacity-60"
+            class="w-full min-w-0 bg-transparent font-mono text-[11px] outline-none disabled:cursor-not-allowed"
             @focus="focused = 'color'"
             @blur="commitColorHex"
             @keydown.enter="commitColorHex"
@@ -453,46 +582,105 @@ function handleTextBorderPicker(e: Event) {
         </div>
       </div>
 
-      <div class="flex items-center justify-between text-xs">
-        <label class="inline-flex cursor-pointer items-center gap-1.5">
-          <input
-            type="checkbox"
-            :checked="hasTextBg"
-            :disabled="disabled"
-            class="accent-[var(--accent-primary)]"
-            @change="toggleTextBg(($event.target as HTMLInputElement).checked)"
-          />
-          <span>Background Color</span>
-        </label>
-        <input
-          type="color"
-          :disabled="disabled"
-          :value="toColorPickerHex(sharedTextBg.mixed ? '#FEF8E5' : sharedTextBg.value, '#FEF8E5')"
-          class="h-7 w-8 cursor-pointer rounded border border-[var(--border-default)] bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-60"
-          @input="handleTextBgPicker"
-        />
-      </div>
+      <!-- Background & Border (text bounding box) in 2 columns -->
+      <div class="space-y-2 pt-0.5">
+        <div class="grid grid-cols-2 gap-3">
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="text-[11px] text-[var(--text-secondary)]">Background</span>
+            <button
+              type="button"
+              role="switch"
+              aria-label="Toggle text background"
+              :aria-checked="hasTextBg"
+              :disabled="disabled"
+              class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-50"
+              :class="hasTextBg ? 'bg-[var(--primary)]' : 'bg-[var(--border-strong)]'"
+              @click="toggleTextBg"
+            >
+              <span
+                class="inline-block h-3 w-3 rounded-full bg-[var(--bg-app)] shadow-2xs transition"
+                :class="hasTextBg ? 'translate-x-3.5' : 'translate-x-0.5'"
+              />
+            </button>
+          </div>
 
-      <div class="flex items-center justify-between text-xs">
-        <label class="inline-flex cursor-pointer items-center gap-1.5">
-          <input
-            type="checkbox"
-            :checked="hasTextBorder"
-            :disabled="disabled"
-            class="accent-[var(--accent-primary)]"
-            @change="toggleTextBorder(($event.target as HTMLInputElement).checked)"
-          />
-          <span>Border Color</span>
-        </label>
-        <input
-          type="color"
-          :disabled="disabled"
-          :value="
-            toColorPickerHex(sharedTextBorder.mixed ? '#2563EB' : sharedTextBorder.value, '#2563EB')
-          "
-          class="h-7 w-8 cursor-pointer rounded border border-[var(--border-default)] bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-60"
-          @input="handleTextBorderPicker"
-        />
+          <div class="flex items-center justify-between gap-1.5">
+            <span class="text-[11px] text-[var(--text-secondary)]">Border</span>
+            <button
+              type="button"
+              role="switch"
+              aria-label="Toggle text border"
+              :aria-checked="hasTextBorder"
+              :disabled="disabled"
+              class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-50"
+              :class="hasTextBorder ? 'bg-[var(--primary)]' : 'bg-[var(--border-strong)]'"
+              @click="toggleTextBorder"
+            >
+              <span
+                class="inline-block h-3 w-3 rounded-full bg-[var(--bg-app)] shadow-2xs transition"
+                :class="hasTextBorder ? 'translate-x-3.5' : 'translate-x-0.5'"
+              />
+            </button>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-2 gap-1.5">
+          <div
+            class="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+            :class="disabled || (!hasTextBg && !sharedTextBg.mixed) ? 'opacity-55' : ''"
+          >
+            <label
+              class="relative h-4 w-4 shrink-0 cursor-pointer rounded-[4px] border border-black/15"
+              :style="{ backgroundColor: toColorPickerHex(textBgDraft, '#FEF8E5') }"
+            >
+              <input
+                type="color"
+                :disabled="disabled"
+                :value="toColorPickerHex(textBgDraft, '#FEF8E5')"
+                class="sr-only"
+                @input="handleTextBgPicker"
+              />
+            </label>
+            <input
+              v-model="textBgDraft"
+              type="text"
+              :disabled="disabled"
+              :placeholder="sharedTextBg.mixed ? 'Mixed' : '#FEF8E5'"
+              class="w-full min-w-0 bg-transparent font-mono text-[11px] outline-none disabled:cursor-not-allowed"
+              @focus="focused = 'textBg'"
+              @blur="commitTextBgHex"
+              @keydown.enter="commitTextBgHex"
+            />
+          </div>
+
+          <div
+            class="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+            :class="disabled || (!hasTextBorder && !sharedTextBorder.mixed) ? 'opacity-55' : ''"
+          >
+            <label
+              class="relative h-4 w-4 shrink-0 cursor-pointer rounded-[4px] border border-black/15"
+              :style="{ backgroundColor: toColorPickerHex(textBorderDraft, '#2563EB') }"
+            >
+              <input
+                type="color"
+                :disabled="disabled"
+                :value="toColorPickerHex(textBorderDraft, '#2563EB')"
+                class="sr-only"
+                @input="handleTextBorderPicker"
+              />
+            </label>
+            <input
+              v-model="textBorderDraft"
+              type="text"
+              :disabled="disabled"
+              :placeholder="sharedTextBorder.mixed ? 'Mixed' : '#2563EB'"
+              class="w-full min-w-0 bg-transparent font-mono text-[11px] outline-none disabled:cursor-not-allowed"
+              @focus="focused = 'textBorder'"
+              @blur="commitTextBorderHex"
+              @keydown.enter="commitTextBorderHex"
+            />
+          </div>
+        </div>
       </div>
     </section>
   </div>

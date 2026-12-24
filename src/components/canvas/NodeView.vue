@@ -1,8 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
-import type Konva from "konva";
+import Konva from "konva";
 import type { VueKonvaRef } from "vue-konva";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShadowDirection, ShapeNode } from "@drawteam/contract";
 import { CANVAS_COLORS, NODE_COLORS } from "../../lib/canvas/tokens";
 import { DEFAULT_TEXT } from "../../lib/canvas/defaults";
 
@@ -11,6 +11,18 @@ const props = defineProps<{ node: ShapeNode; draggable: boolean }>();
 const FRAME_LABEL_FONT_SIZE = 12;
 const FRAME_LABEL_OFFSET_Y = -18;
 const TEXT_PADDING = 12;
+const TEXT_HIGHLIGHT_PAD_X = 4;
+const TEXT_HIGHLIGHT_PAD_Y = 2;
+const SHADOW_OFFSETS: Record<ShadowDirection, readonly [number, number]> = {
+  "bottom-right": [4, 4],
+  bottom: [0, 4],
+  "bottom-left": [-4, 4],
+  right: [4, 0],
+  left: [-4, 0],
+  "top-right": [4, -4],
+  top: [0, -4],
+  "top-left": [-4, -4],
+};
 
 // Bố cục navbar cố định (contract chỉ có một `text`, dùng làm tên thương hiệu).
 // TODO(DRA-4): link và nút của navbar chưa sửa được vì contract chưa có trường riêng.
@@ -111,25 +123,8 @@ const boxConfig = computed(() => {
     shadowEnabled: Boolean(style.shadow),
     shadowColor: "rgba(9, 9, 11, 0.18)",
     shadowBlur: 10,
-    shadowOffsetX: 0,
-    shadowOffsetY: 4,
-    perfectDrawEnabled: false,
-  };
-});
-
-const textBoxConfig = computed(() => {
-  const { width, height, style } = props.node;
-  if (!style.textBgColor && !style.textBorderColor) return null;
-  return {
-    x: isTextKind.value || isButton.value ? 0 : TEXT_PADDING / 2,
-    y: 0,
-    width: isTextKind.value || isButton.value ? width : Math.max(0, width - TEXT_PADDING),
-    height,
-    fill: style.textBgColor ?? undefined,
-    stroke: style.textBorderColor ?? undefined,
-    strokeWidth: style.textBorderColor ? 1 : 0,
-    cornerRadius: style.borderRadius,
-    listening: false,
+    shadowOffsetX: SHADOW_OFFSETS[style.shadowDirection ?? "bottom-right"][0],
+    shadowOffsetY: SHADOW_OFFSETS[style.shadowDirection ?? "bottom-right"][1],
     perfectDrawEnabled: false,
   };
 });
@@ -161,7 +156,7 @@ const textConfig = computed(() => {
     width: full ? width : Math.max(0, width - TEXT_PADDING * 2),
     height,
     align: style.textAlign ?? (centered ? "center" : "left"),
-    verticalAlign: isTextKind.value ? "top" : "middle",
+    verticalAlign: style.verticalAlign ?? (isTextKind.value ? "top" : "middle"),
     fontFamily: typographyStyle.value.fontFamily,
     fontSize: style.fontSize,
     fontStyle: typographyStyle.value.fontStyle,
@@ -169,6 +164,49 @@ const textConfig = computed(() => {
     fill: style.color ?? NODE_COLORS.text,
     wrap: shouldWrap ? "word" : "none",
     ellipsis: !shouldWrap,
+    listening: false,
+    perfectDrawEnabled: false,
+  };
+});
+//đo chiều rộng/chiều cao thực tế của chữ 
+const textBoxConfig = computed(() => {
+  const { width, height, style } = props.node;
+  if ((!style.textBgColor && !style.textBorderColor) || !label.value) return null;
+  const cfg = textConfig.value;
+  const probe = new Konva.Text(cfg);
+  const lines = probe.textArr;
+  const maxLineW = lines.reduce((max, line) => Math.max(max, line.width), 0);
+  const textW = Math.min(cfg.width, maxLineW);
+  const textH = Math.min(height, Math.max(1, lines.length) * probe.fontSize() * probe.lineHeight());
+  if (textW <= 0 || textH <= 0) return null;
+
+  const rawX =
+    cfg.align === "center"
+      ? cfg.x + (cfg.width - textW) / 2
+      : cfg.align === "right"
+        ? cfg.x + (cfg.width - textW)
+        : cfg.x;
+  const rawY =
+    cfg.verticalAlign === "middle"
+      ? (height - textH) / 2
+      : cfg.verticalAlign === "bottom"
+        ? height - textH
+        : 0;
+
+  const x = Math.max(0, rawX - TEXT_HIGHLIGHT_PAD_X);
+  const y = Math.max(0, rawY - TEXT_HIGHLIGHT_PAD_Y);
+  const boxW = Math.min(width - x, textW + TEXT_HIGHLIGHT_PAD_X * 2);
+  const boxH = Math.min(height - y, textH + TEXT_HIGHLIGHT_PAD_Y * 2);
+
+  return {
+    x,
+    y,
+    width: boxW,
+    height: boxH,
+    fill: style.textBgColor ?? undefined,
+    stroke: style.textBorderColor ?? undefined,
+    strokeWidth: style.textBorderColor ? 1 : 0,
+    cornerRadius: 3,
     listening: false,
     perfectDrawEnabled: false,
   };

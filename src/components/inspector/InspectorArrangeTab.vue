@@ -1,5 +1,14 @@
 <script setup lang="ts">
 import { computed, reactive, ref, watch } from "vue";
+import {
+  ArrowDown,
+  ArrowDownToLine,
+  ArrowUp,
+  ArrowUpToLine,
+  FlipHorizontal2,
+  FlipVertical2,
+  RotateCcw,
+} from "lucide-vue-next";
 import type { ShapeNode, ShapeStylePatch } from "@drawteam/contract";
 import type { ZOrderOp } from "../../lib/canvas/zorder";
 import {
@@ -10,6 +19,7 @@ import {
   type TransformField,
 } from "../../lib/inspector/propertyUtils";
 import { NUDGE_SHIFT_STEP, NUDGE_STEP } from "../../lib/format";
+import NumericStepper from "../ui/NumericStepper.vue";
 
 const props = defineProps<{
   nodes: ShapeNode[];
@@ -45,7 +55,6 @@ const sharedFlipV = computed(() => readSharedValue(props.nodes, (n) => Boolean(n
 const isFlipH = computed(() => !sharedFlipH.value.mixed && sharedFlipH.value.value);
 const isFlipV = computed(() => !sharedFlipV.value.mixed && sharedFlipV.value.value);
 
-const constrainProportions = ref(false);
 const focusedField = ref<TransformField | null>(null);
 const dirtyField = ref<TransformField | null>(null);
 const fieldError = ref<string | null>(null);
@@ -97,7 +106,7 @@ function commitField(key: TransformField) {
   fieldError.value = null;
   drafts[key] = String(result.value);
   if (!current.mixed && current.value === result.value) return;
-  emit("commit", key, result.value, constrainProportions.value);
+  emit("commit", key, result.value, false);
 }
 
 function handleBlur(key: TransformField) {
@@ -123,207 +132,248 @@ function handleKeyDown(e: KeyboardEvent, key: TransformField) {
     commitField(key);
   }
 }
+
+function stepField(key: TransformField, dir: 1 | -1) {
+  if (props.disabled) return;
+  const current = Number(drafts[key] || (shared.value[key].mixed ? 0 : shared.value[key].value));
+  if (!Number.isFinite(current)) return;
+  drafts[key] = String(current + dir * NUDGE_STEP);
+  dirtyField.value = key;
+  commitField(key);
+}
+
+function rotate90CounterClockwise() {
+  if (props.disabled) return;
+  const base = shared.value.rotation.mixed ? 0 : shared.value.rotation.value;
+  const next = (((base - 90) % 360) + 360) % 360;
+  drafts.rotation = String(next);
+  fieldError.value = null;
+  emit("commit", "rotation", next, false);
+}
 </script>
 
 <template>
   <div class="divide-y divide-[var(--border-default)]">
-    <!-- THỨ TỰ LỚP (Z-ORDER) -->
-    <section class="space-y-2 p-3.5">
-      <h3 class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
-        Thứ tự lớp (Z-Order)
-      </h3>
+    <!-- Layer Order (Z-Order) -->
+    <section class="space-y-2 px-3.5 py-3">
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Layer Order</span>
       <div class="grid grid-cols-2 gap-1.5">
         <button
           type="button"
           :disabled="disabled"
-          class="cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-50"
+          class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
           @click="emit('reorder', 'front')"
         >
+          <ArrowUpToLine class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
           To Front
         </button>
         <button
           type="button"
           :disabled="disabled"
-          class="cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-50"
+          class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
           @click="emit('reorder', 'back')"
         >
+          <ArrowDownToLine class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
           To Back
         </button>
         <button
           type="button"
           :disabled="disabled"
-          class="cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-50"
+          class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
           @click="emit('reorder', 'forward')"
         >
+          <ArrowUp class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
           Bring Forward
         </button>
         <button
           type="button"
           :disabled="disabled"
-          class="cursor-pointer rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2 py-1.5 text-xs font-medium transition hover:bg-[var(--bg-surface)] disabled:cursor-not-allowed disabled:opacity-50"
+          class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
           @click="emit('reorder', 'backward')"
         >
+          <ArrowDown class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
           Send Backward
         </button>
       </div>
     </section>
 
-    <!-- SIZE (KÍCH THƯỚC) -->
-    <section class="space-y-2.5 p-3.5">
-      <h3 class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
-        Size (Kích thước)
-      </h3>
-      <div class="grid grid-cols-2 gap-2">
+    <!-- Size -->
+    <section class="space-y-2 px-3.5 py-3">
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Size</span>
+
+      <!-- Size W / H -->
+      <div class="grid grid-cols-2 gap-1.5">
         <label
-          class="flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
-          :class="disabled ? 'opacity-60' : ''"
+          class="flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pr-1 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          :class="disabled ? 'opacity-55' : ''"
         >
-          <span class="text-[11px] font-semibold text-[var(--text-secondary)]">W</span>
+          <span class="text-[10px] font-semibold text-[var(--text-secondary)]">W</span>
           <input
             v-model="drafts.width"
             type="text"
             inputmode="numeric"
             :disabled="disabled"
             :placeholder="shared.width.mixed ? 'Mixed' : ''"
-            class="w-full min-w-0 bg-transparent text-xs font-medium tabular-nums outline-none disabled:cursor-not-allowed"
+            class="w-full min-w-0 bg-transparent text-right text-[11px] font-medium tabular-nums outline-none disabled:cursor-not-allowed"
             @focus="handleFocus('width')"
             @input="handleInput('width')"
             @blur="handleBlur('width')"
             @keydown="handleKeyDown($event, 'width')"
           />
           <span class="text-[10px] text-[var(--text-secondary)]">px</span>
+          <NumericStepper :disabled="disabled" @step="(d) => stepField('width', d)" />
         </label>
 
         <label
-          class="flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
-          :class="disabled ? 'opacity-60' : ''"
+          class="flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pr-1 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          :class="disabled ? 'opacity-55' : ''"
         >
-          <span class="text-[11px] font-semibold text-[var(--text-secondary)]">H</span>
+          <span class="text-[10px] font-semibold text-[var(--text-secondary)]">H</span>
           <input
             v-model="drafts.height"
             type="text"
             inputmode="numeric"
             :disabled="disabled"
             :placeholder="shared.height.mixed ? 'Mixed' : ''"
-            class="w-full min-w-0 bg-transparent text-xs font-medium tabular-nums outline-none disabled:cursor-not-allowed"
+            class="w-full min-w-0 bg-transparent text-right text-[11px] font-medium tabular-nums outline-none disabled:cursor-not-allowed"
             @focus="handleFocus('height')"
             @input="handleInput('height')"
             @blur="handleBlur('height')"
             @keydown="handleKeyDown($event, 'height')"
           />
           <span class="text-[10px] text-[var(--text-secondary)]">px</span>
+          <NumericStepper :disabled="disabled" @step="(d) => stepField('height', d)" />
         </label>
       </div>
-
-      <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs">
-        <input
-          v-model="constrainProportions"
-          type="checkbox"
-          :disabled="disabled"
-          class="accent-[var(--accent-primary)]"
-        />
-        <span>Constrain Proportions</span>
-      </label>
     </section>
 
-    <!-- POSITION & ANGLE -->
-    <section class="space-y-2.5 p-3.5">
-      <h3 class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
-        Position &amp; Angle
-      </h3>
-      <div class="grid grid-cols-2 gap-2">
+    <!-- Position -->
+    <section class="space-y-2 px-3.5 py-3">
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Position</span>
+
+      <!-- Position X / Y -->
+      <div class="grid grid-cols-2 gap-1.5">
         <label
-          class="flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
-          :class="disabled ? 'opacity-60' : ''"
+          class="flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pr-1 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          :class="disabled ? 'opacity-55' : ''"
         >
-          <span class="text-[11px] font-semibold text-[var(--text-secondary)]">X</span>
+          <span class="text-[10px] font-semibold text-[var(--text-secondary)]">X</span>
           <input
             v-model="drafts.x"
             type="text"
             inputmode="numeric"
             :disabled="disabled"
             :placeholder="shared.x.mixed ? 'Mixed' : ''"
-            class="w-full min-w-0 bg-transparent text-xs font-medium tabular-nums outline-none disabled:cursor-not-allowed"
+            class="w-full min-w-0 bg-transparent text-right text-[11px] font-medium tabular-nums outline-none disabled:cursor-not-allowed"
             @focus="handleFocus('x')"
             @input="handleInput('x')"
             @blur="handleBlur('x')"
             @keydown="handleKeyDown($event, 'x')"
           />
+          <NumericStepper :disabled="disabled" @step="(d) => stepField('x', d)" />
         </label>
 
         <label
-          class="flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
-          :class="disabled ? 'opacity-60' : ''"
+          class="flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pr-1 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          :class="disabled ? 'opacity-55' : ''"
         >
-          <span class="text-[11px] font-semibold text-[var(--text-secondary)]">Y</span>
+          <span class="text-[10px] font-semibold text-[var(--text-secondary)]">Y</span>
           <input
             v-model="drafts.y"
             type="text"
             inputmode="numeric"
             :disabled="disabled"
             :placeholder="shared.y.mixed ? 'Mixed' : ''"
-            class="w-full min-w-0 bg-transparent text-xs font-medium tabular-nums outline-none disabled:cursor-not-allowed"
+            class="w-full min-w-0 bg-transparent text-right text-[11px] font-medium tabular-nums outline-none disabled:cursor-not-allowed"
             @focus="handleFocus('y')"
             @input="handleInput('y')"
             @blur="handleBlur('y')"
             @keydown="handleKeyDown($event, 'y')"
           />
+          <NumericStepper :disabled="disabled" @step="(d) => stepField('y', d)" />
         </label>
       </div>
+    </section>
 
-      <div class="grid grid-cols-3 gap-1.5">
+    <!-- Rotation & Flip -->
+    <section class="space-y-2 px-3.5 py-3">
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">
+        Rotation &amp; Flip
+      </span>
+
+      <!-- Row 1: Rotation numeric + auto -90° CCW -->
+      <div class="grid grid-cols-2 gap-1.5">
         <label
-          class="flex items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-1.5 focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
-          :class="disabled ? 'opacity-60' : ''"
+          class="flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pr-1 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          :class="disabled ? 'opacity-55' : ''"
         >
+          <span class="text-[10px] font-semibold text-[var(--text-secondary)]">∠</span>
           <input
             v-model="drafts.rotation"
             type="text"
             inputmode="numeric"
             :disabled="disabled"
-            :placeholder="shared.rotation.mixed ? 'Mixed' : '0'"
-            class="w-full min-w-0 bg-transparent text-xs font-medium tabular-nums outline-none disabled:cursor-not-allowed"
+            :placeholder="shared.rotation.mixed ? '—' : '0'"
+            class="w-full min-w-0 bg-transparent text-right text-[11px] font-medium tabular-nums outline-none disabled:cursor-not-allowed"
             @focus="handleFocus('rotation')"
             @input="handleInput('rotation')"
             @blur="handleBlur('rotation')"
             @keydown="handleKeyDown($event, 'rotation')"
           />
           <span class="text-[10px] text-[var(--text-secondary)]">°</span>
+          <NumericStepper :disabled="disabled" @step="(d) => stepField('rotation', d)" />
         </label>
 
         <button
           type="button"
-          title="Lật ngang (Flip Horizontal)"
-          :aria-pressed="isFlipH"
+          title="Rotate 90° counter-clockwise"
           :disabled="disabled"
-          class="cursor-pointer rounded-md border px-2 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
-          :class="
-            isFlipH
-              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-              : 'border-[var(--border-default)] bg-[var(--bg-app)] hover:bg-[var(--bg-surface)]'
-          "
-          @click="emit('update-style', { flipH: !isFlipH })"
+          class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
+          @click="rotate90CounterClockwise"
         >
-          Flip H
-        </button>
-        <button
-          type="button"
-          title="Lật dọc (Flip Vertical)"
-          :aria-pressed="isFlipV"
-          :disabled="disabled"
-          class="cursor-pointer rounded-md border px-2 py-1.5 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
-          :class="
-            isFlipV
-              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-              : 'border-[var(--border-default)] bg-[var(--bg-app)] hover:bg-[var(--bg-surface)]'
-          "
-          @click="emit('update-style', { flipV: !isFlipV })"
-        >
-          Flip V
+          <RotateCcw class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+          <span>-90°</span>
         </button>
       </div>
 
-      <p v-if="fieldError" role="alert" class="text-xs text-[var(--danger)]">
+      <!-- Row 2: Flip Horizontal & Vertical -->
+      <div class="grid grid-cols-2 gap-1.5">
+        <button
+          type="button"
+          title="Flip Horizontal"
+          :aria-pressed="isFlipH"
+          :disabled="disabled"
+          class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] px-2 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
+          :class="
+            isFlipH
+              ? 'border-[var(--accent-primary)] bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs'
+              : 'bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)]'
+          "
+          @click="emit('update-style', { flipH: !isFlipH })"
+        >
+          <FlipHorizontal2 class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+          <span>Horizontal</span>
+        </button>
+
+        <button
+          type="button"
+          title="Flip Vertical"
+          :aria-pressed="isFlipV"
+          :disabled="disabled"
+          class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] px-2 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
+          :class="
+            isFlipV
+              ? 'border-[var(--accent-primary)] bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs'
+              : 'bg-[var(--bg-surface)] text-[var(--text-primary)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)]'
+          "
+          @click="emit('update-style', { flipV: !isFlipV })"
+        >
+          <FlipVertical2 class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+          <span>Vertical</span>
+        </button>
+      </div>
+
+      <p v-if="fieldError" role="alert" class="text-[11px] text-[var(--danger)]">
         {{ fieldError }}
       </p>
     </section>

@@ -23,10 +23,7 @@ const emit = defineEmits<{ (e: "toggle-grid"): void }>();
     >
       <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
         <SlidersHorizontal class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-        Thuộc tính
-      </span>
-      <span v-if="selectedCount > 0" class="text-[11px] text-[var(--text-secondary)]">
-        Đang chọn {{ selectedCount }} khối
+        Property
       </span>
     </div>
 
@@ -56,7 +53,7 @@ const emit = defineEmits<{ (e: "toggle-grid"): void }>();
           >
             <span class="inline-flex items-center gap-2 text-xs font-medium">
               <Grid3x3 class="h-4 w-4 text-[var(--text-secondary)]" />
-              Lưới nền (Grid)
+              Grid
             </span>
             <button
               type="button"
@@ -73,11 +70,6 @@ const emit = defineEmits<{ (e: "toggle-grid"): void }>();
             </button>
           </div>
         </div>
-
-        <p class="text-xs leading-relaxed text-[var(--text-secondary)]">
-          Chọn một hoặc nhiều khối trên Canvas để chỉnh kích thước (X, Y, W, H) và giao diện (Fill,
-          Stroke, Bo góc, Opacity, Chữ).
-        </p>
       </div>
 
       <slot v-else />

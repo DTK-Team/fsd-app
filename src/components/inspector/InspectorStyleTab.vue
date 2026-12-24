@@ -1,49 +1,61 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from "vue";
-import { ChevronDown, ChevronRight } from "lucide-vue-next";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { ChevronDown, Contrast } from "lucide-vue-next";
 import type {
   GradientDirection,
+  ShadowDirection,
   ShapeNode,
   ShapeStylePatch,
   StrokeStyle,
 } from "@drawteam/contract";
 import {
   FILL_PRESETS,
-  hasTextSupport,
-  MAX_TEXT_LENGTH,
   readSharedValue,
   validateNonNegative,
   validateOpacityPercent,
-  validateTextContent,
 } from "../../lib/inspector/propertyUtils";
 import { COLOR_DEBOUNCE_MS, normalizeHexColor, toColorPickerHex } from "../../lib/format";
 import FlatSelect, { type FlatSelectOption } from "../ui/FlatSelect.vue";
+import NumericStepper from "../ui/NumericStepper.vue";
 
 const props = defineProps<{
   nodes: ShapeNode[];
   disabled: boolean;
-  canEdit: boolean;
 }>();
 
 const emit = defineEmits<{
   (e: "update-style", patch: ShapeStylePatch): void;
-  (e: "update-text", text: string): void;
-  (e: "set-locked", locked: boolean): void;
 }>();
 
-const DEFAULT_ROUNDED_RADIUS = 8;
+const OPACITY_STEP = 10;
+const PX_STEP = 1;
 
 const GRADIENT_DIRECTION_OPTIONS: readonly FlatSelectOption[] = [
-  { value: "south", label: "South" },
-  { value: "north", label: "North" },
-  { value: "east", label: "East" },
-  { value: "west", label: "West" },
+  { value: "south", label: "↓" },
+  { value: "north", label: "↑" },
+  { value: "east", label: "→" },
+  { value: "west", label: "←" },
 ];
 
-const STROKE_STYLE_OPTIONS: readonly FlatSelectOption[] = [
+const SHADOW_DIRECTION_OPTIONS: readonly FlatSelectOption[] = [
+  { value: "bottom-right", label: "Bottom Right ↘" },
+  { value: "bottom", label: "Bottom ↓" },
+  { value: "bottom-left", label: "Bottom Left ↙" },
+  { value: "right", label: "Right →" },
+  { value: "left", label: "Left ←" },
+  { value: "top-right", label: "Top Right ↗" },
+  { value: "top", label: "Top ↑" },
+  { value: "top-left", label: "Top Left ↖" },
+];
+
+const STROKE_STYLE_CHOICES: ReadonlyArray<{
+  value: StrokeStyle;
+  label: string;
+  dasharray?: string;
+}> = [
   { value: "solid", label: "Solid" },
-  { value: "dashed", label: "Dashed" },
-  { value: "dotted", label: "Dotted" },
+  { value: "dashed", label: "Dashed", dasharray: "5 3.5" },
+  { value: "dotted", label: "Dotted", dasharray: "1.2 3.5" },
 ];
 
 const sharedFill = computed(() => readSharedValue(props.nodes, (n) => n.style.fill ?? ""));
@@ -53,7 +65,6 @@ const sharedRadius = computed(() => readSharedValue(props.nodes, (n) => n.style.
 const sharedOpacityPct = computed(() =>
   readSharedValue(props.nodes, (n) => Math.round(n.style.opacity * 100))
 );
-const sharedLocked = computed(() => readSharedValue(props.nodes, (n) => n.locked));
 const sharedGradientEnabled = computed(() =>
   readSharedValue(props.nodes, (n) => Boolean(n.style.gradientEnabled))
 );
@@ -61,13 +72,15 @@ const sharedGradientDirection = computed(() =>
   readSharedValue<GradientDirection>(props.nodes, (n) => n.style.gradientDirection ?? "south")
 );
 const sharedGradientColor = computed(() =>
-  readSharedValue(props.nodes, (n) => n.style.gradientColor ?? "#E4E4E7")
+  readSharedValue(props.nodes, (n) => n.style.gradientColor ?? "#93C5FD")
 );
 const sharedStrokeStyle = computed(() =>
   readSharedValue<StrokeStyle>(props.nodes, (n) => n.style.strokeStyle ?? "solid")
 );
 const sharedShadow = computed(() => readSharedValue(props.nodes, (n) => Boolean(n.style.shadow)));
-const sharedSketch = computed(() => readSharedValue(props.nodes, (n) => Boolean(n.style.sketch)));
+const sharedShadowDirection = computed(() =>
+  readSharedValue<ShadowDirection>(props.nodes, (n) => n.style.shadowDirection ?? "bottom-right")
+);
 
 const fillEnabled = computed(() => !sharedFill.value.mixed && sharedFill.value.value !== "");
 const gradientEnabled = computed(
@@ -76,35 +89,35 @@ const gradientEnabled = computed(
 const lineEnabled = computed(
   () => !sharedStrokeWidth.value.mixed && sharedStrokeWidth.value.value > 0
 );
-const roundedEnabled = computed(() => !sharedRadius.value.mixed && sharedRadius.value.value > 0);
 const shadowEnabled = computed(() => !sharedShadow.value.mixed && sharedShadow.value.value);
-const sketchEnabled = computed(() => !sharedSketch.value.mixed && sharedSketch.value.value);
 
-const textNodes = computed(() => props.nodes.filter((n) => hasTextSupport(n.kind)));
-const sharedText = computed(() => readSharedValue(textNodes.value, (n) => n.text ?? ""));
-const kindHeader = computed(() => {
-  if (props.nodes.length === 0) return "";
-  const firstKind = props.nodes[0].kind;
-  const sameKind = props.nodes.every((n) => n.kind === firstKind);
-  return sameKind ? firstKind.toUpperCase() : "NHIỀU KHỐI";
+const activeStrokeDasharray = computed(() => {
+  const style = sharedStrokeStyle.value.mixed ? "solid" : sharedStrokeStyle.value.value;
+  return STROKE_STYLE_CHOICES.find((c) => c.value === style)?.dasharray;
 });
 
 const fillDraft = ref("");
+const gradientColorDraft = ref("");
 const strokeDraft = ref("");
 const strokeWidthDraft = ref("");
 const radiusDraft = ref("");
 const opacityDraft = ref("");
-const quickTextDraft = ref("");
 const styleError = ref<string | null>(null);
-const propsSectionOpen = ref(true);
-const isComposing = ref(false);
 
-type StyleFocusField = "fill" | "stroke" | "strokeWidth" | "radius" | "opacity" | "quickText";
+const lineMenuOpen = ref(false);
+const lineMenuRef = ref<HTMLElement | null>(null);
+
+type StyleFocusField = "fill" | "gradientColor" | "stroke" | "strokeWidth" | "radius" | "opacity";
 const focused = ref<StyleFocusField | null>(null);
 
 function syncDrafts() {
   if (focused.value !== "fill") {
     fillDraft.value = sharedFill.value.mixed ? "" : sharedFill.value.value;
+  }
+  if (focused.value !== "gradientColor") {
+    gradientColorDraft.value = sharedGradientColor.value.mixed
+      ? ""
+      : sharedGradientColor.value.value;
   }
   if (focused.value !== "stroke") {
     strokeDraft.value = sharedStroke.value.mixed ? "" : sharedStroke.value.value;
@@ -120,19 +133,23 @@ function syncDrafts() {
   if (focused.value !== "opacity") {
     opacityDraft.value = sharedOpacityPct.value.mixed ? "" : String(sharedOpacityPct.value.value);
   }
-  if (!isComposing.value && focused.value !== "quickText") {
-    quickTextDraft.value = sharedText.value.mixed ? "" : sharedText.value.value;
-  }
 }
 
 watch(
-  [sharedFill, sharedStroke, sharedStrokeWidth, sharedRadius, sharedOpacityPct, sharedText],
+  [
+    sharedFill,
+    sharedGradientColor,
+    sharedStroke,
+    sharedStrokeWidth,
+    sharedRadius,
+    sharedOpacityPct,
+  ],
   syncDrafts,
   { immediate: true, deep: true }
 );
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
-function clearPendingDebounce() {
+function clearDebounce() {
   if (debounceTimer) {
     clearTimeout(debounceTimer);
     debounceTimer = null;
@@ -140,94 +157,156 @@ function clearPendingDebounce() {
 }
 
 function emitDebouncedStyle(patch: ShapeStylePatch) {
-  clearPendingDebounce();
+  clearDebounce();
   debounceTimer = setTimeout(() => {
     debounceTimer = null;
     emit("update-style", patch);
   }, COLOR_DEBOUNCE_MS);
 }
 
-onBeforeUnmount(clearPendingDebounce);
-
-function toggleFill(checked: boolean) {
-  if (props.disabled) return;
-  clearPendingDebounce();
-  emit("update-style", { fill: checked ? "#FFFFFF" : null });
+function handleOutsideClick(e: MouseEvent) {
+  if (lineMenuRef.value && !lineMenuRef.value.contains(e.target as Node)) {
+    lineMenuOpen.value = false;
+  }
 }
 
-function toggleGradient(checked: boolean) {
+onMounted(() => document.addEventListener("pointerdown", handleOutsideClick));
+onBeforeUnmount(() => {
+  clearDebounce();
+  document.removeEventListener("pointerdown", handleOutsideClick);
+});
+
+function applyPreset(color: string) {
   if (props.disabled) return;
-  clearPendingDebounce();
-  emit("update-style", {
-    gradientEnabled: checked,
-    ...(checked && !fillEnabled.value ? { fill: "#EFF6FF" } : {}),
-  });
+  styleError.value = null;
+  fillDraft.value = color;
+  emit("update-style", { fill: color });
 }
 
-function handleGradientDirection(value: string) {
+function toggleFill() {
   if (props.disabled) return;
-  const dir = value as GradientDirection;
-  emit("update-style", { gradientDirection: dir, gradientEnabled: true });
-}
-
-function handleGradientColor(e: Event) {
-  if (props.disabled) return;
-  const color = (e.target as HTMLInputElement).value.toUpperCase();
-  emitDebouncedStyle({ gradientColor: color, gradientEnabled: true });
-}
-
-function handleStrokeStyleChange(value: string) {
-  if (props.disabled) return;
-  const strokeStyle = value as StrokeStyle;
-  const needsWidth = !sharedStrokeWidth.value.mixed && sharedStrokeWidth.value.value === 0;
-  emit("update-style", needsWidth ? { strokeStyle, strokeWidth: 1 } : { strokeStyle });
+  styleError.value = null;
+  if (!fillEnabled.value) {
+    const next = normalizeHexColor(fillDraft.value) ?? "#FFFFFF";
+    fillDraft.value = next;
+    emit("update-style", { fill: next });
+  } else {
+    fillDraft.value = "";
+    emit("update-style", { fill: null, gradientEnabled: false });
+  }
 }
 
 function handleFillPicker(e: Event) {
   if (props.disabled) return;
   const value = (e.target as HTMLInputElement).value.toUpperCase();
   fillDraft.value = value;
+  styleError.value = null;
   emitDebouncedStyle({ fill: value });
 }
 
 function commitFillHex() {
   focused.value = null;
   if (props.disabled) return;
-  clearPendingDebounce();
   const trimmed = fillDraft.value.trim();
   if (!trimmed) {
     if (sharedFill.value.mixed) return;
-    syncDrafts();
+    emit("update-style", { fill: null });
     return;
   }
-  const normalized = normalizeHexColor(trimmed);
-  if (!normalized) {
-    styleError.value = "Mã màu không hợp lệ (vd: #2563EB).";
+  const hex = normalizeHexColor(trimmed);
+  if (!hex) {
+    styleError.value = "Invalid fill color hex (e.g. #FFFFFF).";
     syncDrafts();
     return;
   }
   styleError.value = null;
-  fillDraft.value = normalized;
-  emit("update-style", { fill: normalized });
+  fillDraft.value = hex;
+  emit("update-style", { fill: hex });
 }
 
-function applyPreset(color: string) {
+function toggleShadow() {
   if (props.disabled) return;
-  clearPendingDebounce();
-  fillDraft.value = color;
-  emit("update-style", { fill: color });
+  const next = !shadowEnabled.value;
+  const dir = sharedShadowDirection.value.mixed
+    ? "bottom-right"
+    : sharedShadowDirection.value.value;
+  emit("update-style", next ? { shadow: true, shadowDirection: dir } : { shadow: false });
 }
 
-function toggleLine(checked: boolean) {
+function handleShadowDirection(value: string) {
   if (props.disabled) return;
-  clearPendingDebounce();
-  if (checked) {
+  emit("update-style", {
+    shadow: true,
+    shadowDirection: value as ShadowDirection,
+  });
+}
+
+function toggleGradient() {
+  if (props.disabled) return;
+  styleError.value = null;
+  if (!gradientEnabled.value) {
+    const fill = fillEnabled.value ? undefined : "#FFFFFF";
+    const gradColor = sharedGradientColor.value.mixed
+      ? "#93C5FD"
+      : sharedGradientColor.value.value;
+    const gradDir = sharedGradientDirection.value.mixed
+      ? "south"
+      : sharedGradientDirection.value.value;
+    gradientColorDraft.value = gradColor;
     emit("update-style", {
-      stroke: strokeDraft.value.trim() || "#18181B",
-      strokeWidth: 1,
+      ...(fill ? { fill } : {}),
+      gradientEnabled: true,
+      gradientColor: gradColor,
+      gradientDirection: gradDir,
     });
   } else {
-    emit("update-style", { stroke: null, strokeWidth: 0 });
+    emit("update-style", { gradientEnabled: false });
+  }
+}
+
+function handleGradientColorPicker(e: Event) {
+  if (props.disabled) return;
+  const value = (e.target as HTMLInputElement).value.toUpperCase();
+  gradientColorDraft.value = value;
+  styleError.value = null;
+  emitDebouncedStyle({ gradientEnabled: true, gradientColor: value });
+}
+
+function commitGradientColorHex() {
+  focused.value = null;
+  if (props.disabled) return;
+  const trimmed = gradientColorDraft.value.trim();
+  if (!trimmed && sharedGradientColor.value.mixed) return;
+  const hex = normalizeHexColor(trimmed);
+  if (!hex) {
+    styleError.value = "Invalid gradient color hex (e.g. #93C5FD).";
+    syncDrafts();
+    return;
+  }
+  styleError.value = null;
+  gradientColorDraft.value = hex;
+  emit("update-style", { gradientEnabled: true, gradientColor: hex });
+}
+
+function handleGradientDirection(value: string) {
+  if (props.disabled) return;
+  emit("update-style", {
+    gradientEnabled: true,
+    gradientDirection: value as GradientDirection,
+  });
+}
+
+function toggleLine() {
+  if (props.disabled) return;
+  styleError.value = null;
+  if (!lineEnabled.value) {
+    const color = normalizeHexColor(strokeDraft.value) ?? "#18181B";
+    strokeDraft.value = color;
+    strokeWidthDraft.value = "1";
+    emit("update-style", { stroke: color, strokeWidth: 1 });
+  } else {
+    strokeWidthDraft.value = "0";
+    emit("update-style", { strokeWidth: 0 });
   }
 }
 
@@ -235,126 +314,127 @@ function handleStrokePicker(e: Event) {
   if (props.disabled) return;
   const value = (e.target as HTMLInputElement).value.toUpperCase();
   strokeDraft.value = value;
-  const needsWidth = !sharedStrokeWidth.value.mixed && sharedStrokeWidth.value.value === 0;
-  emitDebouncedStyle(needsWidth ? { stroke: value, strokeWidth: 1 } : { stroke: value });
+  styleError.value = null;
+  const patch: ShapeStylePatch = { stroke: value };
+  if (!lineEnabled.value) patch.strokeWidth = 1;
+  emitDebouncedStyle(patch);
 }
 
 function commitStrokeHex() {
   focused.value = null;
   if (props.disabled) return;
-  clearPendingDebounce();
   const trimmed = strokeDraft.value.trim();
   if (!trimmed) {
     if (sharedStroke.value.mixed) return;
     emit("update-style", { stroke: null, strokeWidth: 0 });
     return;
   }
-  const normalized = normalizeHexColor(trimmed);
-  if (!normalized) {
-    styleError.value = "Mã màu không hợp lệ (vd: #18181B).";
+  const hex = normalizeHexColor(trimmed);
+  if (!hex) {
+    styleError.value = "Invalid line color hex (e.g. #18181B).";
     syncDrafts();
     return;
   }
   styleError.value = null;
-  strokeDraft.value = normalized;
-  const needsWidth = !sharedStrokeWidth.value.mixed && sharedStrokeWidth.value.value === 0;
-  emit(
-    "update-style",
-    needsWidth ? { stroke: normalized, strokeWidth: 1 } : { stroke: normalized }
-  );
+  strokeDraft.value = hex;
+  const patch: ShapeStylePatch = { stroke: hex };
+  if (!lineEnabled.value) patch.strokeWidth = 1;
+  emit("update-style", patch);
+}
+
+function selectStrokeStyle(value: StrokeStyle) {
+  lineMenuOpen.value = false;
+  if (props.disabled) return;
+  const patch: ShapeStylePatch = { strokeStyle: value };
+  if (!lineEnabled.value) {
+    patch.strokeWidth = 1;
+    if (!sharedStroke.value.mixed && !sharedStroke.value.value) patch.stroke = "#18181B";
+  }
+  emit("update-style", patch);
 }
 
 function commitStrokeWidth() {
   focused.value = null;
   if (props.disabled) return;
-  if (!strokeWidthDraft.value.trim() && sharedStrokeWidth.value.mixed) return;
-  const res = validateNonNegative(strokeWidthDraft.value, "Độ dày viền");
-  if (!res.ok) {
-    styleError.value = res.error;
+  if (strokeWidthDraft.value.trim() === "" && sharedStrokeWidth.value.mixed) return;
+  const result = validateNonNegative(strokeWidthDraft.value, "Line width");
+  if (!result.ok) {
+    styleError.value = result.error;
     syncDrafts();
     return;
   }
   styleError.value = null;
-  emit("update-style", { strokeWidth: res.value });
-}
-
-function toggleRounded(checked: boolean) {
-  if (props.disabled) return;
-  emit("update-style", { borderRadius: checked ? DEFAULT_ROUNDED_RADIUS : 0 });
-}
-
-function commitRadius() {
-  focused.value = null;
-  if (props.disabled) return;
-  if (!radiusDraft.value.trim() && sharedRadius.value.mixed) return;
-  const res = validateNonNegative(radiusDraft.value, "Bo góc");
-  if (!res.ok) {
-    styleError.value = res.error;
-    syncDrafts();
-    return;
-  }
-  styleError.value = null;
-  emit("update-style", { borderRadius: res.value });
-}
-
-function handleOpacitySlider(e: Event) {
-  if (props.disabled) return;
-  const pct = Number((e.target as HTMLInputElement).value);
-  opacityDraft.value = String(pct);
-  styleError.value = null;
-  emitDebouncedStyle({ opacity: pct / 100 });
+  strokeWidthDraft.value = String(result.value);
+  emit("update-style", { strokeWidth: result.value });
 }
 
 function commitOpacityInput() {
   focused.value = null;
   if (props.disabled) return;
-  if (!opacityDraft.value.trim() && sharedOpacityPct.value.mixed) return;
-  const res = validateOpacityPercent(opacityDraft.value);
-  if (!res.ok) {
-    styleError.value = res.error;
+  if (opacityDraft.value.trim() === "" && sharedOpacityPct.value.mixed) return;
+  const result = validateOpacityPercent(opacityDraft.value);
+  if (!result.ok) {
+    styleError.value = result.error;
     syncDrafts();
     return;
   }
   styleError.value = null;
-  emit("update-style", { opacity: res.value });
+  opacityDraft.value = String(Math.round(result.value * 100));
+  emit("update-style", { opacity: result.value });
 }
 
-function handleQuickTextInput(e: Event) {
+function commitRadius() {
+  focused.value = null;
   if (props.disabled) return;
-  const value = (e.target as HTMLInputElement).value;
-  quickTextDraft.value = value;
-  if (isComposing.value) return;
-  const err = validateTextContent(value);
-  if (err) {
-    styleError.value = err;
+  if (radiusDraft.value.trim() === "" && sharedRadius.value.mixed) return;
+  const result = validateNonNegative(radiusDraft.value, "Corner radius");
+  if (!result.ok) {
+    styleError.value = result.error;
+    syncDrafts();
     return;
   }
   styleError.value = null;
-  emit("update-text", value);
+  radiusDraft.value = String(result.value);
+  emit("update-style", { borderRadius: result.value });
 }
 
-function handleQuickCompositionEnd(e: CompositionEvent) {
-  isComposing.value = false;
+function stepStrokeWidth(dir: 1 | -1) {
   if (props.disabled) return;
-  const value = (e.target as HTMLInputElement).value;
-  quickTextDraft.value = value;
-  const err = validateTextContent(value);
-  if (err) {
-    styleError.value = err;
-    return;
-  }
+  const current = sharedStrokeWidth.value.mixed ? 0 : sharedStrokeWidth.value.value;
+  const next = Math.max(0, Math.round(current + dir * PX_STEP));
+  strokeWidthDraft.value = String(next);
   styleError.value = null;
-  emit("update-text", value);
+  const patch: ShapeStylePatch = { strokeWidth: next };
+  if (next > 0 && !sharedStroke.value.mixed && !sharedStroke.value.value) {
+    patch.stroke = "#18181B";
+  }
+  emit("update-style", patch);
+}
+
+function stepOpacity(dir: 1 | -1) {
+  if (props.disabled) return;
+  const current = sharedOpacityPct.value.mixed ? 100 : sharedOpacityPct.value.value;
+  const next = Math.min(100, Math.max(0, Math.round(current + dir * OPACITY_STEP)));
+  opacityDraft.value = String(next);
+  styleError.value = null;
+  emit("update-style", { opacity: next / 100 });
+}
+
+function stepRadius(dir: 1 | -1) {
+  if (props.disabled) return;
+  const current = sharedRadius.value.mixed ? 0 : sharedRadius.value.value;
+  const next = Math.max(0, Math.round(current + dir * PX_STEP));
+  radiusDraft.value = String(next);
+  styleError.value = null;
+  emit("update-style", { borderRadius: next });
 }
 </script>
 
 <template>
   <div class="divide-y divide-[var(--border-default)]">
-    <!-- MẪU NHANH (PRESETS) -->
-    <section class="space-y-2 p-3.5">
-      <h3 class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
-        Mẫu nhanh (Presets)
-      </h3>
+    <!-- Presets -->
+    <section class="space-y-2 px-3.5 py-3">
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Presets</span>
       <div class="grid grid-cols-6 gap-1.5">
         <button
           v-for="preset in FILL_PRESETS"
@@ -363,283 +443,377 @@ function handleQuickCompositionEnd(e: CompositionEvent) {
           :disabled="disabled"
           :title="`${preset.label} (${preset.value})`"
           :style="{ backgroundColor: preset.value }"
-          class="h-7 w-full cursor-pointer rounded-md border border-[var(--border-strong)] transition hover:scale-105 disabled:cursor-not-allowed disabled:opacity-50"
+          class="h-6 w-full cursor-pointer rounded-md border transition hover:scale-105 disabled:cursor-not-allowed disabled:opacity-50"
+          :class="
+            !sharedFill.mixed && sharedFill.value.toUpperCase() === preset.value
+              ? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/20'
+              : 'border-[var(--border-strong)]/80'
+          "
           @click="applyPreset(preset.value)"
         />
       </div>
     </section>
 
-    <!-- FILL & GRADIENT -->
-    <section class="space-y-2.5 p-3.5">
-      <div class="flex items-center justify-between gap-2">
-        <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium">
-          <input
-            type="checkbox"
-            :checked="fillEnabled"
+    <!-- Fill & Shadow (2-col) -->
+    <section class="space-y-2 px-3.5 py-3">
+      <div class="grid grid-cols-2 gap-3">
+        <div class="flex items-center justify-between gap-1.5">
+          <span class="text-[11px] font-medium text-[var(--text-secondary)]">Fill</span>
+          <button
+            type="button"
+            role="switch"
+            aria-label="Toggle fill"
+            :aria-checked="fillEnabled"
             :disabled="disabled"
-            class="accent-[var(--accent-primary)]"
-            @change="toggleFill(($event.target as HTMLInputElement).checked)"
-          />
-          <span>Fill (Nền)</span>
-        </label>
-        <div class="flex items-center gap-1.5">
-          <input
-            type="color"
+            class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-50"
+            :class="fillEnabled ? 'bg-[var(--primary)]' : 'bg-[var(--border-strong)]'"
+            @click="toggleFill"
+          >
+            <span
+              class="inline-block h-3 w-3 rounded-full bg-[var(--bg-app)] shadow-2xs transition"
+              :class="fillEnabled ? 'translate-x-3.5' : 'translate-x-0.5'"
+            />
+          </button>
+        </div>
+
+        <div class="flex items-center justify-between gap-1.5">
+          <span class="text-[11px] font-medium text-[var(--text-secondary)]">Shadow</span>
+          <button
+            type="button"
+            role="switch"
+            aria-label="Toggle shadow"
+            :aria-checked="shadowEnabled"
             :disabled="disabled"
-            :value="toColorPickerHex(fillDraft, '#FFFFFF')"
-            class="h-7 w-8 cursor-pointer rounded border border-[var(--border-default)] bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-60"
-            @input="handleFillPicker"
-          />
+            class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-50"
+            :class="shadowEnabled ? 'bg-[var(--primary)]' : 'bg-[var(--border-strong)]'"
+            @click="toggleShadow"
+          >
+            <span
+              class="inline-block h-3 w-3 rounded-full bg-[var(--bg-app)] shadow-2xs transition"
+              :class="shadowEnabled ? 'translate-x-3.5' : 'translate-x-0.5'"
+            />
+          </button>
+        </div>
+      </div>
+
+      <div class="grid grid-cols-2 gap-1.5">
+        <div
+          class="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          :class="disabled || !fillEnabled ? 'opacity-55' : ''"
+        >
+          <label
+            class="relative h-4 w-4 shrink-0 cursor-pointer rounded-[4px] border border-black/15"
+            :style="{ backgroundColor: toColorPickerHex(fillDraft, '#FFFFFF') }"
+          >
+            <input
+              type="color"
+              :disabled="disabled"
+              :value="toColorPickerHex(fillDraft, '#FFFFFF')"
+              class="sr-only"
+              @input="handleFillPicker"
+            />
+          </label>
           <input
             v-model="fillDraft"
             type="text"
             :disabled="disabled"
-            :placeholder="sharedFill.mixed ? 'Mixed' : 'Trong suốt'"
-            class="h-7 w-24 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-mono outline-none focus:border-[var(--accent-primary)] focus:bg-[var(--bg-app)] disabled:cursor-not-allowed disabled:opacity-60"
+            :placeholder="sharedFill.mixed ? 'Mixed' : 'None'"
+            class="w-full min-w-0 bg-transparent font-mono text-[11px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed"
             @focus="focused = 'fill'"
             @blur="commitFillHex"
             @keydown.enter="commitFillHex"
           />
         </div>
-      </div>
 
-      <!-- Gradient -->
-      <div class="flex items-center justify-between gap-2">
-        <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium">
-          <input
-            type="checkbox"
-            :checked="gradientEnabled"
-            :disabled="disabled"
-            class="accent-[var(--accent-primary)]"
-            @change="toggleGradient(($event.target as HTMLInputElement).checked)"
-          />
-          <span>Gradient</span>
-        </label>
-        <div class="flex items-center gap-1.5">
-          <input
-            type="color"
-            :disabled="disabled"
-            :value="
-              toColorPickerHex(
-                sharedGradientColor.mixed ? '#E4E4E7' : sharedGradientColor.value,
-                '#E4E4E7'
-              )
+        <div class="min-w-0" :class="disabled || !shadowEnabled ? 'opacity-55' : ''">
+          <FlatSelect
+            :model-value="
+              sharedShadowDirection.mixed ? 'bottom-right' : sharedShadowDirection.value
             "
-            title="Màu kết thúc của Gradient"
-            class="h-7 w-8 cursor-pointer rounded border border-[var(--border-default)] bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-60"
-            @input="handleGradientColor"
+            :options="SHADOW_DIRECTION_OPTIONS"
+            :disabled="disabled"
+            size="xs"
+            aria-label="Shadow direction"
+            @change="handleShadowDirection"
           />
-          <div class="w-24">
-            <FlatSelect
-              :model-value="sharedGradientDirection.mixed ? 'south' : sharedGradientDirection.value"
-              :options="GRADIENT_DIRECTION_OPTIONS"
-              :disabled="disabled"
-              size="xs"
-              aria-label="Hướng Gradient"
-              @change="handleGradientDirection"
-            />
-          </div>
         </div>
       </div>
     </section>
 
-    <!-- LINE (VIỀN) -->
-    <section class="space-y-2.5 p-3.5">
-      <div class="flex items-center justify-between gap-2">
-        <label class="inline-flex cursor-pointer items-center gap-1.5 text-xs font-medium">
-          <input
-            type="checkbox"
-            :checked="lineEnabled"
-            :disabled="disabled"
-            class="accent-[var(--accent-primary)]"
-            @change="toggleLine(($event.target as HTMLInputElement).checked)"
-          />
-          <span>Line (Viền)</span>
-        </label>
-        <div class="flex items-center gap-1.5">
-          <input
-            type="color"
-            :disabled="disabled"
-            :value="toColorPickerHex(strokeDraft, '#18181B')"
-            class="h-7 w-8 cursor-pointer rounded border border-[var(--border-default)] bg-transparent p-0.5 disabled:cursor-not-allowed disabled:opacity-60"
-            @input="handleStrokePicker"
-          />
+    <!-- Line (separate section, line style : px = 3:1) -->
+    <section class="space-y-2 px-3.5 py-3">
+      <div class="flex items-center gap-2">
+        <span class="w-10 shrink-0 text-[11px] font-medium text-[var(--text-secondary)]">Line</span>
+        <div
+          class="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          :class="disabled || !lineEnabled ? 'opacity-55' : ''"
+        >
+          <label
+            class="relative h-4 w-4 shrink-0 cursor-pointer rounded-[4px] border border-black/15"
+            :style="{ backgroundColor: toColorPickerHex(strokeDraft, '#18181B') }"
+          >
+            <input
+              type="color"
+              :disabled="disabled"
+              :value="toColorPickerHex(strokeDraft, '#18181B')"
+              class="sr-only"
+              @input="handleStrokePicker"
+            />
+          </label>
           <input
             v-model="strokeDraft"
             type="text"
             :disabled="disabled"
             :placeholder="sharedStroke.mixed ? 'Mixed' : '#18181B'"
-            class="h-7 w-24 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-mono outline-none focus:border-[var(--accent-primary)] focus:bg-[var(--bg-app)] disabled:cursor-not-allowed disabled:opacity-60"
+            class="w-full min-w-0 bg-transparent font-mono text-[11px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed"
             @focus="focused = 'stroke'"
             @blur="commitStrokeHex"
             @keydown.enter="commitStrokeHex"
           />
         </div>
+        <button
+          type="button"
+          role="switch"
+          aria-label="Toggle line"
+          :aria-checked="lineEnabled"
+          :disabled="disabled"
+          class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-50"
+          :class="lineEnabled ? 'bg-[var(--primary)]' : 'bg-[var(--border-strong)]'"
+          @click="toggleLine"
+        >
+          <span
+            class="inline-block h-3 w-3 rounded-full bg-[var(--bg-app)] shadow-2xs transition"
+            :class="lineEnabled ? 'translate-x-3.5' : 'translate-x-0.5'"
+          />
+        </button>
       </div>
 
-      <div class="grid grid-cols-2 gap-2">
-        <FlatSelect
-          :model-value="sharedStrokeStyle.mixed ? 'solid' : sharedStrokeStyle.value"
-          :options="STROKE_STYLE_OPTIONS"
-          :disabled="disabled"
-          size="xs"
-          aria-label="Kiểu nét viền"
-          @change="handleStrokeStyleChange"
-        />
+      <!-- Visual SVG line style (3) + width px (1) -->
+      <div class="grid grid-cols-4 gap-1.5" :class="disabled || !lineEnabled ? 'opacity-55' : ''">
+        <div ref="lineMenuRef" class="relative col-span-3">
+          <button
+            type="button"
+            :disabled="disabled"
+            aria-label="Line style"
+            :aria-expanded="lineMenuOpen"
+            class="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 transition hover:border-[var(--border-strong)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-app)] disabled:cursor-not-allowed"
+            @click="lineMenuOpen = !lineMenuOpen"
+          >
+            <svg
+              class="h-2 w-full text-[var(--text-primary)]"
+              viewBox="0 0 120 8"
+              preserveAspectRatio="none"
+              aria-hidden="true"
+            >
+              <line
+                x1="0"
+                y1="4"
+                x2="120"
+                y2="4"
+                stroke="currentColor"
+                stroke-width="1.25"
+                vector-effect="non-scaling-stroke"
+                :stroke-dasharray="activeStrokeDasharray"
+                stroke-linecap="round"
+              />
+            </svg>
+            <ChevronDown class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+          </button>
+
+          <div
+            v-if="lineMenuOpen"
+            class="absolute right-0 left-0 z-20 mt-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] p-1 shadow-md"
+          >
+            <button
+              v-for="choice in STROKE_STYLE_CHOICES"
+              :key="choice.value"
+              type="button"
+              :title="choice.label"
+              class="flex h-7 w-full cursor-pointer items-center rounded px-2 transition hover:bg-[var(--bg-surface)]"
+              :class="
+                !sharedStrokeStyle.mixed && sharedStrokeStyle.value === choice.value
+                  ? 'bg-[var(--bg-surface)]'
+                  : ''
+              "
+              @click="selectStrokeStyle(choice.value)"
+            >
+              <svg
+                class="h-2 w-full text-[var(--text-primary)]"
+                viewBox="0 0 120 8"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <line
+                  x1="0"
+                  y1="4"
+                  x2="120"
+                  y2="4"
+                  stroke="currentColor"
+                  stroke-width="1.25"
+                  vector-effect="non-scaling-stroke"
+                  :stroke-dasharray="choice.dasharray"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </button>
+          </div>
+        </div>
+
         <label
-          class="flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          class="col-span-1 flex h-7 items-center gap-0.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 pr-0.5 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
         >
           <input
             v-model="strokeWidthDraft"
             type="text"
             inputmode="numeric"
+            aria-label="Line width (px)"
             :disabled="disabled"
-            :placeholder="sharedStrokeWidth.mixed ? 'Mixed' : '1'"
-            class="w-full min-w-0 bg-transparent text-xs tabular-nums outline-none disabled:cursor-not-allowed"
+            :placeholder="sharedStrokeWidth.mixed ? '—' : '1'"
+            class="w-full min-w-0 bg-transparent text-right text-[11px] font-medium tabular-nums outline-none disabled:cursor-not-allowed"
             @focus="focused = 'strokeWidth'"
             @blur="commitStrokeWidth"
             @keydown.enter="commitStrokeWidth"
+            @keydown.up.prevent="stepStrokeWidth(1)"
+            @keydown.down.prevent="stepStrokeWidth(-1)"
           />
-          <span class="text-[10px] text-[var(--text-secondary)]">pt</span>
+          <span class="text-[10px] text-[var(--text-secondary)]">px</span>
+          <NumericStepper :disabled="disabled" @step="stepStrokeWidth" />
         </label>
       </div>
     </section>
 
-    <!-- OPACITY (ĐỘ MỜ) -->
-    <section class="space-y-2 p-3.5">
+    <!-- Gradient -->
+    <section class="space-y-2 px-3.5 py-3">
       <div class="flex items-center justify-between">
-        <span class="text-xs font-medium">Opacity (Độ mờ)</span>
-        <label
-          class="flex h-7 w-20 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+        <span class="text-[11px] font-medium text-[var(--text-secondary)]">Gradient</span>
+        <button
+          type="button"
+          role="switch"
+          aria-label="Toggle gradient"
+          :aria-checked="gradientEnabled"
+          :disabled="disabled"
+          class="relative inline-flex h-4 w-7 shrink-0 cursor-pointer items-center rounded-full transition disabled:cursor-not-allowed disabled:opacity-50"
+          :class="gradientEnabled ? 'bg-[var(--primary)]' : 'bg-[var(--border-strong)]'"
+          @click="toggleGradient"
         >
+          <span
+            class="inline-block h-3 w-3 rounded-full bg-[var(--bg-app)] shadow-2xs transition"
+            :class="gradientEnabled ? 'translate-x-3.5' : 'translate-x-0.5'"
+          />
+        </button>
+      </div>
+
+      <div
+        class="grid grid-cols-2 gap-1.5"
+        :class="disabled || !gradientEnabled ? 'opacity-55' : ''"
+      >
+        <div
+          class="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+        >
+          <label
+            title="Gradient end color"
+            class="relative h-4 w-4 shrink-0 cursor-pointer rounded-[4px] border border-black/15"
+            :style="{ backgroundColor: toColorPickerHex(gradientColorDraft, '#93C5FD') }"
+          >
+            <input
+              type="color"
+              :disabled="disabled"
+              :value="toColorPickerHex(gradientColorDraft, '#93C5FD')"
+              class="sr-only"
+              @input="handleGradientColorPicker"
+            />
+          </label>
+          <input
+            v-model="gradientColorDraft"
+            type="text"
+            :disabled="disabled"
+            :placeholder="sharedGradientColor.mixed ? 'Mixed' : '#93C5FD'"
+            class="w-full min-w-0 bg-transparent font-mono text-[11px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed"
+            @focus="focused = 'gradientColor'"
+            @blur="commitGradientColorHex"
+            @keydown.enter="commitGradientColorHex"
+          />
+        </div>
+
+        <div class="min-w-0">
+          <FlatSelect
+            :model-value="sharedGradientDirection.mixed ? 'south' : sharedGradientDirection.value"
+            :options="GRADIENT_DIRECTION_OPTIONS"
+            :disabled="disabled"
+            size="xs"
+            aria-label="Gradient direction"
+            @change="handleGradientDirection"
+          />
+        </div>
+      </div>
+    </section>
+
+    <!-- Appearance (2-col: Opacity + Corner Radius) -->
+    <section class="space-y-2 px-3.5 py-3">
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Appearance</span>
+      <div class="grid grid-cols-2 gap-1.5">
+        <label
+          title="Opacity (%)"
+          class="flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pr-1 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          :class="disabled ? 'opacity-55' : ''"
+        >
+          <Contrast class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
           <input
             v-model="opacityDraft"
             type="text"
             inputmode="numeric"
+            aria-label="Opacity (%)"
             :disabled="disabled"
-            :placeholder="sharedOpacityPct.mixed ? 'Mixed' : '100'"
-            class="w-full min-w-0 bg-transparent text-xs tabular-nums outline-none disabled:cursor-not-allowed"
+            :placeholder="sharedOpacityPct.mixed ? '—' : '100'"
+            class="w-full min-w-0 bg-transparent text-right text-[11px] font-medium tabular-nums outline-none disabled:cursor-not-allowed"
             @focus="focused = 'opacity'"
             @blur="commitOpacityInput"
             @keydown.enter="commitOpacityInput"
+            @keydown.up.prevent="stepOpacity(1)"
+            @keydown.down.prevent="stepOpacity(-1)"
           />
           <span class="text-[10px] text-[var(--text-secondary)]">%</span>
-        </label>
-      </div>
-      <input
-        type="range"
-        min="0"
-        max="100"
-        step="1"
-        :disabled="disabled"
-        :value="sharedOpacityPct.mixed ? 100 : sharedOpacityPct.value"
-        class="w-full accent-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50"
-        @input="handleOpacitySlider"
-      />
-    </section>
-
-    <!-- LƯỚI TÙY CHỌN 2x2: Rounded / Shadow / Sketch / Lock -->
-    <section class="space-y-2.5 p-3.5">
-      <div class="grid grid-cols-2 gap-2 text-xs">
-        <label class="inline-flex cursor-pointer items-center gap-1.5">
-          <input
-            type="checkbox"
-            :checked="roundedEnabled"
-            :disabled="disabled"
-            class="accent-[var(--accent-primary)]"
-            @change="toggleRounded(($event.target as HTMLInputElement).checked)"
-          />
-          <span>Rounded (Bo góc)</span>
+          <NumericStepper :disabled="disabled" @step="stepOpacity" />
         </label>
 
-        <label class="inline-flex cursor-pointer items-center gap-1.5">
-          <input
-            type="checkbox"
-            :checked="shadowEnabled"
-            :disabled="disabled"
-            class="accent-[var(--accent-primary)]"
-            @change="emit('update-style', { shadow: ($event.target as HTMLInputElement).checked })"
-          />
-          <span>Shadow</span>
-        </label>
-
-        <label class="inline-flex cursor-pointer items-center gap-1.5">
-          <input
-            type="checkbox"
-            :checked="sketchEnabled"
-            :disabled="disabled"
-            class="accent-[var(--accent-primary)]"
-            @change="emit('update-style', { sketch: ($event.target as HTMLInputElement).checked })"
-          />
-          <span>Sketch (Nét vẽ)</span>
-        </label>
-
-        <label class="inline-flex cursor-pointer items-center gap-1.5">
-          <input
-            type="checkbox"
-            :checked="!sharedLocked.mixed && sharedLocked.value"
-            :disabled="!canEdit"
-            class="accent-[var(--accent-primary)]"
-            @change="emit('set-locked', ($event.target as HTMLInputElement).checked)"
-          />
-          <span>Lock (Khóa)</span>
-        </label>
-      </div>
-
-      <!-- Ô nhập nhanh Border Radius khi bật Rounded -->
-      <div v-if="roundedEnabled || sharedRadius.mixed" class="flex items-center justify-between">
-        <span class="text-xs text-[var(--text-secondary)]">Độ bo góc</span>
         <label
-          class="flex h-7 w-20 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          title="Corner radius (px)"
+          class="flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pr-1 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          :class="disabled ? 'opacity-55' : ''"
         >
+          <svg
+            class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+            viewBox="0 0 16 16"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            stroke-linecap="round"
+            aria-hidden="true"
+          >
+            <path d="M3.5 12.5V8.5C3.5 5.73858 5.73858 3.5 8.5 3.5H12.5" />
+          </svg>
           <input
             v-model="radiusDraft"
             type="text"
             inputmode="numeric"
+            aria-label="Corner radius (px)"
             :disabled="disabled"
-            :placeholder="sharedRadius.mixed ? 'Mixed' : '8'"
-            class="w-full min-w-0 bg-transparent text-xs tabular-nums outline-none disabled:cursor-not-allowed"
+            :placeholder="sharedRadius.mixed ? '—' : '0'"
+            class="w-full min-w-0 bg-transparent text-right text-[11px] font-medium tabular-nums outline-none disabled:cursor-not-allowed"
             @focus="focused = 'radius'"
             @blur="commitRadius"
             @keydown.enter="commitRadius"
+            @keydown.up.prevent="stepRadius(1)"
+            @keydown.down.prevent="stepRadius(-1)"
           />
           <span class="text-[10px] text-[var(--text-secondary)]">px</span>
+          <NumericStepper :disabled="disabled" @step="stepRadius" />
         </label>
       </div>
 
-      <p v-if="styleError" role="alert" class="text-xs text-[var(--danger)]">
+      <p v-if="styleError" role="alert" class="text-[11px] text-[var(--danger)]">
         {{ styleError }}
       </p>
-    </section>
-
-    <!-- MỤC THU GỌN PROPERTIES · <LOẠI KHỐI> -->
-    <section v-if="textNodes.length > 0" class="p-3.5">
-      <button
-        type="button"
-        class="flex w-full cursor-pointer items-center justify-between text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase"
-        @click="propsSectionOpen = !propsSectionOpen"
-      >
-        <span>Properties · {{ kindHeader }}</span>
-        <ChevronDown v-if="propsSectionOpen" class="h-3.5 w-3.5" />
-        <ChevronRight v-else class="h-3.5 w-3.5" />
-      </button>
-
-      <div v-if="propsSectionOpen" class="mt-2.5 space-y-1.5">
-        <span class="block text-xs text-[var(--text-secondary)]">Nội dung / Placeholder</span>
-        <input
-          :value="quickTextDraft"
-          type="text"
-          :maxlength="MAX_TEXT_LENGTH"
-          :disabled="disabled"
-          :placeholder="sharedText.mixed ? 'Mixed' : 'Nhập văn bản...'"
-          class="h-8 w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-xs outline-none focus:border-[var(--accent-primary)] focus:bg-[var(--bg-app)] disabled:cursor-not-allowed disabled:opacity-60"
-          @focus="focused = 'quickText'"
-          @blur="focused = null"
-          @compositionstart="isComposing = true"
-          @compositionend="handleQuickCompositionEnd"
-          @input="handleQuickTextInput"
-        />
-      </div>
     </section>
   </div>
 </template>
