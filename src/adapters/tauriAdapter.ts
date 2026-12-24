@@ -49,6 +49,7 @@ async function listenTauriEvent<T>(
   const unlistenId = await internals.invoke<number>("plugin:event|listen", {
     event: eventName,
     handler: callbackId,
+    target: { kind: "Any" },
   });
   return () => {
     void internals.invoke?.("plugin:event|unlisten", {
@@ -98,7 +99,17 @@ export class TauriAdapter implements BackendAdapter {
   }
 
   async publishCursor(boardId: string, payload: EphemeralPayload): Promise<void> {
-    await getTauriInvoke()<void>("update_p2p_cursor", { boardId, payload });
+    const cursorPayload = {
+      peerId: payload.peerId,
+      peerName: payload.peerName,
+      x: payload.cursor?.x ?? 0,
+      y: payload.cursor?.y ?? 0,
+      selectedIds: payload.selectedIds,
+    };
+    await getTauriInvoke()<void>("update_p2p_cursor", {
+      boardId,
+      payload: cursorPayload,
+    });
   }
 
   async getRoomShareState(boardId: string): Promise<RoomShareState> {

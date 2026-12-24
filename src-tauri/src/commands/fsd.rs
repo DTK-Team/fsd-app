@@ -153,6 +153,35 @@ impl AppState {
         Err(format!("Board not found: {board_id}"))
     }
 
+    fn ensure_board_record_mut<'a>(&self, guard: &'a mut HashMap<String, StoredBoardRecord>, board_id: &str) -> &'a mut StoredBoardRecord {
+        guard.entry(board_id.to_string()).or_insert_with(|| {
+            let board_dir = self.data_root.join("boards").join(board_id);
+            let now = "2026-12-24T00:00:00Z".to_string();
+            let meta = BoardMeta {
+                id: board_id.to_string(),
+                title: format!("Board {board_id}"),
+                schema_version: CURRENT_SCHEMA_VERSION,
+                app_version: env!("CARGO_PKG_VERSION").to_string(),
+                created_at: now.clone(),
+                updated_at: now,
+            };
+            let document = BoardDocument {
+                nodes: Vec::new(),
+                snapshots: Vec::new(),
+                tabs: None,
+                active_tab_id: None,
+            };
+            let doc = LoroDoc::new();
+            let _ = sync_loro_from_document(&doc, &document);
+            StoredBoardRecord {
+                meta,
+                document,
+                board_dir,
+                doc,
+            }
+        })
+    }
+
     pub fn dispatch_command_sync(
         &self,
         board_id: &str,
@@ -167,9 +196,7 @@ impl AppState {
             .try_write()
             .map_err(|_| "Board state đang bận".to_string())?;
 
-        let record = guard
-            .get_mut(board_id)
-            .ok_or_else(|| format!("Board not found: {board_id}"))?;
+        let record = self.ensure_board_record_mut(&mut guard, board_id);
 
         match command {
             fsd_contract::BoardCommand::CreateShape { node } => {
@@ -535,7 +562,13 @@ pub fn schedule_persist_board(
         }
         let _ = app.emit(
             &format!("fsd://board/{board_id}/delta"),
-            serde_json::json!({ "boardId": board_id, "source": "local" }),
+            serde_json::json!({
+                "boardId": board_id,
+                "source": "local",
+                "added": [],
+                "updated": [],
+                "removedIds": [],
+            }),
         );
     });
 }
