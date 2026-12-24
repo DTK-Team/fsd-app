@@ -1,5 +1,6 @@
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fsd_contract::{
@@ -14,7 +15,6 @@ use fsd_core::utils::save_doc_to_disk;
 use loro::{LoroDoc, LoroValue};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::Emitter;
 use tokio::sync::RwLock;
 
 #[derive(Debug, Clone)]
@@ -128,58 +128,95 @@ impl AppState {
             }
         }
 
-        let board_dir = self.data_root.join("boards").join(board_id);
-        let manifest_path = board_dir.join("manifest.json");
-        let document_path = board_dir.join("document.json");
-        if manifest_path.is_file() && document_path.is_file() {
-            let meta: BoardMeta = serde_json::from_str(
-                &std::fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
-            let document: BoardDocument = serde_json::from_str(
-                &std::fs::read_to_string(&document_path).map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?;
+        let mut guard = self
+            .boards
+            .try_write()
+            .map_err(|_| "Board state đang bận".to_string())?;
+        let record = self.ensure_board_record_mut(&mut guard, board_id)?;
 
-            return Ok(BoardSnapshot {
-                meta,
-                nodes: document.nodes,
-                snapshots: document.snapshots,
-                tabs: document.tabs,
-                active_tab_id: document.active_tab_id,
-            });
-        }
-
-        Err(format!("Board not found: {board_id}"))
+        Ok(BoardSnapshot {
+            meta: record.meta.clone(),
+            nodes: record.document.nodes.clone(),
+            snapshots: record.document.snapshots.clone(),
+            tabs: record.document.tabs.clone(),
+            active_tab_id: record.document.active_tab_id.clone(),
+        })
     }
 
-    fn ensure_board_record_mut<'a>(&self, guard: &'a mut HashMap<String, StoredBoardRecord>, board_id: &str) -> &'a mut StoredBoardRecord {
-        guard.entry(board_id.to_string()).or_insert_with(|| {
-            let board_dir = self.data_root.join("boards").join(board_id);
-            let now = "2026-12-24T00:00:00Z".to_string();
-            let meta = BoardMeta {
-                id: board_id.to_string(),
-                title: format!("Board {board_id}"),
-                schema_version: CURRENT_SCHEMA_VERSION,
-                app_version: env!("CARGO_PKG_VERSION").to_string(),
-                created_at: now.clone(),
-                updated_at: now,
+    fn ensure_board_record_mut<'a>(
+        &self,
+        guard: &'a mut HashMap<String, StoredBoardRecord>,
+        board_id: &str,
+    ) -> Result<&'a mut StoredBoardRecord, String> {
+        if !guard.contains_key(board_id) {
+            let record = match load_board_record_from_disk(&self.data_root, board_id)? {
+                Some(loaded) => loaded,
+                None => build_default_board_record(&self.data_root, board_id),
             };
-            let document = BoardDocument {
-                nodes: Vec::new(),
-                snapshots: Vec::new(),
-                tabs: None,
-                active_tab_id: None,
-            };
-            let doc = LoroDoc::new();
-            let _ = sync_loro_from_document(&doc, &document);
-            StoredBoardRecord {
-                meta,
-                document,
-                board_dir,
-                doc,
-            }
-        })
+            guard.insert(board_id.to_string(), record);
+        }
+        guard
+            .get_mut(board_id)
+            .ok_or_else(|| format!("Board not found: {board_id}"))
+    }
+
+    pub fn rename_board_sync(&self, board_id: &str, title: &str) -> Result<BoardMeta, String> {
+        if board_id.trim().is_empty() {
+            return Err("board_id không được rỗng".to_string());
+        }
+        let trimmed = title.trim();
+        let base_title = if trimmed.len() >= 4
+            && trimmed.is_char_boundary(trimmed.len() - 4)
+            && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".fsd")
+        {
+            trimmed[..trimmed.len() - 4].trim()
+        } else {
+            trimmed
+        };
+        if base_title.is_empty() {
+            return Err("Tên board không được để trống".to_string());
+        }
+
+        let mut guard = self
+            .boards
+            .try_write()
+            .map_err(|_| "Board state đang bận".to_string())?;
+        let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+        record.meta.title = base_title.to_string();
+
+        let manifest_path = record.board_dir.join("manifest.json");
+        if manifest_path.is_file() {
+            let tmp_path = record.board_dir.join("manifest.json.tmp");
+            let json = serde_json::to_string_pretty(&record.meta).map_err(|e| e.to_string())?;
+            fs::write(&tmp_path, json).map_err(|e| e.to_string())?;
+            fs::rename(&tmp_path, &manifest_path).map_err(|e| e.to_string())?;
+        }
+
+        Ok(record.meta.clone())
+    }
+
+    pub fn delete_board_sync(&self, board_id: &str) -> Result<(), String> {
+        if board_id.trim().is_empty() {
+            return Err("board_id không được rỗng".to_string());
+        }
+        if board_id.contains('/') || board_id.contains('\\') || board_id.contains("..") {
+            return Err("board_id không hợp lệ".to_string());
+        }
+
+        let mut guard = self
+            .boards
+            .try_write()
+            .map_err(|_| "Board state đang bận".to_string())?;
+        let board_dir = guard
+            .remove(board_id)
+            .map(|r| r.board_dir)
+            .unwrap_or_else(|| self.data_root.join("boards").join(board_id));
+        drop(guard);
+
+        if board_dir.is_dir() {
+            fs::remove_dir_all(&board_dir).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     pub fn dispatch_command_sync(
@@ -187,6 +224,15 @@ impl AppState {
         board_id: &str,
         command: fsd_contract::BoardCommand,
     ) -> Result<BoardSnapshot, String> {
+        let (snapshot, _) = self.dispatch_command_with_delta(board_id, command)?;
+        Ok(snapshot)
+    }
+
+    pub fn dispatch_command_with_delta(
+        &self,
+        board_id: &str,
+        command: fsd_contract::BoardCommand,
+    ) -> Result<(BoardSnapshot, fsd_contract::BoardDelta), String> {
         if board_id.trim().is_empty() {
             return Err("board_id không được rỗng".to_string());
         }
@@ -196,13 +242,16 @@ impl AppState {
             .try_write()
             .map_err(|_| "Board state đang bận".to_string())?;
 
-        let record = self.ensure_board_record_mut(&mut guard, board_id);
+        let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+        let mut delta = fsd_contract::BoardDelta::default();
 
         match command {
             fsd_contract::BoardCommand::CreateShape { node } => {
                 if let Some(existing) = record.document.nodes.iter_mut().find(|n| n.id == node.id) {
-                    *existing = node;
+                    *existing = node.clone();
+                    delta.updated.push(node);
                 } else {
+                    delta.added.push(node.clone());
                     record.document.nodes.push(node);
                 }
             }
@@ -214,6 +263,7 @@ impl AppState {
                         node.width = t.width;
                         node.height = t.height;
                         node.rotation = t.rotation;
+                        delta.updated.push(node.clone());
                     }
                 }
             }
@@ -308,14 +358,23 @@ impl AppState {
                             node.style.opacity = v;
                         }
                     }
+                    delta.updated.push(node.clone());
                 }
             }
             fsd_contract::BoardCommand::DeleteShapes { ids } => {
-                record.document.nodes.retain(|n| !ids.contains(&n.id));
+                record.document.nodes.retain(|n| {
+                    if ids.contains(&n.id) {
+                        delta.removed_ids.push(n.id.clone());
+                        false
+                    } else {
+                        true
+                    }
+                });
             }
             fsd_contract::BoardCommand::ReorderLayer { id, z_index } => {
                 if let Some(node) = record.document.nodes.iter_mut().find(|n| n.id == id) {
                     node.z_index = z_index;
+                    delta.updated.push(node.clone());
                 }
             }
             fsd_contract::BoardCommand::Group { ids, group_id } => {
@@ -323,6 +382,7 @@ impl AppState {
                 for node in &mut record.document.nodes {
                     if ids.contains(&node.id) {
                         node.group_id = Some(gid.clone());
+                        delta.updated.push(node.clone());
                     }
                 }
             }
@@ -330,18 +390,27 @@ impl AppState {
                 for node in &mut record.document.nodes {
                     if node.group_id.as_deref() == Some(group_id.as_str()) {
                         node.group_id = None;
+                        delta.updated.push(node.clone());
                     }
                 }
             }
         }
 
-        Ok(BoardSnapshot {
+        let has_changes = !delta.added.is_empty()
+            || !delta.updated.is_empty()
+            || !delta.removed_ids.is_empty();
+        if has_changes {
+            let _ = sync_loro_from_document(&record.doc, &record.document);
+        }
+
+        let snapshot = BoardSnapshot {
             meta: record.meta.clone(),
             nodes: record.document.nodes.clone(),
             snapshots: record.document.snapshots.clone(),
             tabs: record.document.tabs.clone(),
             active_tab_id: record.document.active_tab_id.clone(),
-        })
+        };
+        Ok((snapshot, delta))
     }
 
     pub async fn build_fsd_bundle(&self, board_id: &str) -> Result<FsdBundle, ArchiveError> {
@@ -378,6 +447,61 @@ impl AppState {
 
         Err(ArchiveError::Io(format!("Board not found: {board_id}")))
     }
+}
+
+fn build_default_board_record(data_root: &Path, board_id: &str) -> StoredBoardRecord {
+    let board_dir = data_root.join("boards").join(board_id);
+    let now = "2026-12-24T00:00:00Z".to_string();
+    let meta = BoardMeta {
+        id: board_id.to_string(),
+        title: format!("Board {board_id}"),
+        schema_version: CURRENT_SCHEMA_VERSION,
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        created_at: now.clone(),
+        updated_at: now,
+    };
+    let document = BoardDocument {
+        nodes: Vec::new(),
+        snapshots: Vec::new(),
+        tabs: None,
+        active_tab_id: None,
+    };
+    let doc = LoroDoc::new();
+    let _ = sync_loro_from_document(&doc, &document);
+    StoredBoardRecord {
+        meta,
+        document,
+        board_dir,
+        doc,
+    }
+}
+
+fn load_board_record_from_disk(
+    data_root: &Path,
+    board_id: &str,
+) -> Result<Option<StoredBoardRecord>, String> {
+    let board_dir = data_root.join("boards").join(board_id);
+    let manifest_path = board_dir.join("manifest.json");
+    let document_path = board_dir.join("document.json");
+    if !(manifest_path.is_file() && document_path.is_file()) {
+        return Ok(None);
+    }
+
+    let meta: BoardMeta =
+        serde_json::from_str(&fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+    let document: BoardDocument =
+        serde_json::from_str(&fs::read_to_string(&document_path).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+
+    let doc = LoroDoc::new();
+    sync_loro_from_document(&doc, &document)?;
+    Ok(Some(StoredBoardRecord {
+        meta,
+        document,
+        board_dir,
+        doc,
+    }))
 }
 
 impl Default for AppState {
@@ -547,28 +671,179 @@ fn sync_loro_from_document(doc: &LoroDoc, document: &BoardDocument) -> Result<()
 
 // Ghi snapshot ra đĩa ngoài RwLock để tránh giữ lock xuyên suốt I/O.
 #[allow(dead_code)]
-pub fn schedule_persist_board(
-    app: &tauri::AppHandle,
-    board_id: String,
-    board_dir: PathBuf,
-    doc: LoroDoc,
-) {
+pub fn schedule_persist_board(board_id: String, board_dir: PathBuf, doc: LoroDoc) {
     let loro_path = board_dir.join("document.loro");
-    let app = app.clone();
     tauri::async_runtime::spawn(async move {
         if let Err(err) = save_doc_to_disk(&doc, &loro_path).await {
             eprintln!("[fsd] lưu Loro thất bại ({board_id}): {err}");
-            return;
         }
-        let _ = app.emit(
-            &format!("fsd://board/{board_id}/delta"),
-            serde_json::json!({
-                "boardId": board_id,
-                "source": "local",
-                "added": [],
-                "updated": [],
-                "removedIds": [],
-            }),
-        );
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fsd_contract::{BoardCommand, ShapeKind, ShapeNode, ShapeStyle, ShapeTransform};
+
+    fn sample_node(id: &str, x: f64, y: f64) -> ShapeNode {
+        ShapeNode {
+            id: id.to_string(),
+            kind: ShapeKind::Rect,
+            x,
+            y,
+            width: 160.0,
+            height: 100.0,
+            rotation: 0.0,
+            z_index: 0,
+            style: ShapeStyle {
+                fill: Some("#FFFFFF".to_string()),
+                gradient_enabled: false,
+                gradient_direction: None,
+                gradient_color: None,
+                stroke: Some("#18181B".to_string()),
+                stroke_style: None,
+                stroke_width: 1.0,
+                border_radius: 0.0,
+                shadow: false,
+                shadow_direction: None,
+                sketch: false,
+                font_family: None,
+                font_size: 14.0,
+                font_bold: false,
+                font_italic: false,
+                text_underline: false,
+                text_strikethrough: false,
+                text_align: None,
+                vertical_align: None,
+                word_wrap: None,
+                color: Some("#18181B".to_string()),
+                text_bg_color: None,
+                text_border_color: None,
+                flip_h: false,
+                flip_v: false,
+                opacity: 1.0,
+            },
+            locked: false,
+            visible: true,
+            group_id: None,
+            name: format!("Rect {id}"),
+            text: None,
+            asset_ref: None,
+        }
+    }
+
+    #[test]
+    fn dispatch_command_with_delta_reports_changes_and_syncs_loro() {
+        let state = AppState::new(std::env::temp_dir().join("fsd-test-delta"));
+        let node = sample_node("n1", 10.0, 20.0);
+
+        let (snap, delta) = state
+            .dispatch_command_with_delta(
+                "1",
+                BoardCommand::CreateShape { node: node.clone() },
+            )
+            .expect("create should succeed");
+        assert_eq!(snap.nodes.len(), 1);
+        assert_eq!(delta.added, vec![node.clone()]);
+        assert!(delta.updated.is_empty());
+        assert!(delta.removed_ids.is_empty());
+
+        let loro_doc = state
+            .boards
+            .try_read()
+            .expect("read lock")
+            .get("1")
+            .expect("board 1")
+            .doc
+            .clone();
+        let deep = loro_doc.get_map("document").get_deep_value();
+        let json = serde_json::to_value(deep).expect("serialize loro");
+        assert!(json["payload"]["nodes"].as_array().is_some_and(|a| a.len() == 1));
+
+        let (_, tx_delta) = state
+            .dispatch_command_with_delta(
+                "1",
+                BoardCommand::CommitTransform {
+                    transforms: vec![ShapeTransform {
+                        id: "n1".to_string(),
+                        x: 50.0,
+                        y: 60.0,
+                        width: 200.0,
+                        height: 120.0,
+                        rotation: 0.0,
+                    }],
+                },
+            )
+            .expect("transform should succeed");
+        assert!(tx_delta.added.is_empty());
+        assert_eq!(tx_delta.updated.len(), 1);
+        assert_eq!(tx_delta.updated[0].x, 50.0);
+
+        let (after_del, del_delta) = state
+            .dispatch_command_with_delta(
+                "1",
+                BoardCommand::DeleteShapes {
+                    ids: vec!["n1".to_string(), "missing".to_string()],
+                },
+            )
+            .expect("delete should succeed");
+        assert!(after_del.nodes.is_empty());
+        assert_eq!(del_delta.removed_ids, vec!["n1".to_string()]);
+    }
+
+    #[test]
+    fn rename_board_sync_trims_suffix_and_updates_manifest() {
+        let root = std::env::temp_dir().join("fsd-test-rename");
+        let _ = fs::remove_dir_all(&root);
+        let board_dir = root.join("boards").join("1");
+        fs::create_dir_all(&board_dir).expect("create board dir");
+
+        let state = AppState::new(root.clone());
+        let initial = state.open_board_sync("1").expect("open default");
+        fs::write(
+            board_dir.join("manifest.json"),
+            serde_json::to_string(&initial.meta).expect("serialize meta"),
+        )
+        .expect("write manifest");
+
+        assert!(state.rename_board_sync("1", "   .fsd  ").is_err());
+
+        let renamed = state
+            .rename_board_sync("1", "  Checkout Flow.fsd  ")
+            .expect("rename should succeed");
+        assert_eq!(renamed.title, "Checkout Flow");
+
+        let disk_raw = fs::read_to_string(board_dir.join("manifest.json")).expect("read manifest");
+        let disk_meta: BoardMeta = serde_json::from_str(&disk_raw).expect("parse manifest");
+        assert_eq!(disk_meta.title, "Checkout Flow");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delete_board_sync_removes_state_and_disk_and_guards_traversal() {
+        let root = std::env::temp_dir().join("fsd-test-delete");
+        let _ = fs::remove_dir_all(&root);
+        let board_dir = root.join("boards").join("b1");
+        fs::create_dir_all(&board_dir).expect("create board dir");
+
+        let state = AppState::new(root.clone());
+        let initial = state.open_board_sync("b1").expect("open default");
+        fs::write(
+            board_dir.join("manifest.json"),
+            serde_json::to_string(&initial.meta).expect("serialize meta"),
+        )
+        .expect("write manifest");
+
+        assert!(state.delete_board_sync("../escape").is_err());
+        assert!(state.delete_board_sync("a/b").is_err());
+
+        state.delete_board_sync("b1").expect("delete should succeed");
+        assert!(!board_dir.exists());
+        assert!(!state.boards.try_read().expect("read").contains_key("b1"));
+
+        let _ = fs::remove_dir_all(&root);
+    }
+}
+
+

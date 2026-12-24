@@ -2,14 +2,17 @@
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { toast } from "vue-sonner";
 import type { BoardMeta, EphemeralPayload, ShapeKind } from "@drawteam/contract";
-import type { BackendAdapter } from "../adapters/backendAdapter";
+import type { BackendAdapter, RoomPeerPresence } from "../adapters/backendAdapter";
 import {
   formatFsdErrorMessage,
   notifyMissingAssets,
   resolveAccessRoleLabel,
 } from "../lib/fsdArchiveUi";
 import CanvasStage from "../components/canvas/CanvasStage.vue";
-import AppTopbar, { type EditorDocTab } from "../components/layout/AppTopbar.vue";
+import AppTopbar, {
+  type CollaboratorAvatar,
+  type EditorDocTab,
+} from "../components/layout/AppTopbar.vue";
 import LeftSidebar from "../components/layout/LeftSidebar.vue";
 import RightSidebar from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
@@ -35,10 +38,60 @@ const rightCollapsed = ref(false);
 const canEdit = ref(true);
 const exportingArchive = ref(false);
 const selectedIds = ref<string[]>([]);
+const PEER_COLORS = ["#10b981", "#7c3aed", "#d97706", "#2563eb", "#db2777", "#0891b2"] as const;
+
+function peerColor(peerId: string): string {
+  if (peerId === "local") return "#18181b";
+  let hash = 0;
+  for (let i = 0; i < peerId.length; i += 1) {
+    hash = (hash * 31 + peerId.charCodeAt(i)) >>> 0;
+  }
+  return PEER_COLORS[hash % PEER_COLORS.length];
+}
+
+function peerInitials(displayName: string, peerId: string): string {
+  const source = (displayName.trim() || peerId.trim() || "?").replace(/[^a-zA-Z0-9\p{L}\s]/gu, "");
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase() || "?";
+}
+
+const roomPeers = ref<RoomPeerPresence[]>([]);
 const remoteCursors = ref<Record<string, EphemeralPayload>>({});
 let unsubscribeEphemeral: (() => void) | null = null;
+let unsubscribeRoomState: (() => void) | null = null;
 let lastCursorSentAt = 0;
 const CURSOR_THROTTLE_MS = 50;
+
+const collaborators = computed<CollaboratorAvatar[]>(() => {
+  const seen = new Set<string>();
+  const list: CollaboratorAvatar[] = [];
+  for (const peer of roomPeers.value) {
+    if (!peer.online || seen.has(peer.peerId)) continue;
+    seen.add(peer.peerId);
+    const label = peer.displayName.trim() || peer.peerId;
+    list.push({
+      id: peer.peerId,
+      initials: peerInitials(label, peer.peerId),
+      name: label,
+      color: peerColor(peer.peerId),
+    });
+  }
+  for (const payload of Object.values(remoteCursors.value)) {
+    if (!payload.peerId || seen.has(payload.peerId)) continue;
+    seen.add(payload.peerId);
+    const label = payload.peerName.trim() || payload.peerId;
+    list.push({
+      id: payload.peerId,
+      initials: peerInitials(label, payload.peerId),
+      name: label,
+      color: peerColor(payload.peerId),
+    });
+  }
+  return list;
+});
 
 const tabs = ref<EditorDocTab[]>([
   { id: props.board.id, title: formatDocTitle(props.board.title), dirty: false },
@@ -142,6 +195,27 @@ function handleCloseTab(tabId: string) {
   }
 }
 
+async function handleRenameTab(tabId: string, newTitle: string) {
+  if (!canEdit.value) {
+    toast.warning("Bạn chỉ có quyền xem trong phòng này.");
+    return;
+  }
+  const cleanTitle = newTitle.trim().replace(/\.fsd$/i, "").trim();
+  if (!cleanTitle) return;
+  const target = tabs.value.find((t) => t.id === tabId);
+  if (!target) return;
+  const previousTitle = target.title;
+  target.title = formatDocTitle(cleanTitle);
+  if (!props.adapter.renameBoard) return;
+  try {
+    const meta = await props.adapter.renameBoard(tabId, cleanTitle);
+    target.title = formatDocTitle(meta.title);
+  } catch (err: unknown) {
+    target.title = previousTitle;
+    toast.error(formatFsdErrorMessage(err, "Không thể đổi tên tệp."));
+  }
+}
+
 function handleNewTab() {
   if (!canEdit.value) return;
   const existingNames = new Set(tabs.value.map((t) => t.title.toLowerCase()));
@@ -171,23 +245,63 @@ async function handleShare() {
   try {
     const joinCode = await props.adapter.createRoomInvite(activeBoardId.value);
     await navigator.clipboard?.writeText(joinCode).catch(() => undefined);
+    await loadRoomPeers(activeBoardId.value);
     toast.success(`Đã tạo joinCode phòng: ${joinCode}`);
   } catch (err: unknown) {
     toast.error(formatFsdErrorMessage(err, "Không thể tạo mã mời P2P."));
   }
 }
 
+async function loadRoomPeers(boardId: string): Promise<void> {
+  if (!props.adapter.getRoomShareState) {
+    roomPeers.value = [];
+    return;
+  }
+  try {
+    const state = await props.adapter.getRoomShareState(boardId);
+    if (activeBoardId.value === boardId) {
+      roomPeers.value = state.peers;
+    }
+  } catch {
+    // Giữ nguyên danh sách hiện tại nếu backend chưa sẵn sàng phòng P2P.
+  }
+}
+
 async function bindEphemeralCursors(boardId: string): Promise<void> {
   unsubscribeEphemeral?.();
   unsubscribeEphemeral = null;
+  unsubscribeRoomState?.();
+  unsubscribeRoomState = null;
   remoteCursors.value = {};
-  unsubscribeEphemeral = await props.adapter.subscribeEphemeral(boardId, (payload) => {
-    if (!payload.cursor) return;
+  roomPeers.value = [];
+  await loadRoomPeers(boardId);
+  if (activeBoardId.value !== boardId) return;
+  if (props.adapter.subscribeRoomState) {
+    const unsubRoom = await props.adapter
+      .subscribeRoomState(boardId, (state) => {
+        if (activeBoardId.value === boardId) {
+          roomPeers.value = state.peers;
+        }
+      })
+      .catch(() => null);
+    if (activeBoardId.value !== boardId) {
+      unsubRoom?.();
+      return;
+    }
+    unsubscribeRoomState = unsubRoom;
+  }
+  const unsubEphemeral = await props.adapter.subscribeEphemeral(boardId, (payload) => {
+    if (!payload.cursor || activeBoardId.value !== boardId) return;
     remoteCursors.value = {
       ...remoteCursors.value,
       [payload.peerId]: payload,
     };
   });
+  if (activeBoardId.value !== boardId) {
+    unsubEphemeral();
+    return;
+  }
+  unsubscribeEphemeral = unsubEphemeral;
 }
 
 function handlePointerMove(e: PointerEvent): void {
@@ -218,17 +332,25 @@ function onKeyDown(e: KeyboardEvent) {
   }
 }
 
+watch(activeBoardId, (nextId) => {
+  void bindEphemeralCursors(nextId);
+});
+
 onMounted(() => {
   window.addEventListener("keydown", onKeyDown);
   void syncBoardAccessOnOpen(props.board.id);
-  void bindEphemeralCursors(props.board.id);
+  void bindEphemeralCursors(activeBoardId.value);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeyDown);
   unsubscribeEphemeral?.();
   unsubscribeEphemeral = null;
+  unsubscribeRoomState?.();
+  unsubscribeRoomState = null;
 });
+
+defineExpose({ save: handleSave });
 </script>
 
 <template>
@@ -239,11 +361,13 @@ onBeforeUnmount(() => {
       :left-collapsed="leftCollapsed"
       :right-collapsed="rightCollapsed"
       :can-edit="canEdit"
+      :collaborators="collaborators"
       @go-home="emit('go-home')"
       @toggle-left="leftCollapsed = !leftCollapsed"
       @toggle-right="rightCollapsed = !rightCollapsed"
       @select-tab="handleSelectTab"
       @close-tab="handleCloseTab"
+      @rename-tab="handleRenameTab"
       @new-tab="handleNewTab"
       @share="handleShare"
       @export="handleExport"

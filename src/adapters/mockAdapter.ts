@@ -117,6 +117,25 @@ export class MockAdapter implements BackendAdapter {
     return existing;
   }
 
+  async renameBoard(boardId: string, title: string): Promise<BoardMeta> {
+    const clean = title.trim().replace(/\.fsd$/i, "").trim();
+    if (!clean) {
+      throw new Error("Tên board không được để trống");
+    }
+    const existing = await this.openBoard(boardId);
+    const nextMeta: BoardMeta = {
+      ...existing.meta,
+      title: clean,
+      updatedAt: new Date().toISOString(),
+    };
+    this.snapshots.set(boardId, { ...existing, meta: nextMeta });
+    return nextMeta;
+  }
+
+  async deleteBoard(boardId: string): Promise<void> {
+    this.snapshots.delete(boardId);
+  }
+
   async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
     const current = await this.openBoard(boardId);
     const nextNodes = applyCommand(current.nodes, command);

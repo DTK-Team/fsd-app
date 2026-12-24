@@ -10,6 +10,7 @@ import type {
 
 export type BoardDeltaListener = (delta: BoardDelta) => void;
 export type EphemeralListener = (payload: EphemeralPayload) => void;
+export type FileMenuAction = "new" | "open" | "save" | "close";
 export type Unsubscribe = () => void;
 
 export interface RoomPeerPresence {
@@ -29,9 +30,16 @@ export interface BackendAdapter {
   readonly mode: "tauri" | "mock";
   listBoards(): Promise<BoardMeta[]>;
   openBoard(boardId: string): Promise<BoardSnapshot>;
+  renameBoard?(boardId: string, title: string): Promise<BoardMeta>;
+  deleteBoard?(boardId: string): Promise<void>;
   dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot>;
   subscribeDelta(boardId: string, listener: BoardDeltaListener): Promise<Unsubscribe>;
   subscribeEphemeral(boardId: string, listener: EphemeralListener): Promise<Unsubscribe>;
+  subscribeRoomState?(
+    boardId: string,
+    listener: (state: RoomShareState) => void
+  ): Promise<Unsubscribe>;
+  subscribeFileMenu?(listener: (action: FileMenuAction) => void): Promise<Unsubscribe>;
   exportFsdArchive?(boardId: string, destPath: string): Promise<void>;
   openFsdArchive?(archivePath: string): Promise<OpenFsdResult>;
   saveBoardSnapshot?(boardId: string): Promise<void>;

@@ -82,6 +82,25 @@ export class PersistedMockAdapter implements BackendAdapter {
     return this.inner.openBoard(boardId);
   }
 
+  async renameBoard(boardId: string, title: string): Promise<BoardMeta> {
+    const meta = await this.inner.renameBoard(boardId, title);
+    const snapshot = await this.inner.openBoard(boardId);
+    saveSnapshot(snapshot);
+    return meta;
+  }
+
+  async deleteBoard(boardId: string): Promise<void> {
+    await this.inner.deleteBoard(boardId);
+    try {
+      const saved = loadSnapshot();
+      if (saved?.meta.id === boardId) {
+        localStorage.removeItem(STORAGE_KEY);
+      }
+    } catch {
+      // Bỏ qua khi localStorage bị chặn.
+    }
+  }
+
   async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
     const snapshot = await this.inner.dispatchCommand(boardId, command);
     saveSnapshot(snapshot);

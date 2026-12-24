@@ -57,7 +57,8 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
   }
 
   async function dispatch(command: BoardCommand) {
-    await adapter.dispatchCommand(boardId, command);
+    const snapshot = await adapter.dispatchCommand(boardId, command);
+    if (snapshot) applySnapshot(snapshot);
   }
 
   return { nodes, sorted, open, close, dispatch, patchZIndex };

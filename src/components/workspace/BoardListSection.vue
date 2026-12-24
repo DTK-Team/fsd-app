@@ -7,6 +7,7 @@ import {
   MoreHorizontal,
   Plus,
   RefreshCw,
+  Trash2,
 } from "lucide-vue-next";
 import type {
   WorkspaceBoardItem,
@@ -27,6 +28,7 @@ defineProps<{
 const emit = defineEmits<{
   (e: "retry"): void;
   (e: "open-board", item: WorkspaceBoardItem): void;
+  (e: "delete-board", item: WorkspaceBoardItem): void;
   (e: "create-team-board", groupName: string): void;
   (e: "open-access", groupName: string): void;
 }>();
@@ -162,9 +164,20 @@ function toggleSpaceCollapse(groupName: string): void {
             </div>
             <div class="board-foot">
               <span>{{ item.spaceLabel }}</span>
-              <span class="peer live">
-                <span class="peer-dot" />
-                {{ item.peersOnline }} online
+              <span class="card-foot-right">
+                <span class="peer live">
+                  <span class="peer-dot" />
+                  {{ item.peersOnline }} online
+                </span>
+                <button
+                  type="button"
+                  class="delete-btn"
+                  :title="`Xóa ${displayName(item.name)}`"
+                  :aria-label="`Xóa ${displayName(item.name)}`"
+                  @click.stop="emit('delete-board', item)"
+                >
+                  <Trash2 class="h-3.5 w-3.5" />
+                </button>
               </span>
             </div>
           </div>
@@ -196,6 +209,15 @@ function toggleSpaceCollapse(groupName: string): void {
               <span class="peer-dot" />
               {{ item.peersOnline }} online
             </span>
+            <button
+              type="button"
+              class="delete-btn"
+              :title="`Xóa ${displayName(item.name)}`"
+              :aria-label="`Xóa ${displayName(item.name)}`"
+              @click.stop="emit('delete-board', item)"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+            </button>
           </span>
         </div>
       </div>
@@ -211,6 +233,7 @@ function toggleSpaceCollapse(groupName: string): void {
           <th>Quyền</th>
           <th>Peer online</th>
           <th>Cập nhật</th>
+          <th class="action-col" aria-label="Thao tác" />
         </tr>
       </thead>
       <tbody>
@@ -249,6 +272,17 @@ function toggleSpaceCollapse(groupName: string): void {
             </span>
           </td>
           <td class="updated-cell">{{ formatDateTime(item.updatedAt) }}</td>
+          <td class="action-col">
+            <button
+              type="button"
+              class="delete-btn"
+              :title="`Xóa ${displayName(item.name)}`"
+              :aria-label="`Xóa ${displayName(item.name)}`"
+              @click.stop="emit('delete-board', item)"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+            </button>
+          </td>
         </tr>
       </tbody>
     </table>
@@ -283,13 +317,24 @@ function toggleSpaceCollapse(groupName: string): void {
         </div>
         <div class="board-foot">
           <span>{{ item.spaceLabel }}</span>
-          <span v-if="item.space === 'solo'" class="peer">
-            <span class="peer-dot" />
-            Local
-          </span>
-          <span v-else class="peer live">
-            <span class="peer-dot" />
-            {{ item.peersOnline }} online
+          <span class="card-foot-right">
+            <span v-if="item.space === 'solo'" class="peer">
+              <span class="peer-dot" />
+              Local
+            </span>
+            <span v-else class="peer live">
+              <span class="peer-dot" />
+              {{ item.peersOnline }} online
+            </span>
+            <button
+              type="button"
+              class="delete-btn"
+              :title="`Xóa ${displayName(item.name)}`"
+              :aria-label="`Xóa ${displayName(item.name)}`"
+              @click.stop="emit('delete-board', item)"
+            >
+              <Trash2 class="h-3.5 w-3.5" />
+            </button>
           </span>
         </div>
       </div>
@@ -578,6 +623,40 @@ tbody tr:hover {
   color: var(--text-secondary);
   font-size: 12.5px;
   font-variant-numeric: tabular-nums;
+}
+
+.action-col {
+  width: 48px;
+  text-align: right;
+  padding-right: 12px;
+}
+
+.card-foot-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.delete-btn {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.delete-btn:hover {
+  background: var(--danger-soft);
+  color: var(--danger);
 }
 
 .grid-view {

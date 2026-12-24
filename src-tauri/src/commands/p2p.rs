@@ -143,39 +143,58 @@ pub fn spawn_core_event_forwarder(
                 ),
                 CoreEvent::PeerJoined { topic_id, peer_id } => {
                     let hex = FSDCore::topic_id_to_hex(topic_id);
+                    let mut updates = Vec::new();
                     let mut guard = room_state.rooms_by_board.write().await;
-                    for entry in guard.values_mut().filter(|e| e.topic_hex == hex) {
+                    for (board_id, entry) in guard.iter_mut().filter(|(_, e)| e.topic_hex == hex) {
                         let id = peer_id.to_string();
-                        entry.peers.entry(id.clone()).or_insert(RoomPeerPresence {
+                        let peer_entry = entry.peers.entry(id.clone()).or_insert(RoomPeerPresence {
                             peer_id: id,
                             display_name: peer_id.to_string(),
                             role: BoardAccessRole::CanView,
                             online: true,
                         });
+                        peer_entry.online = true;
+                        updates.push((board_id.clone(), build_share_state(board_id, Some(entry))));
+                    }
+                    drop(guard);
+                    for (board_id, state) in updates {
+                        let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
                     }
                     (hex, None)
                 }
                 CoreEvent::PeerLeft { topic_id, peer_id } => {
                     let hex = FSDCore::topic_id_to_hex(topic_id);
+                    let mut updates = Vec::new();
                     let mut guard = room_state.rooms_by_board.write().await;
-                    for entry in guard.values_mut().filter(|e| e.topic_hex == hex) {
+                    for (board_id, entry) in guard.iter_mut().filter(|(_, e)| e.topic_hex == hex) {
                         if let Some(peer) = entry.peers.get_mut(&peer_id.to_string()) {
                             peer.online = false;
                         }
+                        updates.push((board_id.clone(), build_share_state(board_id, Some(entry))));
+                    }
+                    drop(guard);
+                    for (board_id, state) in updates {
+                        let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
                     }
                     (hex, None)
                 }
                 CoreEvent::RoleChanged { topic_id, peer_id, new_role } => {
                     let hex = FSDCore::topic_id_to_hex(topic_id);
                     let access = map_room_role_to_access(*new_role);
+                    let mut updates = Vec::new();
                     let mut guard = room_state.rooms_by_board.write().await;
-                    for entry in guard.values_mut().filter(|e| e.topic_hex == hex) {
+                    for (board_id, entry) in guard.iter_mut().filter(|(_, e)| e.topic_hex == hex) {
                         if let Some(peer) = entry.peers.get_mut(peer_id) {
                             peer.role = access;
                         }
                         if peer_id == "local" {
                             entry.local_role = access;
                         }
+                        updates.push((board_id.clone(), build_share_state(board_id, Some(entry))));
+                    }
+                    drop(guard);
+                    for (board_id, state) in updates {
+                        let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
                     }
                     (hex, None)
                 }
@@ -366,6 +385,7 @@ pub async fn set_p2p_peer_role(
     let guard = room_state.rooms_by_board.read().await;
     let state = build_share_state(&board_id, guard.get(&board_id));
     drop(guard);
+    let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
     let _ = app.emit(
         &format!("fsd://board/{board_id}/delta"),
         serde_json::json!({ "boardId": board_id, "source": "local" }),

@@ -11,6 +11,7 @@ import type {
   BackendAdapter,
   BoardDeltaListener,
   EphemeralListener,
+  FileMenuAction,
   RoomShareState,
   Unsubscribe,
 } from "./backendAdapter";
@@ -70,6 +71,14 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<BoardSnapshot>("open_board", { boardId });
   }
 
+  async renameBoard(boardId: string, title: string): Promise<BoardMeta> {
+    return getTauriInvoke()<BoardMeta>("rename_board", { boardId, title });
+  }
+
+  async deleteBoard(boardId: string): Promise<void> {
+    await getTauriInvoke()<void>("delete_board", { boardId });
+  }
+
   async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
     return getTauriInvoke()<BoardSnapshot>("dispatch_command", { boardId, command });
   }
@@ -80,6 +89,17 @@ export class TauriAdapter implements BackendAdapter {
 
   async subscribeEphemeral(boardId: string, listener: EphemeralListener): Promise<Unsubscribe> {
     return listenTauriEvent<EphemeralPayload>(`fsd://board/${boardId}/ephemeral`, listener);
+  }
+
+  async subscribeRoomState(
+    boardId: string,
+    listener: (state: RoomShareState) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<RoomShareState>(`fsd://board/${boardId}/peers`, listener);
+  }
+
+  async subscribeFileMenu(listener: (action: FileMenuAction) => void): Promise<Unsubscribe> {
+    return listenTauriEvent<FileMenuAction>("fsd://menu/file", listener);
   }
 
   async exportFsdArchive(boardId: string, destPath: string): Promise<void> {

@@ -274,6 +274,7 @@ function getFilterTooltip(filter: WorkspaceFilter): string {
 }
 
 .page-head {
+  padding: 20px 28px 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -361,6 +362,7 @@ function getFilterTooltip(filter: WorkspaceFilter): string {
   }
 
   .page-head {
+    padding: 16px 16px 0;
     flex-direction: column;
     align-items: flex-start;
   }
