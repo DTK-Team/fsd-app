@@ -1,4 +1,5 @@
 import type {
+  BoardAccessRole,
   BoardCommand,
   BoardDelta,
   BoardMeta,
@@ -10,6 +11,7 @@ import type {
   BackendAdapter,
   BoardDeltaListener,
   EphemeralListener,
+  RoomShareState,
   Unsubscribe,
 } from "./backendAdapter";
 
@@ -85,5 +87,29 @@ export class TauriAdapter implements BackendAdapter {
 
   async openFsdArchive(archivePath: string): Promise<OpenFsdResult> {
     return getTauriInvoke()<OpenFsdResult>("open_fsd_archive", { archivePath });
+  }
+
+  async createRoomInvite(boardId: string): Promise<string> {
+    return getTauriInvoke()<string>("create_p2p_invite", { boardId });
+  }
+
+  async joinRoom(boardId: string, joinCode: string): Promise<void> {
+    await getTauriInvoke()<void>("join_p2p_room", { boardId, joinCode });
+  }
+
+  async publishCursor(boardId: string, payload: EphemeralPayload): Promise<void> {
+    await getTauriInvoke()<void>("update_p2p_cursor", { boardId, payload });
+  }
+
+  async getRoomShareState(boardId: string): Promise<RoomShareState> {
+    return getTauriInvoke()<RoomShareState>("get_p2p_room_state", { boardId });
+  }
+
+  async setPeerRole(
+    boardId: string,
+    peerId: string,
+    role: BoardAccessRole
+  ): Promise<RoomShareState> {
+    return getTauriInvoke()<RoomShareState>("set_p2p_peer_role", { boardId, peerId, role });
   }
 }

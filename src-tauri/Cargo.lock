@@ -1137,6 +1137,7 @@ version = "0.1.0"
 dependencies = [
  "FSD_Core",
  "fsd-contract",
+ "loro",
  "serde",
  "serde_json",
  "specta",

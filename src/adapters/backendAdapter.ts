@@ -1,4 +1,5 @@
 import type {
+  BoardAccessRole,
   BoardCommand,
   BoardDelta,
   BoardMeta,
@@ -11,6 +12,19 @@ export type BoardDeltaListener = (delta: BoardDelta) => void;
 export type EphemeralListener = (payload: EphemeralPayload) => void;
 export type Unsubscribe = () => void;
 
+export interface RoomPeerPresence {
+  peerId: string;
+  displayName: string;
+  role: BoardAccessRole;
+  online: boolean;
+}
+
+export interface RoomShareState {
+  joinCode: string;
+  role: BoardAccessRole;
+  peers: RoomPeerPresence[];
+}
+
 export interface BackendAdapter {
   readonly mode: "tauri" | "mock";
   listBoards(): Promise<BoardMeta[]>;
@@ -20,4 +34,10 @@ export interface BackendAdapter {
   subscribeEphemeral(boardId: string, listener: EphemeralListener): Promise<Unsubscribe>;
   exportFsdArchive?(boardId: string, destPath: string): Promise<void>;
   openFsdArchive?(archivePath: string): Promise<OpenFsdResult>;
+  saveBoardSnapshot?(boardId: string): Promise<void>;
+  createRoomInvite?(boardId: string): Promise<string>;
+  joinRoom?(boardId: string, joinCode: string): Promise<void>;
+  publishCursor?(boardId: string, payload: EphemeralPayload): Promise<void>;
+  getRoomShareState?(boardId: string): Promise<RoomShareState>;
+  setPeerRole?(boardId: string, peerId: string, role: BoardAccessRole): Promise<RoomShareState>;
 }

@@ -112,6 +112,22 @@ impl FSDCore {
         })
     }
 
+    pub fn topic_id_to_hex(topic_id: &TopicId) -> String {
+        topic_id.as_bytes().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    pub fn parse_topic_id_hex(raw: &str) -> anyhow::Result<TopicId> {
+        let hex_part = raw.rsplit(':').next().unwrap_or(raw).trim();
+        if hex_part.len() != 64 || !hex_part.bytes().all(|b| b.is_ascii_hexdigit()) {
+            anyhow::bail!("invalid TopicId hex");
+        }
+        let mut bytes = [0u8; 32];
+        for (i, slot) in bytes.iter_mut().enumerate() {
+            *slot = u8::from_str_radix(&hex_part[i * 2..i * 2 + 2], 16)?;
+        }
+        Ok(TopicId::from_bytes(bytes))
+    }
+
     /// Tạo phòng mới: sinh TopicId ngẫu nhiên rồi tái sử dụng thẳng open_room
     pub async fn create_room(
         &self,

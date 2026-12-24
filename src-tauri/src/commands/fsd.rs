@@ -10,8 +10,11 @@ use fsd_core::utils::fsd_archive::{
     collect_referenced_assets, extract_fsd_zip_staged, write_fsd_zip_atomic, ArchiveError,
     ImportError,
 };
+use fsd_core::utils::save_doc_to_disk;
+use loro::{LoroDoc, LoroValue};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tauri::Emitter;
 use tokio::sync::RwLock;
 
 #[derive(Debug, Clone)]
@@ -38,6 +41,7 @@ pub struct StoredBoardRecord {
     pub meta: BoardMeta,
     pub document: BoardDocument,
     pub board_dir: PathBuf,
+    pub doc: LoroDoc,
 }
 
 #[derive(Debug, Clone)]
@@ -64,6 +68,8 @@ impl AppState {
 
     pub async fn upsert_board(&self, meta: BoardMeta, document: BoardDocument) -> PathBuf {
         let board_dir = self.data_root.join("boards").join(&meta.id);
+        let doc = LoroDoc::new();
+        let _ = sync_loro_from_document(&doc, &document);
         let mut guard = self.boards.write().await;
         guard.insert(
             meta.id.clone(),
@@ -71,6 +77,7 @@ impl AppState {
                 meta,
                 document,
                 board_dir: board_dir.clone(),
+                doc,
             },
         );
         board_dir
@@ -368,12 +375,15 @@ impl Default for AppState {
         };
         if let Ok(mut guard) = state.boards.try_write() {
             let board_dir = state.data_root.join("boards").join(&default_meta.id);
+            let doc = LoroDoc::new();
+            let _ = sync_loro_from_document(&doc, &default_doc);
             guard.insert(
                 default_meta.id.clone(),
                 StoredBoardRecord {
                     meta: default_meta,
                     document: default_doc,
                     board_dir,
+                    doc,
                 },
             );
         }
@@ -497,4 +507,35 @@ pub async fn open_fsd_archive(
         role: BoardAccessRole::CanEdit,
         missing_assets: package.missing_assets,
     })
+}
+
+fn sync_loro_from_document(doc: &LoroDoc, document: &BoardDocument) -> Result<(), String> {
+    let root = doc.get_map("document");
+    let raw = serde_json::to_value(document).map_err(|e| e.to_string())?;
+    let loro_val: LoroValue = serde_json::from_value(raw).map_err(|e| e.to_string())?;
+    root.insert("payload", loro_val).map_err(|e| e.to_string())?;
+    doc.commit();
+    Ok(())
+}
+
+// Ghi snapshot ra đĩa ngoài RwLock để tránh giữ lock xuyên suốt I/O.
+#[allow(dead_code)]
+pub fn schedule_persist_board(
+    app: &tauri::AppHandle,
+    board_id: String,
+    board_dir: PathBuf,
+    doc: LoroDoc,
+) {
+    let loro_path = board_dir.join("document.loro");
+    let app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        if let Err(err) = save_doc_to_disk(&doc, &loro_path).await {
+            eprintln!("[fsd] lưu Loro thất bại ({board_id}): {err}");
+            return;
+        }
+        let _ = app.emit(
+            &format!("fsd://board/{board_id}/delta"),
+            serde_json::json!({ "boardId": board_id, "source": "local" }),
+        );
+    });
 }

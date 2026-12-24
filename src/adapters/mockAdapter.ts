@@ -6,6 +6,7 @@ import {
   type BoardDelta,
   type BoardMeta,
   type BoardSnapshot,
+  type EphemeralPayload,
   type OpenFsdResult,
   type ShapeNode,
   type ShapeTransform,
@@ -14,6 +15,7 @@ import type {
   BackendAdapter,
   BoardDeltaListener,
   EphemeralListener,
+  RoomShareState,
   Unsubscribe,
 } from "./backendAdapter";
 
@@ -180,5 +182,44 @@ export class MockAdapter implements BackendAdapter {
     this.snapshots.set(id, snapshot);
     const role: BoardAccessRole = "can_edit";
     return { snapshot, role, missingAssets: [] };
+  }
+
+  async createRoomInvite(boardId: string): Promise<string> {
+    await this.openBoard(boardId);
+    return `mock-invite:${boardId}`;
+  }
+
+  async joinRoom(boardId: string, _joinCode: string): Promise<void> {
+    await this.openBoard(boardId);
+  }
+
+  async publishCursor(_boardId: string, payload: EphemeralPayload): Promise<void> {
+    for (const listener of this.ephemeralListeners) {
+      listener(payload);
+    }
+  }
+
+  // Mặc định mở local là can_edit; đồng bộ RBAC cho phòng chia sẻ trong mock.
+  async getRoomShareState(boardId: string): Promise<RoomShareState> {
+    await this.openBoard(boardId);
+    return {
+      joinCode: `mock-invite:${boardId}`,
+      role: "can_edit",
+      peers: [{ peerId: "local", displayName: "You", role: "can_edit", online: true }],
+    };
+  }
+
+  async setPeerRole(
+    boardId: string,
+    peerId: string,
+    role: BoardAccessRole
+  ): Promise<RoomShareState> {
+    const current = await this.getRoomShareState(boardId);
+    return {
+      ...current,
+      peers: current.peers.map((peer) =>
+        peer.peerId === peerId ? { ...peer, role } : peer
+      ),
+    };
   }
 }
