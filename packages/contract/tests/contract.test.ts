@@ -105,6 +105,17 @@ test("Extended ShapeStyle fields and enums match document.schema.json", () => {
   assert.deepEqual(styleProps.gradientDirection.enum, ["south", "north", "east", "west"]);
   assert.deepEqual(styleProps.strokeStyle.enum, ["solid", "dashed", "dotted"]);
   assert.deepEqual(styleProps.textAlign.enum, ["left", "center", "right"]);
+  assert.deepEqual(styleProps.verticalAlign.enum, ["top", "middle", "bottom"]);
+  assert.deepEqual(styleProps.shadowDirection.enum, [
+    "bottom-right",
+    "bottom",
+    "bottom-left",
+    "right",
+    "left",
+    "top-right",
+    "top",
+    "top-left",
+  ]);
   for (const key of [
     "gradientEnabled",
     "gradientColor",

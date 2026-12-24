@@ -19,25 +19,12 @@
   "$defs": {
     "ShapeKind": {
       "type": "string",
-      "enum": [
-        "frame",
-        "rect",
-        "text",
-        "button",
-        "input",
-        "image",
-        "navbar"
-      ]
+      "enum": ["frame", "rect", "text", "button", "input", "image", "navbar"]
     },
     "ShapeStyle": {
       "type": "object",
       "additionalProperties": false,
-      "required": [
-        "strokeWidth",
-        "borderRadius",
-        "fontSize",
-        "opacity"
-      ],
+      "required": ["strokeWidth", "borderRadius", "fontSize", "opacity"],
       "properties": {
         "fill": { "type": ["string", "null"] },
         "gradientEnabled": { "type": "boolean", "default": false },
@@ -56,6 +43,20 @@
         "strokeWidth": { "type": "number", "minimum": 0 },
         "borderRadius": { "type": "number", "minimum": 0 },
         "shadow": { "type": "boolean", "default": false },
+        "shadowDirection": {
+          "type": "string",
+          "enum": [
+            "bottom-right",
+            "bottom",
+            "bottom-left",
+            "right",
+            "left",
+            "top-right",
+            "top",
+            "top-left"
+          ],
+          "default": "bottom-right"
+        },
         "sketch": { "type": "boolean", "default": false },
         "fontFamily": { "type": "string", "default": "Inter" },
         "fontSize": { "type": "number", "minimum": 1 },
@@ -67,6 +68,10 @@
           "type": "string",
           "enum": ["left", "center", "right"],
           "default": "left"
+        },
+        "verticalAlign": {
+          "type": "string",
+          "enum": ["top", "middle", "bottom"]
         },
         "wordWrap": { "type": "boolean", "default": true },
         "color": { "type": ["string", "null"] },

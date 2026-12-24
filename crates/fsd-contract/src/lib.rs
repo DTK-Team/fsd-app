@@ -66,6 +66,19 @@ pub enum GradientDirection {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "kebab-case")]
+pub enum ShadowDirection {
+    BottomRight,
+    Bottom,
+    BottomLeft,
+    Right,
+    Left,
+    TopRight,
+    Top,
+    TopLeft,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "lowercase")]
 pub enum StrokeStyle {
     Solid,
@@ -79,6 +92,14 @@ pub enum TextAlign {
     Left,
     Center,
     Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "lowercase")]
+pub enum VerticalAlign {
+    Top,
+    Middle,
+    Bottom,
 }
 
 /// Visual styling properties shared across all v1 `ShapeNode` variants.
@@ -101,6 +122,8 @@ pub struct ShapeStyle {
     pub border_radius: f64,
     #[serde(default)]
     pub shadow: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_direction: Option<ShadowDirection>,
     #[serde(default)]
     pub sketch: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -116,6 +139,8 @@ pub struct ShapeStyle {
     pub text_strikethrough: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_align: Option<TextAlign>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_align: Option<VerticalAlign>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word_wrap: Option<bool>,
     #[serde(default)]
@@ -238,6 +263,8 @@ pub struct ShapeStylePatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub shadow: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shadow_direction: Option<ShadowDirection>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sketch: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub font_family: Option<String>,
@@ -253,6 +280,8 @@ pub struct ShapeStylePatch {
     pub text_strikethrough: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text_align: Option<TextAlign>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vertical_align: Option<VerticalAlign>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub word_wrap: Option<bool>,
     #[serde(
