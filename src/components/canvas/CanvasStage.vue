@@ -108,8 +108,11 @@ onMounted(async () => {
   }
   try {
     await board.open();
+    errorMessage.value = null;
   } catch (err: unknown) {
-    errorMessage.value = err instanceof Error ? err.message : "Không thể mở board.";
+    const detail =
+      err instanceof Error ? err.message : typeof err === "string" ? err : JSON.stringify(err);
+    errorMessage.value = detail ? `Không thể mở board: ${detail}` : "Không thể mở board.";
   }
 });
 onBeforeUnmount(() => {

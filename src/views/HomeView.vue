@@ -3,8 +3,12 @@ import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { toast } from "vue-sonner";
 import type { BoardMeta } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
-import { useBoards, type SpaceKind, type WorkspaceFilter } from "../composables/useBoards";
-import { formatFsdErrorMessage, notifyMissingAssets } from "../lib/fsdArchiveUi";
+import {
+  useBoards,
+  type SpaceKind,
+  type WorkspaceBoardItem,
+  type WorkspaceFilter,
+} from "../composables/useBoards";
 import BoardListSection from "../components/workspace/BoardListSection.vue";
 import JoinRoomModal from "../components/workspace/JoinRoomModal.vue";
 import SpaceAccessModal from "../components/workspace/SpaceAccessModal.vue";
@@ -32,6 +36,7 @@ const {
   searchQuery,
   loadBoards,
   createBoardItem,
+  deleteBoardItem,
   joinRoomItem,
   updateMemberRole,
   kickMember,
@@ -39,8 +44,8 @@ const {
 
 const headerRef = ref<{ focusSearch: () => void } | null>(null);
 const creatingBoard = ref(false);
-const importingArchive = ref(false);
-const archiveInputRef = ref<HTMLInputElement | null>(null);
+const deletingBoard = ref(false);
+const pendingDelete = ref<WorkspaceBoardItem | null>(null);
 const modalJoinOpen = ref(false);
 const modalAccessOpen = ref(false);
 const activeAccessSpace = ref("Core");
@@ -124,34 +129,22 @@ function handleKickMember(memberId: string): void {
   }
 }
 
-function triggerImportArchive(): void {
-  if (importingArchive.value) return;
-  archiveInputRef.value?.click();
+function requestDeleteBoard(item: WorkspaceBoardItem): void {
+  pendingDelete.value = item;
 }
 
-async function handleArchiveFileChange(event: Event): Promise<void> {
-  const input = event.target as HTMLInputElement | null;
-  const file = input?.files?.[0];
-  if (input) input.value = "";
-  if (!file) return;
-
-  const filePath = (file as File & { path?: string }).path || file.name;
-  importingArchive.value = true;
+async function confirmDeleteBoard(): Promise<void> {
+  const target = pendingDelete.value;
+  if (!target || deletingBoard.value) return;
+  deletingBoard.value = true;
   try {
-    if (props.adapter.openFsdArchive) {
-      const result = await props.adapter.openFsdArchive(filePath);
-      const roleState = result.role === "can_view" ? "Can view" : "Can edit";
-      notifyMissingAssets(result.missingAssets, (msg) => toast.warning(msg));
-      toast.success(`Đã mở ${file.name} (${roleState})`);
-      await loadBoards();
-      emit("open-board", result.snapshot.meta);
-      return;
-    }
-    toast.error("Adapter hiện tại chưa hỗ trợ mở tệp .fsd.");
+    await deleteBoardItem(target.id);
+    toast.success(`Đã xóa ${target.name.replace(/\.fsd$/i, "")}`);
+    pendingDelete.value = null;
   } catch (err: unknown) {
-    toast.error(formatFsdErrorMessage(err, "Không thể mở tệp .fsd."));
+    toast.error(err instanceof Error ? err.message : "Không thể xóa board.");
   } finally {
-    importingArchive.value = false;
+    deletingBoard.value = false;
   }
 }
 
@@ -167,7 +160,8 @@ function handleKeydown(event: KeyboardEvent): void {
     return;
   }
   if (event.key === "Escape") {
-    if (modalAccessOpen.value) modalAccessOpen.value = false;
+    if (pendingDelete.value) pendingDelete.value = null;
+    else if (modalAccessOpen.value) modalAccessOpen.value = false;
     else if (modalJoinOpen.value) modalJoinOpen.value = false;
   }
 }
@@ -201,26 +195,6 @@ onBeforeUnmount(() => {
       @create-solo="handleQuickCreate('solo')"
     />
 
-    <div class="px-6 pt-2 flex justify-end">
-      <button
-        type="button"
-        class="text-xs underline"
-        :disabled="importingArchive"
-        @click="triggerImportArchive"
-      >
-        {{ importingArchive ? "Đang mở .fsd..." : "Mở tệp .fsd" }}
-      </button>
-    </div>
-
-    <input
-      ref="archiveInputRef"
-      type="file"
-      accept=".fsd"
-      class="hidden"
-      aria-label="Chọn tệp .fsd"
-      @change="handleArchiveFileChange"
-    />
-
     <main class="workspace-main">
       <div class="content">
         <BoardListSection
@@ -232,11 +206,46 @@ onBeforeUnmount(() => {
           :team-groups="teamGroups"
           @retry="loadBoards"
           @open-board="emit('open-board', $event.meta)"
+          @delete-board="requestDeleteBoard"
           @create-team-board="handleQuickCreate('team', $event)"
           @open-access="openAccessModal"
         />
       </div>
     </main>
+
+    <div v-if="pendingDelete" class="confirm-backdrop" @click.self="pendingDelete = null">
+      <div
+        class="confirm-card"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="delete-board-title"
+      >
+        <h2 id="delete-board-title" class="confirm-title">Xóa board?</h2>
+        <p class="confirm-desc">
+          Bạn có chắc muốn xóa
+          <strong>{{ pendingDelete.name.replace(/\.fsd$/i, "") }}</strong> không? Thao tác này không
+          thể hoàn tác.
+        </p>
+        <div class="confirm-actions">
+          <button
+            type="button"
+            class="confirm-cancel"
+            :disabled="deletingBoard"
+            @click="pendingDelete = null"
+          >
+            Hủy
+          </button>
+          <button
+            type="button"
+            class="confirm-danger"
+            :disabled="deletingBoard"
+            @click="confirmDeleteBoard"
+          >
+            {{ deletingBoard ? "Đang xóa..." : "Xóa" }}
+          </button>
+        </div>
+      </div>
+    </div>
 
     <JoinRoomModal
       :open="modalJoinOpen"
@@ -275,9 +284,78 @@ onBeforeUnmount(() => {
 
 .content {
   flex: 1;
-  padding: 24px 28px;
+  padding: 18px 28px 24px;
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+.confirm-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(9, 9, 11, 0.28);
+  padding: 16px;
+}
+
+.confirm-card {
+  width: 380px;
+  max-width: 100%;
+  border: 1px solid var(--border-default);
+  border-radius: 14px;
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  box-shadow: 0 24px 60px rgba(9, 9, 11, 0.22);
+  padding: 20px 22px;
+}
+
+.confirm-title {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 700;
+}
+
+.confirm-desc {
+  margin: 8px 0 18px;
+  font-size: 13.5px;
+  color: var(--text-secondary);
+  line-height: 1.5;
+}
+
+.confirm-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.confirm-cancel,
+.confirm-danger {
+  height: 36px;
+  padding: 0 16px;
+  border-radius: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.confirm-cancel {
+  border: 1px solid var(--border-default);
+  background: var(--bg-app);
+  color: var(--text-primary);
+}
+
+.confirm-danger {
+  border: 0;
+  background: var(--danger);
+  color: #fff;
+}
+
+.confirm-cancel:disabled,
+.confirm-danger:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 </style>

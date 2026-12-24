@@ -250,6 +250,13 @@ export function useBoards(adapter: BackendAdapter) {
     return newItem;
   }
 
+  async function deleteBoardItem(boardId: string): Promise<void> {
+    if (adapter.deleteBoard) {
+      await adapter.deleteBoard(boardId);
+    }
+    items.value = items.value.filter((item) => item.id !== boardId);
+  }
+
   function updateMemberRole(memberId: string, role: "edit" | "view"): RoomMember | null {
     const target = roomMembers.value.find((m) => m.id === memberId);
     if (!target || target.role === "owner") return null;
@@ -279,6 +286,7 @@ export function useBoards(adapter: BackendAdapter) {
     searchQuery,
     loadBoards,
     createBoardItem,
+    deleteBoardItem,
     joinRoomItem,
     updateMemberRole,
     kickMember,

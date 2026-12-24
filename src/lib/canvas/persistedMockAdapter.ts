@@ -9,8 +9,10 @@ import type {
   BackendAdapter,
   BoardDeltaListener,
   EphemeralListener,
+  RoomShareState,
   Unsubscribe,
 } from "../../adapters/backendAdapter";
+import type { BoardAccessRole } from "@drawteam/contract";
 
 const STORAGE_KEY = "fsd.dev.board-snapshot";
 
@@ -82,6 +84,25 @@ export class PersistedMockAdapter implements BackendAdapter {
     return this.inner.openBoard(boardId);
   }
 
+  async renameBoard(boardId: string, title: string): Promise<BoardMeta> {
+    const meta = await this.inner.renameBoard(boardId, title);
+    const snapshot = await this.inner.openBoard(boardId);
+    saveSnapshot(snapshot);
+    return meta;
+  }
+
+  async deleteBoard(boardId: string): Promise<void> {
+    await this.inner.deleteBoard(boardId);
+    try {
+      const saved = loadSnapshot();
+      if (saved?.meta.id === boardId) {
+        localStorage.removeItem(STORAGE_KEY);
+      }
+    } catch {
+      // Bỏ qua khi localStorage bị chặn.
+    }
+  }
+
   async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
     const snapshot = await this.inner.dispatchCommand(boardId, command);
     saveSnapshot(snapshot);
@@ -104,5 +125,32 @@ export class PersistedMockAdapter implements BackendAdapter {
 
   subscribeEphemeral(boardId: string, listener: EphemeralListener): Promise<Unsubscribe> {
     return this.inner.subscribeEphemeral(boardId, listener);
+  }
+
+  subscribeRoomState(
+    boardId: string,
+    listener: (state: RoomShareState) => void
+  ): Promise<Unsubscribe> {
+    return this.inner.subscribeRoomState(boardId, listener);
+  }
+
+  createRoomInvite(boardId: string, displayName?: string): Promise<string> {
+    return this.inner.createRoomInvite(boardId, displayName);
+  }
+
+  joinRoom(boardId: string, joinCode: string, displayName?: string): Promise<void> {
+    return this.inner.joinRoom(boardId, joinCode, displayName);
+  }
+
+  closeRoom(boardId: string): Promise<RoomShareState> {
+    return this.inner.closeRoom(boardId);
+  }
+
+  getRoomShareState(boardId: string): Promise<RoomShareState> {
+    return this.inner.getRoomShareState(boardId);
+  }
+
+  setPeerRole(boardId: string, peerId: string, role: BoardAccessRole): Promise<RoomShareState> {
+    return this.inner.setPeerRole(boardId, peerId, role);
   }
 }

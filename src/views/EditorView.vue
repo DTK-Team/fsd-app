@@ -1,19 +1,23 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { toast } from "vue-sonner";
-import type { BoardMeta, EphemeralPayload, ShapeKind } from "@drawteam/contract";
-import type { BackendAdapter } from "../adapters/backendAdapter";
+import type { BoardAccessRole, BoardMeta, EphemeralPayload, ShapeKind } from "@drawteam/contract";
+import type { BackendAdapter, RoomPeerPresence } from "../adapters/backendAdapter";
 import {
   formatFsdErrorMessage,
   notifyMissingAssets,
   resolveAccessRoleLabel,
 } from "../lib/fsdArchiveUi";
 import CanvasStage from "../components/canvas/CanvasStage.vue";
-import AppTopbar, { type EditorDocTab } from "../components/layout/AppTopbar.vue";
+import AppTopbar, {
+  type CollaboratorAvatar,
+  type EditorDocTab,
+} from "../components/layout/AppTopbar.vue";
 import LeftSidebar from "../components/layout/LeftSidebar.vue";
 import RightSidebar from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
 import CreateBoardDialog from "../components/dialogs/CreateBoardDialog.vue";
+import ShareBoardModal from "../components/dialogs/ShareBoardModal.vue";
 
 const props = defineProps<{
   adapter: BackendAdapter;
@@ -35,10 +39,55 @@ const rightCollapsed = ref(false);
 const canEdit = ref(true);
 const exportingArchive = ref(false);
 const selectedIds = ref<string[]>([]);
+const PEER_COLORS = ["#10b981", "#7c3aed", "#d97706", "#2563eb", "#db2777", "#0891b2"] as const;
+
+function peerColor(peerId: string): string {
+  if (peerId === "local") return "#18181b";
+  let hash = 0;
+  for (let i = 0; i < peerId.length; i += 1) {
+    hash = (hash * 31 + peerId.charCodeAt(i)) >>> 0;
+  }
+  return PEER_COLORS[hash % PEER_COLORS.length];
+}
+
+function peerInitials(displayName: string, peerId: string): string {
+  const source = (displayName.trim() || peerId.trim() || "?").replace(/[^a-zA-Z0-9\p{L}\s]/gu, "");
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase() || "?";
+}
+
+const roomIsShared = ref(false);
+const roomJoinCode = ref("");
+const roomLocalRole = ref<BoardAccessRole>("can_edit");
+const roomPeers = ref<RoomPeerPresence[]>([]);
 const remoteCursors = ref<Record<string, EphemeralPayload>>({});
+const showShareModal = ref(false);
+const shareCreating = ref(false);
+const shareClosing = ref(false);
+const shareUpdatingPeerId = ref<string | null>(null);
+const shareError = ref<string | null>(null);
 let unsubscribeEphemeral: (() => void) | null = null;
+let unsubscribeRoomState: (() => void) | null = null;
 let lastCursorSentAt = 0;
 const CURSOR_THROTTLE_MS = 50;
+
+const collaborators = computed<CollaboratorAvatar[]>(() => {
+  if (!roomIsShared.value) return [];
+  const seen = new Set<string>();
+  const list: CollaboratorAvatar[] = [];
+  const add = (id: string, displayName: string) => {
+    if (!id || seen.has(id)) return;
+    seen.add(id);
+    const label = displayName.trim() || id;
+    list.push({ id, initials: peerInitials(label, id), name: label, color: peerColor(id) });
+  };
+  for (const peer of roomPeers.value) if (peer.online) add(peer.peerId, peer.displayName);
+  for (const payload of Object.values(remoteCursors.value)) add(payload.peerId, payload.peerName);
+  return list;
+});
 
 const tabs = ref<EditorDocTab[]>([
   { id: props.board.id, title: formatDocTitle(props.board.title), dirty: false },
@@ -142,6 +191,30 @@ function handleCloseTab(tabId: string) {
   }
 }
 
+async function handleRenameTab(tabId: string, newTitle: string) {
+  if (!canEdit.value) {
+    toast.warning("Bạn chỉ có quyền xem trong phòng này.");
+    return;
+  }
+  const cleanTitle = newTitle
+    .trim()
+    .replace(/\.fsd$/i, "")
+    .trim();
+  if (!cleanTitle) return;
+  const target = tabs.value.find((t) => t.id === tabId);
+  if (!target) return;
+  const previousTitle = target.title;
+  target.title = formatDocTitle(cleanTitle);
+  if (!props.adapter.renameBoard) return;
+  try {
+    const meta = await props.adapter.renameBoard(tabId, cleanTitle);
+    target.title = formatDocTitle(meta.title);
+  } catch (err: unknown) {
+    target.title = previousTitle;
+    toast.error(formatFsdErrorMessage(err, "Không thể đổi tên tệp."));
+  }
+}
+
 function handleNewTab() {
   if (!canEdit.value) return;
   const existingNames = new Set(tabs.value.map((t) => t.title.toLowerCase()));
@@ -163,41 +236,161 @@ function handleCreateNewBoard() {
   toast.info("Tính năng tạo tệp .fsd mới đang được tích hợp (DRA-10).");
 }
 
-async function handleShare() {
+function applyRoomState(state: {
+  joinCode: string;
+  role: BoardAccessRole;
+  peers: RoomPeerPresence[];
+  isShared?: boolean;
+}): void {
+  const shared =
+    state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
+  roomIsShared.value = shared;
+  roomJoinCode.value = shared ? state.joinCode : "";
+  roomLocalRole.value = state.role;
+  roomPeers.value = shared ? state.peers : [];
+}
+
+function resetRoomState(): void {
+  roomIsShared.value = false;
+  roomJoinCode.value = "";
+  roomLocalRole.value = "can_edit";
+  roomPeers.value = [];
+}
+
+function handleShare() {
+  shareError.value = null;
+  showShareModal.value = true;
+  void loadRoomPeers(activeBoardId.value);
+}
+
+async function handleCreateInvite(displayName: string): Promise<void> {
   if (!props.adapter.createRoomInvite) {
-    toast.info("Adapter hiện tại chưa hỗ trợ chia sẻ phòng P2P (DRA-8).");
+    shareError.value = "Adapter hiện tại chưa hỗ trợ tạo mã mời P2P.";
+    return;
+  }
+  if (shareCreating.value) return;
+  shareCreating.value = true;
+  shareError.value = null;
+  const boardId = activeBoardId.value;
+  try {
+    const joinCode = await props.adapter.createRoomInvite(boardId, displayName);
+    await loadRoomPeers(boardId);
+    if (!roomIsShared.value && activeBoardId.value === boardId) {
+      roomIsShared.value = true;
+      roomJoinCode.value = joinCode;
+      roomLocalRole.value = "can_edit";
+      roomPeers.value = [{ peerId: "local", displayName, role: "can_edit", online: true }];
+    }
+    await navigator.clipboard?.writeText(joinCode).catch(() => undefined);
+    toast.success("Đã tạo mã mời P2P và sao chép vào clipboard.");
+  } catch (err: unknown) {
+    shareError.value = formatFsdErrorMessage(err, "Không thể tạo mã mời P2P.");
+  } finally {
+    shareCreating.value = false;
+  }
+}
+
+async function handleChangePeerRole(peerId: string, role: BoardAccessRole): Promise<void> {
+  if (!props.adapter.setPeerRole) {
+    shareError.value = "Adapter hiện tại chưa hỗ trợ đổi quyền thành viên.";
+    return;
+  }
+  shareUpdatingPeerId.value = peerId;
+  shareError.value = null;
+  try {
+    const nextState = await props.adapter.setPeerRole(activeBoardId.value, peerId, role);
+    applyRoomState(nextState);
+    toast.success(`Đã cập nhật quyền thành ${role === "can_edit" ? "Chỉnh sửa" : "Chỉ xem"}.`);
+  } catch (err: unknown) {
+    shareError.value = formatFsdErrorMessage(err, "Không thể cập nhật quyền thành viên.");
+  } finally {
+    shareUpdatingPeerId.value = null;
+  }
+}
+
+async function handleStopSharing(): Promise<void> {
+  if (!props.adapter.closeRoom) {
+    resetRoomState();
+    showShareModal.value = false;
+    toast.info("Đã dừng chia sẻ tệp.");
+    return;
+  }
+  if (shareClosing.value) return;
+  shareClosing.value = true;
+  shareError.value = null;
+  try {
+    const nextState = await props.adapter.closeRoom(activeBoardId.value);
+    applyRoomState(nextState);
+    remoteCursors.value = {};
+    toast.success("Đã dừng chia sẻ phòng P2P.");
+  } catch (err: unknown) {
+    shareError.value = formatFsdErrorMessage(err, "Không thể đóng phòng P2P.");
+  } finally {
+    shareClosing.value = false;
+  }
+}
+
+async function loadRoomPeers(boardId: string): Promise<void> {
+  if (!props.adapter.getRoomShareState) {
+    if (activeBoardId.value === boardId) resetRoomState();
     return;
   }
   try {
-    const joinCode = await props.adapter.createRoomInvite(activeBoardId.value);
-    await navigator.clipboard?.writeText(joinCode).catch(() => undefined);
-    toast.success(`Đã tạo joinCode phòng: ${joinCode}`);
-  } catch (err: unknown) {
-    toast.error(formatFsdErrorMessage(err, "Không thể tạo mã mời P2P."));
+    const state = await props.adapter.getRoomShareState(boardId);
+    if (activeBoardId.value === boardId) {
+      applyRoomState(state);
+    }
+  } catch {
+    // Giữ nguyên trạng thái hiện tại nếu backend chưa sẵn sàng phòng P2P.
   }
 }
 
 async function bindEphemeralCursors(boardId: string): Promise<void> {
   unsubscribeEphemeral?.();
   unsubscribeEphemeral = null;
+  unsubscribeRoomState?.();
+  unsubscribeRoomState = null;
   remoteCursors.value = {};
-  unsubscribeEphemeral = await props.adapter.subscribeEphemeral(boardId, (payload) => {
-    if (!payload.cursor) return;
+  resetRoomState();
+  await loadRoomPeers(boardId);
+  if (activeBoardId.value !== boardId) return;
+  if (props.adapter.subscribeRoomState) {
+    const unsubRoom = await props.adapter
+      .subscribeRoomState(boardId, (state) => {
+        if (activeBoardId.value === boardId) {
+          applyRoomState(state);
+        }
+      })
+      .catch(() => null);
+    if (activeBoardId.value !== boardId) {
+      unsubRoom?.();
+      return;
+    }
+    unsubscribeRoomState = unsubRoom;
+  }
+  const unsubEphemeral = await props.adapter.subscribeEphemeral(boardId, (payload) => {
+    if (!payload.cursor || activeBoardId.value !== boardId) return;
     remoteCursors.value = {
       ...remoteCursors.value,
       [payload.peerId]: payload,
     };
   });
+  if (activeBoardId.value !== boardId) {
+    unsubEphemeral();
+    return;
+  }
+  unsubscribeEphemeral = unsubEphemeral;
 }
 
 function handlePointerMove(e: PointerEvent): void {
-  if (!props.adapter.publishCursor) return;
+  if (!roomIsShared.value || !props.adapter.publishCursor) return;
   const now = performance.now();
   if (now - lastCursorSentAt < CURSOR_THROTTLE_MS) return;
   lastCursorSentAt = now;
+  const localPeer = roomPeers.value.find((p) => p.peerId === "local");
   const payload: EphemeralPayload = {
     peerId: "local",
-    peerName: "You",
+    peerName: localPeer?.displayName || "You",
     cursor: { x: e.clientX, y: e.clientY },
     selectedIds: selectedIds.value,
     draggingGhost: null,
@@ -218,17 +411,25 @@ function onKeyDown(e: KeyboardEvent) {
   }
 }
 
+watch(activeBoardId, (nextId) => {
+  void bindEphemeralCursors(nextId);
+});
+
 onMounted(() => {
   window.addEventListener("keydown", onKeyDown);
   void syncBoardAccessOnOpen(props.board.id);
-  void bindEphemeralCursors(props.board.id);
+  void bindEphemeralCursors(activeBoardId.value);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeyDown);
   unsubscribeEphemeral?.();
   unsubscribeEphemeral = null;
+  unsubscribeRoomState?.();
+  unsubscribeRoomState = null;
 });
+
+defineExpose({ save: handleSave });
 </script>
 
 <template>
@@ -239,11 +440,14 @@ onBeforeUnmount(() => {
       :left-collapsed="leftCollapsed"
       :right-collapsed="rightCollapsed"
       :can-edit="canEdit"
+      :is-shared="roomIsShared"
+      :collaborators="collaborators"
       @go-home="emit('go-home')"
       @toggle-left="leftCollapsed = !leftCollapsed"
       @toggle-right="rightCollapsed = !rightCollapsed"
       @select-tab="handleSelectTab"
       @close-tab="handleCloseTab"
+      @rename-tab="handleRenameTab"
       @new-tab="handleNewTab"
       @share="handleShare"
       @export="handleExport"
@@ -287,6 +491,25 @@ onBeforeUnmount(() => {
       placeholder="Ví dụ: Màn hình thanh toán"
       @close="showCreateModal = false"
       @submit="handleCreateNewBoard"
+    />
+
+    <ShareBoardModal
+      :open="showShareModal"
+      :file-name="activeBoardTitle"
+      :is-shared="roomIsShared"
+      :join-code="roomJoinCode"
+      :local-role="roomLocalRole"
+      :peers="roomPeers"
+      :creating="shareCreating"
+      :closing="shareClosing"
+      :updating-peer-id="shareUpdatingPeerId"
+      :error="shareError"
+      @close="showShareModal = false"
+      @create-invite="handleCreateInvite"
+      @change-role="handleChangePeerRole"
+      @stop-sharing="handleStopSharing"
+      @copied="toast.success('Đã sao chép mã mời P2P.')"
+      @clear-error="shareError = null"
     />
   </div>
 </template>
