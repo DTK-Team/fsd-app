@@ -1,3 +1,5 @@
+#![allow(clippy::module_inception)]
+
 mod core;
 mod protocol;
 mod types;

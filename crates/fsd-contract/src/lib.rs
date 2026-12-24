@@ -33,6 +33,14 @@ impl ContractError {
             detail: detail.into(),
         }
     }
+
+    pub fn unsupported_schema_version(detail: impl Into<String>) -> Self {
+        Self {
+            code: "UNSUPPORTED_SCHEMA_VERSION",
+            message: INVALID_FSD_MESSAGE,
+            detail: detail.into(),
+        }
+    }
 }
 
 impl fmt::Display for ContractError {
@@ -203,12 +211,40 @@ pub struct DocumentSnapshot {
     pub label: Option<String>,
 }
 
+/// A tab-level wireframe file contained inside a `.fsd` archive.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct TabFile {
+    pub id: String,
+    pub title: String,
+    pub order: u32,
+    pub nodes: Vec<ShapeNode>,
+    pub snapshots: Vec<DocumentSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[specta(type = Option<std::collections::BTreeMap<String, std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>>>)]
+    pub sheet_properties: Option<
+        std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
+    >,
+}
+
 /// Persistent canvas content stored in `document.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BoardDocument {
     pub nodes: Vec<ShapeNode>,
     pub snapshots: Vec<DocumentSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tabs: Option<Vec<TabFile>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tab_id: Option<String>,
+}
+
+/// Access role enforced when opening a board in Team Space.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum BoardAccessRole {
+    CanView,
+    CanEdit,
 }
 
 /// Full runtime IPC payload sent from Rust to Vue when opening a board.
@@ -218,6 +254,20 @@ pub struct BoardSnapshot {
     pub meta: BoardMeta,
     pub nodes: Vec<ShapeNode>,
     pub snapshots: Vec<DocumentSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tabs: Option<Vec<TabFile>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_tab_id: Option<String>,
+}
+
+/// Result returned when opening a `.fsd` archive with asset/RBAC diagnostics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenFsdResult {
+    pub snapshot: BoardSnapshot,
+    pub role: BoardAccessRole,
+    #[serde(default)]
+    pub missing_assets: Vec<String>,
 }
 
 fn deserialize_double_option<'de, T, D>(deserializer: D) -> Result<Option<Option<T>>, D::Error>
@@ -435,6 +485,12 @@ pub fn parse_manifest(json: &str) -> Result<BoardMeta, ContractError> {
             meta.schema_version
         )));
     }
+    if meta.schema_version > CURRENT_SCHEMA_VERSION {
+        return Err(ContractError::unsupported_schema_version(format!(
+            "schemaVersion {} is newer than supported version {CURRENT_SCHEMA_VERSION}",
+            meta.schema_version
+        )));
+    }
     if meta.id.trim().is_empty()
         || meta.title.trim().is_empty()
         || meta.app_version.trim().is_empty()
@@ -456,6 +512,54 @@ pub fn parse_document(json: &str) -> Result<BoardDocument, ContractError> {
 
     for node in &doc.nodes {
         validate_shape_node(node)?;
+    }
+
+    if let Some(tabs) = &doc.tabs {
+        for tab in tabs {
+            if tab.id.trim().is_empty() {
+                return Err(ContractError::invalid_document(
+                    "TabFile.id must not be empty",
+                ));
+            }
+            if tab.title.trim().is_empty() {
+                return Err(ContractError::invalid_document(format!(
+                    "TabFile '{}' title must not be empty",
+                    tab.id
+                )));
+            }
+            for node in &tab.nodes {
+                validate_shape_node(node)?;
+            }
+            if let Some(sheet_props) = &tab.sheet_properties {
+                for (sheet_id, components) in sheet_props {
+                    if sheet_id.trim().is_empty() {
+                        return Err(ContractError::invalid_document(
+                            "sheetProperties sheet_id must not be empty",
+                        ));
+                    }
+                    for (component_id, props) in components {
+                        if component_id.trim().is_empty() {
+                            return Err(ContractError::invalid_document(
+                                format!("sheetProperties component_id must not be empty in sheet '{sheet_id}'"),
+                            ));
+                        }
+                        match props {
+                            serde_json::Value::Object(map) if map.is_empty() => {
+                                return Err(ContractError::invalid_document(format!(
+                                    "sheetProperties entry must not be empty for '{sheet_id}/{component_id}'"
+                                )));
+                            }
+                            serde_json::Value::Null => {
+                                return Err(ContractError::invalid_document(format!(
+                                    "sheetProperties entry must not be null for '{sheet_id}/{component_id}'"
+                                )));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
     }
 
     Ok(doc)

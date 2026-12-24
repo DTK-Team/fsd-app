@@ -1,9 +1,13 @@
 import {
   CURRENT_SCHEMA_VERSION,
+  INVALID_FSD_MESSAGE,
+  type BoardAccessRole,
   type BoardCommand,
   type BoardDelta,
   type BoardMeta,
   type BoardSnapshot,
+  type EphemeralPayload,
+  type OpenFsdResult,
   type ShapeNode,
   type ShapeTransform,
 } from "@drawteam/contract";
@@ -11,6 +15,7 @@ import type {
   BackendAdapter,
   BoardDeltaListener,
   EphemeralListener,
+  RoomShareState,
   Unsubscribe,
 } from "./backendAdapter";
 
@@ -146,6 +151,77 @@ export class MockAdapter implements BackendAdapter {
     this.ephemeralListeners.add(listener);
     return () => {
       this.ephemeralListeners.delete(listener);
+    };
+  }
+
+  async exportFsdArchive(boardId: string, _destPath: string): Promise<void> {
+    await this.openBoard(boardId);
+  }
+
+  async openFsdArchive(archivePath: string): Promise<OpenFsdResult> {
+    const trimmed = archivePath.trim();
+    if (!trimmed || !/\.fsd$/i.test(trimmed)) {
+      throw new Error(INVALID_FSD_MESSAGE);
+    }
+    const id =
+      trimmed
+        .split(/[\\/]/)
+        .pop()
+        ?.replace(/\.fsd$/i, "") || "imported-board";
+    const now = new Date().toISOString();
+    const snapshot: BoardSnapshot = {
+      meta: {
+        id,
+        title: id,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        appVersion: "0.1.0",
+        createdAt: now,
+        updatedAt: now,
+      },
+      nodes: [],
+      snapshots: [],
+      tabs: [],
+      activeTabId: null,
+    };
+    this.snapshots.set(id, snapshot);
+    const role: BoardAccessRole = "can_edit";
+    return { snapshot, role, missingAssets: [] };
+  }
+
+  async createRoomInvite(boardId: string): Promise<string> {
+    await this.openBoard(boardId);
+    return `mock-invite:${boardId}`;
+  }
+
+  async joinRoom(boardId: string, _joinCode: string): Promise<void> {
+    await this.openBoard(boardId);
+  }
+
+  async publishCursor(_boardId: string, payload: EphemeralPayload): Promise<void> {
+    for (const listener of this.ephemeralListeners) {
+      listener(payload);
+    }
+  }
+
+  // Mặc định mở local là can_edit; đồng bộ RBAC cho phòng chia sẻ trong mock.
+  async getRoomShareState(boardId: string): Promise<RoomShareState> {
+    await this.openBoard(boardId);
+    return {
+      joinCode: `mock-invite:${boardId}`,
+      role: "can_edit",
+      peers: [{ peerId: "local", displayName: "You", role: "can_edit", online: true }],
+    };
+  }
+
+  async setPeerRole(
+    boardId: string,
+    peerId: string,
+    role: BoardAccessRole
+  ): Promise<RoomShareState> {
+    const current = await this.getRoomShareState(boardId);
+    return {
+      ...current,
+      peers: current.peers.map((peer) => (peer.peerId === peerId ? { ...peer, role } : peer)),
     };
   }
 }

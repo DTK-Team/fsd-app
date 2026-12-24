@@ -88,6 +88,16 @@ export class PersistedMockAdapter implements BackendAdapter {
     return snapshot;
   }
 
+  exportFsdArchive(boardId: string, destPath: string): Promise<void> {
+    return this.inner.exportFsdArchive(boardId, destPath);
+  }
+
+  async openFsdArchive(archivePath: string) {
+    const result = await this.inner.openFsdArchive(archivePath);
+    saveSnapshot(result.snapshot);
+    return result;
+  }
+
   subscribeDelta(boardId: string, listener: BoardDeltaListener): Promise<Unsubscribe> {
     return this.inner.subscribeDelta(boardId, listener);
   }

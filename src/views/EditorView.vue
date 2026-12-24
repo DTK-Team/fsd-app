@@ -1,8 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { toast } from "vue-sonner";
-import type { BoardMeta, ShapeKind } from "@drawteam/contract";
+import type { BoardMeta, EphemeralPayload, ShapeKind } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
+import {
+  formatFsdErrorMessage,
+  notifyMissingAssets,
+  resolveAccessRoleLabel,
+} from "../lib/fsdArchiveUi";
 import CanvasStage from "../components/canvas/CanvasStage.vue";
 import AppTopbar, { type EditorDocTab } from "../components/layout/AppTopbar.vue";
 import LeftSidebar from "../components/layout/LeftSidebar.vue";
@@ -28,7 +33,12 @@ const canvas = ref<InstanceType<typeof CanvasStage> | null>(null);
 const leftCollapsed = ref(false);
 const rightCollapsed = ref(false);
 const canEdit = ref(true);
+const exportingArchive = ref(false);
 const selectedIds = ref<string[]>([]);
+const remoteCursors = ref<Record<string, EphemeralPayload>>({});
+let unsubscribeEphemeral: (() => void) | null = null;
+let lastCursorSentAt = 0;
+const CURSOR_THROTTLE_MS = 50;
 
 const tabs = ref<EditorDocTab[]>([
   { id: props.board.id, title: formatDocTitle(props.board.title), dirty: false },
@@ -75,14 +85,39 @@ function handleToggleGrid() {
   canvas.value.gridVisible = !canvas.value.gridVisible;
 }
 
-function handleSave() {
+async function handleSave() {
   if (!canEdit.value) {
     toast.warning("Bạn chỉ có quyền xem trong phòng này.");
     return;
   }
-  if (activeTab.value) activeTab.value.dirty = false;
-  // TODO(DRA-10): gọi Tauri IPC lưu tệp .fsd thật khi DRA-10 hoàn tất.
-  toast.info("Tính năng lưu tệp .fsd đang được tích hợp (DRA-10).");
+  if (!props.adapter.exportFsdArchive) {
+    toast.info("Adapter hiện tại chưa hỗ trợ xuất tệp .fsd.");
+    return;
+  }
+  if (exportingArchive.value) return;
+  exportingArchive.value = true;
+  try {
+    const destPath = `${activeBoardId.value}.fsd`;
+    await props.adapter.exportFsdArchive(activeBoardId.value, destPath);
+    if (activeTab.value) activeTab.value.dirty = false;
+    toast.success(`Đã xuất ${destPath}`);
+  } catch (err: unknown) {
+    toast.error(formatFsdErrorMessage(err, "Không thể xuất tệp .fsd."));
+  } finally {
+    exportingArchive.value = false;
+  }
+}
+
+async function syncBoardAccessOnOpen(boardId: string): Promise<void> {
+  if (!props.adapter.openFsdArchive) return;
+  try {
+    const result = await props.adapter.openFsdArchive(`${boardId}.fsd`);
+    const resolved = resolveAccessRoleLabel(result.role);
+    canEdit.value = resolved.canEdit;
+    notifyMissingAssets(result.missingAssets, (msg) => toast.warning(msg));
+  } catch {
+    canEdit.value = true;
+  }
 }
 
 function handleSelectTab(tabId: string) {
@@ -128,9 +163,46 @@ function handleCreateNewBoard() {
   toast.info("Tính năng tạo tệp .fsd mới đang được tích hợp (DRA-10).");
 }
 
-function handleShare() {
-  // TODO(DRA-8): kết nối chia sẻ phòng P2P / joinCode.
-  toast.info("Tính năng chia sẻ Team Space (P2P joinCode) đang được tích hợp (DRA-8 / DRA-13).");
+async function handleShare() {
+  if (!props.adapter.createRoomInvite) {
+    toast.info("Adapter hiện tại chưa hỗ trợ chia sẻ phòng P2P (DRA-8).");
+    return;
+  }
+  try {
+    const joinCode = await props.adapter.createRoomInvite(activeBoardId.value);
+    await navigator.clipboard?.writeText(joinCode).catch(() => undefined);
+    toast.success(`Đã tạo joinCode phòng: ${joinCode}`);
+  } catch (err: unknown) {
+    toast.error(formatFsdErrorMessage(err, "Không thể tạo mã mời P2P."));
+  }
+}
+
+async function bindEphemeralCursors(boardId: string): Promise<void> {
+  unsubscribeEphemeral?.();
+  unsubscribeEphemeral = null;
+  remoteCursors.value = {};
+  unsubscribeEphemeral = await props.adapter.subscribeEphemeral(boardId, (payload) => {
+    if (!payload.cursor) return;
+    remoteCursors.value = {
+      ...remoteCursors.value,
+      [payload.peerId]: payload,
+    };
+  });
+}
+
+function handlePointerMove(e: PointerEvent): void {
+  if (!props.adapter.publishCursor) return;
+  const now = performance.now();
+  if (now - lastCursorSentAt < CURSOR_THROTTLE_MS) return;
+  lastCursorSentAt = now;
+  const payload: EphemeralPayload = {
+    peerId: "local",
+    peerName: "You",
+    cursor: { x: e.clientX, y: e.clientY },
+    selectedIds: selectedIds.value,
+    draggingGhost: null,
+  };
+  void props.adapter.publishCursor(activeBoardId.value, payload);
 }
 
 function handleExport() {
@@ -148,10 +220,14 @@ function onKeyDown(e: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener("keydown", onKeyDown);
+  void syncBoardAccessOnOpen(props.board.id);
+  void bindEphemeralCursors(props.board.id);
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", onKeyDown);
+  unsubscribeEphemeral?.();
+  unsubscribeEphemeral = null;
 });
 </script>
 
@@ -176,7 +252,10 @@ onBeforeUnmount(() => {
     <div class="flex min-h-0 flex-1 overflow-hidden">
       <LeftSidebar :collapsed="leftCollapsed" :can-edit="canEdit" @add-shape="handleAddShape" />
 
-      <main class="min-w-0 flex-1 overflow-hidden bg-[var(--bg-canvas)]">
+      <main
+        class="min-w-0 flex-1 overflow-hidden bg-[var(--bg-canvas)]"
+        @pointermove="handlePointerMove"
+      >
         <CanvasStage
           ref="canvas"
           :key="activeBoardId"

@@ -1,0 +1,9 @@
+{
+  "rust-analyzer.cargo.buildScripts.enable": true,
+  "rust-analyzer.linkedProjects": [
+    "crates/fsd-core/Cargo.toml",
+    "src-tauri/Cargo.toml"
+  ],
+  "rust-analyzer.check.command": "check",
+  "rust-analyzer.check.allTargets": true
+}
