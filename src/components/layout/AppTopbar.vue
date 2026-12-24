@@ -34,12 +34,14 @@ const props = withDefaults(
     canEdit?: boolean;
     canUndo?: boolean;
     canRedo?: boolean;
+    isShared?: boolean;
     collaborators?: CollaboratorAvatar[];
   }>(),
   {
     canEdit: true,
     canUndo: false,
     canRedo: false,
+    isShared: false,
     collaborators: () => [],
   }
 );
@@ -292,12 +294,17 @@ watch(
 
       <button
         type="button"
-        title="Chia sẻ Team Space"
+        :title="isShared ? 'Quản lý chia sẻ P2P' : 'Chia sẻ tệp qua P2P'"
         class="inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md bg-[var(--primary)] px-2.5 text-xs font-medium text-[var(--primary-fg)] transition hover:opacity-90"
         @click="emit('share')"
       >
         <Share2 class="h-3.5 w-3.5" />
         <span>Chia sẻ</span>
+        <span
+          v-if="isShared"
+          class="ml-0.5 h-1.5 w-1.5 rounded-full bg-[var(--success)]"
+          aria-hidden="true"
+        />
       </button>
 
       <button
