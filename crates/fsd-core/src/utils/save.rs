@@ -9,10 +9,10 @@ pub async fn save_doc_to_disk(doc: &LoroDoc, path: &PathBuf) -> anyhow::Result<(
 
     // 2. Ghi ra file tạm trước rồi rename đè sang file chính (tránh mất dữ liệu nếu tắt máy ngang)
     let tmp_path: PathBuf = path.with_extension("loro.tmp");
-    if let Some(parent) = path.parent() {
-        if !parent.as_os_str().is_empty() {
-            tokio::fs::create_dir_all(parent).await?;
-        }
+    if let Some(parent) = path.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        tokio::fs::create_dir_all(parent).await?;
     }
 
     tokio::fs::write(&tmp_path, &bytes).await?;

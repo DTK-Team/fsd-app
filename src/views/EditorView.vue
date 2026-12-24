@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { toast } from "vue-sonner";
 import type { BoardMeta, ShapeKind } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
+import { formatFsdErrorMessage, notifyMissingAssets, resolveAccessRoleLabel } from "../lib/fsdArchiveUi";
 import CanvasStage from "../components/canvas/CanvasStage.vue";
 import AppTopbar, { type EditorDocTab } from "../components/layout/AppTopbar.vue";
 import LeftSidebar from "../components/layout/LeftSidebar.vue";
@@ -28,6 +29,7 @@ const canvas = ref<InstanceType<typeof CanvasStage> | null>(null);
 const leftCollapsed = ref(false);
 const rightCollapsed = ref(false);
 const canEdit = ref(true);
+const exportingArchive = ref(false);
 const selectedIds = ref<string[]>([]);
 
 const tabs = ref<EditorDocTab[]>([
@@ -75,14 +77,39 @@ function handleToggleGrid() {
   canvas.value.gridVisible = !canvas.value.gridVisible;
 }
 
-function handleSave() {
+async function handleSave() {
   if (!canEdit.value) {
     toast.warning("Bạn chỉ có quyền xem trong phòng này.");
     return;
   }
-  if (activeTab.value) activeTab.value.dirty = false;
-  // TODO(DRA-10): gọi Tauri IPC lưu tệp .fsd thật khi DRA-10 hoàn tất.
-  toast.info("Tính năng lưu tệp .fsd đang được tích hợp (DRA-10).");
+  if (!props.adapter.exportFsdArchive) {
+    toast.info("Adapter hiện tại chưa hỗ trợ xuất tệp .fsd.");
+    return;
+  }
+  if (exportingArchive.value) return;
+  exportingArchive.value = true;
+  try {
+    const destPath = `${activeBoardId.value}.fsd`;
+    await props.adapter.exportFsdArchive(activeBoardId.value, destPath);
+    if (activeTab.value) activeTab.value.dirty = false;
+    toast.success(`Đã xuất ${destPath}`);
+  } catch (err: unknown) {
+    toast.error(formatFsdErrorMessage(err, "Không thể xuất tệp .fsd."));
+  } finally {
+    exportingArchive.value = false;
+  }
+}
+
+async function syncBoardAccessOnOpen(boardId: string): Promise<void> {
+  if (!props.adapter.openFsdArchive) return;
+  try {
+    const result = await props.adapter.openFsdArchive(`${boardId}.fsd`);
+    const resolved = resolveAccessRoleLabel(result.role);
+    canEdit.value = resolved.canEdit;
+    notifyMissingAssets(result.missingAssets, (msg) => toast.warning(msg));
+  } catch {
+    canEdit.value = true;
+  }
 }
 
 function handleSelectTab(tabId: string) {
@@ -148,6 +175,7 @@ function onKeyDown(e: KeyboardEvent) {
 
 onMounted(() => {
   window.addEventListener("keydown", onKeyDown);
+  void syncBoardAccessOnOpen(props.board.id);
 });
 
 onBeforeUnmount(() => {

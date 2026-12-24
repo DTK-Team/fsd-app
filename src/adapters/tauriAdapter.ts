@@ -4,6 +4,7 @@ import type {
   BoardMeta,
   BoardSnapshot,
   EphemeralPayload,
+  OpenFsdResult,
 } from "@drawteam/contract";
 import type {
   BackendAdapter,
@@ -76,5 +77,13 @@ export class TauriAdapter implements BackendAdapter {
 
   async subscribeEphemeral(boardId: string, listener: EphemeralListener): Promise<Unsubscribe> {
     return listenTauriEvent<EphemeralPayload>(`fsd://board/${boardId}/ephemeral`, listener);
+  }
+
+  async exportFsdArchive(boardId: string, destPath: string): Promise<void> {
+    await getTauriInvoke()<void>("export_fsd_archive", { boardId, destPath });
+  }
+
+  async openFsdArchive(archivePath: string): Promise<OpenFsdResult> {
+    return getTauriInvoke()<OpenFsdResult>("open_fsd_archive", { archivePath });
   }
 }

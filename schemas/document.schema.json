@@ -14,7 +14,12 @@
     "snapshots": {
       "type": "array",
       "items": { "$ref": "#/$defs/DocumentSnapshot" }
-    }
+    },
+    "tabs": {
+      "type": "array",
+      "items": { "$ref": "#/$defs/TabFile" }
+    },
+    "activeTabId": { "type": ["string", "null"] }
   },
   "$defs": {
     "ShapeKind": {
@@ -125,6 +130,33 @@
         "id": { "type": "string", "minLength": 1 },
         "createdAt": { "type": "string", "format": "date-time" },
         "label": { "type": ["string", "null"] }
+      }
+    },
+    "TabFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "title", "order", "nodes", "snapshots"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "title": { "type": "string", "minLength": 1 },
+        "order": { "type": "integer", "minimum": 0 },
+        "nodes": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/ShapeNode" }
+        },
+        "snapshots": {
+          "type": "array",
+          "items": { "$ref": "#/$defs/DocumentSnapshot" }
+        },
+        "sheetProperties": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object"
+            }
+          }
+        }
       }
     }
   }

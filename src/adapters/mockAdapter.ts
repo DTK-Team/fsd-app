@@ -1,9 +1,12 @@
 import {
   CURRENT_SCHEMA_VERSION,
+  INVALID_FSD_MESSAGE,
+  type BoardAccessRole,
   type BoardCommand,
   type BoardDelta,
   type BoardMeta,
   type BoardSnapshot,
+  type OpenFsdResult,
   type ShapeNode,
   type ShapeTransform,
 } from "@drawteam/contract";
@@ -147,5 +150,35 @@ export class MockAdapter implements BackendAdapter {
     return () => {
       this.ephemeralListeners.delete(listener);
     };
+  }
+
+  async exportFsdArchive(boardId: string, _destPath: string): Promise<void> {
+    await this.openBoard(boardId);
+  }
+
+  async openFsdArchive(archivePath: string): Promise<OpenFsdResult> {
+    const trimmed = archivePath.trim();
+    if (!trimmed || !/\.fsd$/i.test(trimmed)) {
+      throw new Error(INVALID_FSD_MESSAGE);
+    }
+    const id = trimmed.split(/[\\/]/).pop()?.replace(/\.fsd$/i, "") || "imported-board";
+    const now = new Date().toISOString();
+    const snapshot: BoardSnapshot = {
+      meta: {
+        id,
+        title: id,
+        schemaVersion: CURRENT_SCHEMA_VERSION,
+        appVersion: "0.1.0",
+        createdAt: now,
+        updatedAt: now,
+      },
+      nodes: [],
+      snapshots: [],
+      tabs: [],
+      activeTabId: null,
+    };
+    this.snapshots.set(id, snapshot);
+    const role: BoardAccessRole = "can_edit";
+    return { snapshot, role, missingAssets: [] };
   }
 }

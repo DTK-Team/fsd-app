@@ -18,9 +18,10 @@ use loro::{ExportMode, LoroDoc, LoroValue, UndoManager, VersionVector};
 use rand::{RngExt, rngs::ThreadRng};
 use serde_json::Value as JsonValue;
 use tokio::{
-    sync::{RwLock, mpsc},
-    task::JoinHandle,
+    sync::{RwLock, mpsc}, task::JoinHandle,
 };
+
+use crate::utils::fsd_archive::ExtractedFsdPackage;
 
 use iroh_blobs::ALPN as BLOBS_ALPN;
 use iroh_gossip::ALPN as GOSSIP_ALPN;
@@ -424,13 +425,12 @@ impl FSDCore {
             // 1. Tìm vị trí hiện tại (from_index) của comp_id trong layer_order
             let mut from_index = None;
             for i in 0..layer_order.len() {
-                if let Some(val) = layer_order.get(i) {
-                    if let Some(id_str) = val.as_value().and_then(|v| v.as_string()) {
-                        if id_str.as_str() == comp_id {
-                            from_index = Some(i);
-                            break;
-                        }
-                    }
+                if let Some(val) = layer_order.get(i)
+                    && let Some(id_str) = val.as_value().and_then(|v| v.as_string())
+                    && id_str.as_str() == comp_id
+                {
+                    from_index = Some(i);
+                    break;
                 }
             }
 
@@ -561,8 +561,9 @@ impl FSDCore {
         Ok(())
     }
 
-    /// 1. Thêm ảnh bằng bytes vào FsStore & gắn tag giữ lại trên đĩa
-    /// Trả về chuỗi hex Hash (64 ký tự BLAKE3) để lưu vào LoroDoc
+    /// 1. Thêm ảnh bằng bytes vào FsStore & gắn tag giữ lại trên đĩa.
+    ///
+    /// Trả về chuỗi hex Hash (64 ký tự BLAKE3) để lưu vào LoroDoc.
     pub async fn add_asset_bytes(&self, bytes: Vec<u8>) -> anyhow::Result<String> {
         let tag_info = self
             .store
@@ -677,17 +678,16 @@ impl FSDCore {
 
         // Thêm .iter() ở đây vì DiffBatch không implement trực tiếp IntoIterator
         for (container_id, diff) in diff_batch.iter() {
-            if container_id.name().as_str() == "components" {
-                if let loro::event::Diff::Map(map_diff) = diff {
-                    for (_comp_id, val_opt) in &map_diff.updated {
-                        if let Some(loro::ValueOrContainer::Value(LoroValue::Map(props))) = val_opt
-                        {
-                            if let Some(LoroValue::String(h)) = props.get("asset_hash") {
-                                let s = h.as_str();
-                                if !s.is_empty() {
-                                    hashes.insert(s.to_string());
-                                }
-                            }
+            if container_id.name().as_str() == "components"
+                && let loro::event::Diff::Map(map_diff) = diff
+            {
+                for val_opt in map_diff.updated.values() {
+                    if let Some(loro::ValueOrContainer::Value(LoroValue::Map(props))) = val_opt
+                        && let Some(LoroValue::String(h)) = props.get("asset_hash")
+                    {
+                        let s = h.as_str();
+                        if !s.is_empty() {
+                            hashes.insert(s.to_string());
                         }
                     }
                 }
@@ -747,6 +747,7 @@ impl FSDCore {
     }
 
     /// Helper nội bộ: chạy vòng lặp nhận tin từ iroh-gossip và bắn CoreEvent lên tầng ngoài
+    #[allow(clippy::too_many_arguments)]
     fn spawn_receiver_task(
         topic_id: TopicId,
         doc: LoroDoc,
@@ -920,12 +921,12 @@ impl FSDCore {
                                     _ => doc.export(ExportMode::snapshot()),
                                 };
 
-                                if let Ok(bytes) = diff {
-                                    if !bytes.is_empty() {
-                                        let _ = sender
-                                            .broadcast_neighbors(encode_raw(MSG_SYNC_RES, &bytes))
-                                            .await;
-                                    }
+                                if let Ok(bytes) = diff
+                                    && !bytes.is_empty()
+                                {
+                                    let _ = sender
+                                        .broadcast_neighbors(encode_raw(MSG_SYNC_RES, &bytes))
+                                        .await;
                                 }
                             }
 
@@ -986,6 +987,51 @@ impl FSDCore {
                 }
             }
         });
+    }
+
+    // Commit asset từ staging sang kho lưu trữ local-first theo cơ chế atomic; rollback nếu lỗi
+    pub fn commit_staged_assets_atomic(
+        package: &ExtractedFsdPackage,
+        board_assets_dir: &Path,
+    ) -> anyhow::Result<()>{
+        let backup_dir = board_assets_dir.with_extension("bak");
+        if backup_dir.exists() {
+            std::fs::remove_dir_all(&backup_dir)?;
+        }
+
+        // Sao lưu thư mục asset cũ (nếu có) để khôi phục nếu ghi bản mới thất bại
+        let had_existing = board_assets_dir.exists();
+        if had_existing {
+            std::fs::rename(board_assets_dir, &backup_dir)?;
+        }
+
+        let swap_result = (|| -> anyhow::Result<()> {
+            std::fs::create_dir_all(board_assets_dir)?;
+            for (entry_key, staged_file) in &package.staged_assets {
+                let rel = entry_key.strip_prefix("assets/").unwrap_or(entry_key);
+                let dst = board_assets_dir.join(rel);
+                if let Some(parent) = dst.parent() {
+                    std::fs::create_dir_all(parent)?;
+                }
+                std::fs::copy(staged_file, &dst)?;
+            }
+        Ok(())
+        })();
+
+        if let Err(err) = swap_result {
+            let _ = std::fs::remove_dir_all(board_assets_dir);
+            if had_existing {
+                let _ = std::fs::rename(&backup_dir, board_assets_dir);
+            }
+            let _ = std::fs::remove_dir_all(&package.staging_dir);
+            return Err(err);
+        }
+
+        if backup_dir.exists() {
+            let _ = std::fs::remove_dir_all(&backup_dir);
+        }
+        let _ = std::fs::remove_dir_all(&package.staging_dir);
+        Ok(())
     }
 }
 
