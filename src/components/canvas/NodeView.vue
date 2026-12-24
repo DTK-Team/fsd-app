@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import type Konva from "konva";
+import type { Context } from "konva/lib/Context";
+import type { Shape } from "konva/lib/Shape";
 import type { VueKonvaRef } from "vue-konva";
 import type { ShadowDirection, ShapeNode } from "@drawteam/contract";
 import { CANVAS_COLORS, NODE_COLORS } from "../../lib/canvas/tokens";
@@ -12,6 +14,7 @@ const props = defineProps<{ node: ShapeNode; draggable: boolean }>();
 const FRAME_LABEL_FONT_SIZE = 12;
 const FRAME_LABEL_OFFSET_Y = -18;
 const TEXT_PADDING = 12;
+const MIN_HIT_SIZE = 10; // đường kẻ mảnh vẫn bấm trúng được
 const TEXT_HIGHLIGHT_PAD_X = 4;
 const TEXT_HIGHLIGHT_PAD_Y = 2;
 const SHADOW_OFFSETS: Record<ShadowDirection, readonly [number, number]> = {
@@ -82,6 +85,15 @@ const flipGroupConfig = computed(() => {
   };
 });
 
+function drawThinHitArea(ctx: Context, shape: Shape) {
+  const width = Math.max(shape.width(), MIN_HIT_SIZE);
+  const height = Math.max(shape.height(), MIN_HIT_SIZE);
+  ctx.beginPath();
+  ctx.rect((shape.width() - width) / 2, (shape.height() - height) / 2, width, height);
+  ctx.closePath();
+  ctx.fillStrokeShape(shape);
+}
+
 const boxConfig = computed(() => {
   const { width, height, style } = props.node;
   const useGradient = Boolean(style.gradientEnabled && style.fill);
@@ -121,6 +133,7 @@ const boxConfig = computed(() => {
     dash,
     lineCap: style.sketch ? ("round" as const) : undefined,
     cornerRadius: style.borderRadius,
+    hitFunc: Math.min(width, height) < MIN_HIT_SIZE ? drawThinHitArea : undefined,
     shadowEnabled: Boolean(style.shadow),
     shadowColor: "rgba(9, 9, 11, 0.18)",
     shadowBlur: 10,

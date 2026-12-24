@@ -4,7 +4,7 @@ import type Konva from "konva";
 import type { Context } from "konva/lib/Context";
 import type { Shape } from "konva/lib/Shape";
 import type { VueKonvaRef } from "vue-konva";
-import { SHAPE_KINDS, type ShapeKind, type ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@drawteam/contract";
 import type { BackendAdapter } from "../../adapters/backendAdapter";
 import { useBoard } from "../../composables/useBoard";
 import { useSelection } from "../../composables/useSelection";
@@ -15,8 +15,10 @@ import { useEditGuard } from "../../composables/useEditGuard";
 import { useLayerOrder } from "../../composables/useLayerOrder";
 import { useMarquee } from "../../composables/useMarquee";
 import { useNodeTransform } from "../../composables/useNodeTransform";
-import { createNode, DEFAULT_SIZE } from "../../lib/canvas/defaults";
+import { blockSize, buildBlockNodes } from "../../lib/canvas/blocks/build";
 import { findContainedNodes } from "../../lib/canvas/frame";
+import { withGroupMembers } from "../../lib/canvas/group";
+import { getBlock } from "../../lib/canvas/library";
 import {
   CANVAS_COLORS,
   DRAG_DATA_TYPE,
@@ -40,6 +42,7 @@ const MOD = isMac ? "⌘" : "Ctrl+";
 const containerRef = ref<HTMLDivElement | null>(null);
 const stageRef = ref<VueKonvaRef<Konva.Stage> | null>(null);
 const contentLayerRef = ref<VueKonvaRef<Konva.Layer> | null>(null);
+const selectionLayerRef = ref<InstanceType<typeof SelectionLayer> | null>(null);
 const size = ref({ width: 0, height: 0 });
 const errorMessage = ref<string | null>(null);
 
@@ -57,7 +60,8 @@ const viewport = useViewport(getStage, `fsd.viewport.${props.boardId}`);
 const guard = useEditGuard(() => props.canEdit);
 const clipboard = useClipboard(board, selection, guard.ensureCanEdit);
 const layerOrder = useLayerOrder(board, selection, guard.ensureCanEdit);
-const marqueeTool = useMarquee(getContentLayer, selection);
+const withGroup = (ids: string[]) => withGroupMembers(ids, board.nodes.value);
+const marqueeTool = useMarquee(getContentLayer, selection, withGroup);
 const transform = useNodeTransform({
   board,
   selection,
@@ -127,6 +131,13 @@ function nodeIdOf(target: Konva.Node): string | null {
   return target.findAncestor(".node", true)?.id() ?? null;
 }
 
+/** Shift/Ctrl + click: thêm hoặc bỏ cả cụm chứa khối. */
+function toggleGroup(nodeId: string) {
+  const members = withGroup([nodeId]);
+  const others = selection.ids.value.filter((id) => !members.includes(id));
+  selection.select(selection.has(nodeId) ? others : [...others, ...members]);
+}
+
 function onMouseDown(e: Konva.KonvaEventObject<MouseEvent>) {
   const stage = getStage();
   if (!stage) return;
@@ -142,12 +153,12 @@ function onMouseDown(e: Konva.KonvaEventObject<MouseEvent>) {
   const nodeId = nodeIdOf(e.target);
   const additive = e.evt.shiftKey || e.evt.ctrlKey || e.evt.metaKey;
   if (e.evt.button === 2) {
-    if (nodeId && !selection.has(nodeId)) selection.select([nodeId]);
+    if (nodeId && !selection.has(nodeId)) selection.select(withGroup([nodeId]));
     return;
   }
   if (nodeId) {
-    if (additive) selection.toggle(nodeId);
-    else if (!selection.has(nodeId)) selection.select([nodeId]);
+    if (additive) toggleGroup(nodeId);
+    else if (!selection.has(nodeId)) selection.select(withGroup([nodeId]));
     else narrowOnClickId = nodeId; // click không kéo trong nhóm đang chọn => chọn riêng khối đó
     return;
   }
@@ -175,6 +186,11 @@ function onStageDragMove(e: Konva.KonvaEventObject<DragEvent>) {
   if (e.target === getStage()) getStage()?.batchDraw(); // vẽ lại lưới khi pan
 }
 
+function onNodeDragMove(e: Konva.KonvaEventObject<DragEvent>) {
+  transform.onDragMove(e);
+  selectionLayerRef.value?.redraw(); // khung cụm đi theo khối đang kéo
+}
+
 function onWheel(e: Konva.KonvaEventObject<WheelEvent>) {
   menuPosition.value = null;
   viewport.onWheel(e);
@@ -189,9 +205,8 @@ function viewCenterWorld() {
 }
 
 /** Vị trí đặt khối mới (góc trên-trái) trong frame đang chọn: giữa phần frame đang nhìn thấy, kẹp trong frame. */
-function pointInsideFrame(frame: ShapeNode, kind: ShapeKind) {
+function pointInsideFrame(frame: ShapeNode, size: { width: number; height: number }) {
   const stage = getStage();
-  const size = DEFAULT_SIZE[kind];
   const s = stage?.scaleX() ?? 1;
   const view = stage
     ? {
@@ -232,14 +247,16 @@ function activeFrame(): ShapeNode | null {
   return null;
 }
 
-async function createShapeAt(kind: ShapeKind, point?: { x: number; y: number }) {
-  if (!guard.ensureCanEdit()) return null;
-  const frame = !point && kind !== "frame" ? activeFrame() : null;
-  const target = point ?? (frame ? pointInsideFrame(frame, kind) : viewCenterWorld());
-  const node = createNode(kind, target, board.nodes.value.values());
-  await board.dispatch({ type: "CreateShape", node });
-  selection.select([node.id]);
-  return node;
+async function createBlockAt(blockId: string, point?: { x: number; y: number }) {
+  const block = getBlock(blockId);
+  if (!block || !guard.ensureCanEdit()) return;
+  const isFrame = block.parts.some((part) => part.kind === "frame");
+  const frame = !point && !isFrame ? activeFrame() : null;
+  const target = point ?? (frame ? pointInsideFrame(frame, blockSize(block)) : viewCenterWorld());
+  const nodes = buildBlockNodes(block, target, board.nodes.value.values());
+  // TODO(DRA-4): contract chưa có lệnh batch; mỗi phần của element là một CreateShape.
+  for (const node of nodes) await board.dispatch({ type: "CreateShape", node });
+  selection.select(nodes.map((node) => node.id));
 }
 
 function toWorld(clientX: number, clientY: number) {
@@ -255,10 +272,10 @@ function onDragOver(e: DragEvent) {
 }
 
 function onDrop(e: DragEvent) {
-  const kind = e.dataTransfer?.getData(DRAG_DATA_TYPE);
-  if (!kind || !(SHAPE_KINDS as readonly string[]).includes(kind)) return;
+  const blockId = e.dataTransfer?.getData(DRAG_DATA_TYPE);
+  if (!blockId || !getBlock(blockId)) return;
   e.preventDefault();
-  void createShapeAt(kind as ShapeKind, toWorld(e.clientX, e.clientY));
+  void createBlockAt(blockId, toWorld(e.clientX, e.clientY));
 }
 
 // ---------- Hành động (menu + phím tắt) ----------
@@ -351,7 +368,7 @@ const stageConfig = computed(() => ({ width: size.value.width, height: size.valu
 const draggableNodes = computed(() => props.canEdit && !viewport.spaceHeld.value);
 
 defineExpose({
-  createShapeAt,
+  createBlockAt,
   zoomIn: viewport.zoomIn,
   zoomOut: viewport.zoomOut,
   zoomTo: viewport.zoomTo,
@@ -382,7 +399,7 @@ defineExpose({
       <v-layer
         ref="contentLayerRef"
         @dragstart="transform.onDragStart"
-        @dragmove="transform.onDragMove"
+        @dragmove="onNodeDragMove"
         @dragend="transform.onDragEnd"
       >
         <NodeView
@@ -393,6 +410,7 @@ defineExpose({
         />
       </v-layer>
       <SelectionLayer
+        ref="selectionLayerRef"
         :ids="selection.ids.value"
         :nodes="board.nodes.value"
         :can-edit="canEdit"

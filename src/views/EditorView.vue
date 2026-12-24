@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { toast } from "vue-sonner";
-import type { BoardMeta, EphemeralPayload, ShapeKind } from "@drawteam/contract";
+import type { BoardMeta, EphemeralPayload } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
 import {
   formatFsdErrorMessage,
@@ -71,12 +71,12 @@ watch(
   }
 );
 
-function handleAddShape(kind: ShapeKind) {
+function handleAddBlock(blockId: string) {
   if (!canEdit.value) {
     toast.warning("Bạn chỉ có quyền xem trong phòng này.");
     return;
   }
-  canvas.value?.createShapeAt(kind);
+  void canvas.value?.createBlockAt(blockId);
   if (activeTab.value) activeTab.value.dirty = true;
 }
 
@@ -250,7 +250,7 @@ onBeforeUnmount(() => {
     />
 
     <div class="flex min-h-0 flex-1 overflow-hidden">
-      <LeftSidebar :collapsed="leftCollapsed" :can-edit="canEdit" @add-shape="handleAddShape" />
+      <LeftSidebar :collapsed="leftCollapsed" :can-edit="canEdit" @add-block="handleAddBlock" />
 
       <main
         class="min-w-0 flex-1 overflow-hidden bg-[var(--bg-canvas)]"

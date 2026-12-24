@@ -1,0 +1,188 @@
+import type { ShapeKind, ShapeStyle } from "@drawteam/contract";
+import { NODE_COLORS } from "../tokens";
+import { ICON_FONT_FAMILY, ICONS, type IconName } from "./icons";
+
+/** Một khối v1 trong element ghép; toạ độ tính từ góc trên-trái của element. */
+export interface BlockPart {
+  kind: ShapeKind;
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  rotation?: number;
+  text?: string;
+  style?: Partial<ShapeStyle>;
+}
+
+export interface BlockPreset {
+  id: string;
+  label: string;
+  /** Tên tiếng Anh và từ khóa phụ để tìm kiếm. */
+  keywords: string;
+  parts: readonly BlockPart[];
+}
+
+interface TextOptions extends Partial<ShapeStyle> {
+  height?: number;
+}
+
+const C = NODE_COLORS;
+export const PILL_RADIUS = 999;
+const LINE_HEIGHT = 1.25;
+const ICON_PADDING = 2; // Konva cắt mất ký tự khi khung chữ vừa khít
+
+export const preset = (
+  id: string,
+  label: string,
+  keywords: string,
+  parts: BlockPart[]
+): BlockPreset => ({ id, label, keywords, parts });
+
+export const box = (
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  style: Partial<ShapeStyle> = {}
+): BlockPart => ({ kind: "rect", x, y, width, height, style });
+
+export const fill = (
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  color: string,
+  borderRadius = 0
+) => box(x, y, width, height, { fill: color, stroke: null, strokeWidth: 0, borderRadius });
+
+export const hline = (x: number, y: number, width: number, color: string = C.border) =>
+  fill(x, y, width, 1, color);
+
+export const circle = (x: number, y: number, size: number, style: Partial<ShapeStyle> = {}) =>
+  box(x, y, size, size, { borderRadius: size / 2, ...style });
+
+/** Đoạn thẳng nối hai điểm, dựng bằng một khối mảnh xoay quanh góc trên-trái. */
+export function segment(
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  color: string = C.text,
+  thickness = 2
+): BlockPart {
+  const angle = Math.atan2(y2 - y1, x2 - x1);
+  const half = thickness / 2;
+  return {
+    ...fill(
+      x1 + Math.sin(angle) * half,
+      y1 - Math.cos(angle) * half,
+      Math.hypot(x2 - x1, y2 - y1),
+      thickness,
+      color
+    ),
+    rotation: (angle * 180) / Math.PI,
+  };
+}
+
+export const polyline = (points: [number, number][], thickness = 2) =>
+  points.slice(1).map(([x, y], i) => segment(points[i][0], points[i][1], x, y, C.text, thickness));
+
+export const outline = (points: [number, number][]) => polyline([...points, points[0]]);
+
+export function label(
+  x: number,
+  y: number,
+  width: number,
+  text: string,
+  options: TextOptions = {}
+) {
+  const { height, ...style } = options;
+  const fontSize = style.fontSize ?? 14;
+  const lines = text.split("\n").length;
+  return {
+    kind: "text",
+    x,
+    y,
+    width,
+    height: height ?? Math.ceil(lines * fontSize * LINE_HEIGHT),
+    text,
+    style: { fontSize, wordWrap: lines > 1, ...style },
+  } satisfies BlockPart;
+}
+
+export const muted = (
+  x: number,
+  y: number,
+  width: number,
+  text: string,
+  options: TextOptions = {}
+) => label(x, y, width, text, { fontSize: 12, color: C.textMuted, ...options });
+
+export const icon = (
+  x: number,
+  y: number,
+  name: IconName,
+  size = 20,
+  color: string = C.text
+): BlockPart => ({
+  kind: "text",
+  x: x - ICON_PADDING,
+  y: y - ICON_PADDING,
+  width: size + ICON_PADDING * 2,
+  height: size + ICON_PADDING * 2,
+  text: ICONS[name].glyph,
+  style: {
+    fontFamily: ICON_FONT_FAMILY,
+    fontSize: size,
+    color,
+    textAlign: "center",
+    verticalAlign: "middle",
+    wordWrap: false,
+  },
+});
+
+export const button = (
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  text: string,
+  style: Partial<ShapeStyle> = {}
+): BlockPart => ({ kind: "button", x, y, width, height, text, style });
+
+export const outlineButton = (
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  text: string,
+  style: Partial<ShapeStyle> = {}
+) =>
+  button(x, y, width, height, text, {
+    fill: C.background,
+    stroke: C.text,
+    strokeWidth: 1,
+    color: C.text,
+    ...style,
+  });
+
+export const field = (
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  text: string,
+  style: Partial<ShapeStyle> = {}
+): BlockPart => ({ kind: "input", x, y, width, height, text, style });
+
+export const picture = (x: number, y: number, width: number, height: number): BlockPart => ({
+  kind: "image",
+  x,
+  y,
+  width,
+  height,
+});
+
+/** Lặp phần tử theo hàng/cột. */
+export const repeat = <T>(items: readonly T[], build: (item: T, index: number) => BlockPart[]) =>
+  items.flatMap(build);

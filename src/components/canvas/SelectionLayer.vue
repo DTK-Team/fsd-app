@@ -1,8 +1,11 @@
 <script setup lang="ts">
-import { computed, nextTick, watch } from "vue";
+import { computed, nextTick, ref, watch } from "vue";
 import type Konva from "konva";
+import type { Context } from "konva/lib/Context";
+import type { Shape } from "konva/lib/Shape";
 import type { VueKonvaRef } from "vue-konva";
 import type { ShapeNode } from "@drawteam/contract";
+import { selectedGroups } from "../../lib/canvas/group";
 import {
   CANVAS_COLORS,
   MIN_NODE_SIZE,
@@ -28,7 +31,45 @@ function setRef(id: string, el: unknown) {
 }
 
 // Khối locked không resize được (DRA-24 làm UI khóa).
-const visibleIds = computed(() => props.ids.filter((id) => props.nodes.get(id)?.locked === false));
+// Cụm nhiều khối có một khung chung, không resize từng phần.
+const groups = computed(() => selectedGroups(props.ids, props.nodes));
+const visibleIds = computed(() => {
+  const grouped = new Set(groups.value.flat());
+  return props.ids.filter((id) => !grouped.has(id) && props.nodes.get(id)?.locked === false);
+});
+
+const GROUP_PADDING = 4;
+const groupConfig = computed(() => ({
+  listening: false,
+  stroke: CANVAS_COLORS.accent,
+  strokeWidth: SELECTION_STROKE_WIDTH,
+  strokeScaleEnabled: false,
+  // Đọc vị trí từ node Konva lúc vẽ để khung đi theo khi đang kéo.
+  sceneFunc(ctx: Context, shape: Shape) {
+    ctx.beginPath();
+    for (const ids of groups.value) {
+      const rects = ids.flatMap((id) => {
+        const node = props.resolveNode(id);
+        return node ? [node.getClientRect({ relativeTo: node.getLayer() ?? undefined })] : [];
+      });
+      if (rects.length === 0) continue;
+      const x = Math.min(...rects.map((r) => r.x)) - GROUP_PADDING;
+      const y = Math.min(...rects.map((r) => r.y)) - GROUP_PADDING;
+      const right = Math.max(...rects.map((r) => r.x + r.width)) + GROUP_PADDING;
+      const bottom = Math.max(...rects.map((r) => r.y + r.height)) + GROUP_PADDING;
+      ctx.rect(x, y, right - x, bottom - y);
+    }
+    ctx.strokeShape(shape);
+  },
+}));
+
+const layerRef = ref<VueKonvaRef<Konva.Layer> | null>(null);
+const redraw = () => layerRef.value?.getNode().batchDraw();
+defineExpose({ redraw });
+watch(
+  () => props.nodes,
+  () => void nextTick(redraw)
+);
 
 let attachRun = 0;
 async function attach() {
@@ -61,7 +102,10 @@ const config = computed(() => ({
     newBox: { width: number; height: number }
   ) {
     const min = MIN_NODE_SIZE * props.getScale();
-    return newBox.width < min || newBox.height < min ? (oldBox as typeof newBox) : newBox;
+    const tooSmall =
+      (newBox.width < min && newBox.width < oldBox.width) ||
+      (newBox.height < min && newBox.height < oldBox.height);
+    return tooSmall ? (oldBox as typeof newBox) : newBox;
   },
 }));
 
@@ -76,7 +120,8 @@ const marqueeConfig = computed(() => ({
 </script>
 
 <template>
-  <v-layer>
+  <v-layer ref="layerRef">
+    <v-shape v-if="groups.length > 0" :config="groupConfig" />
     <v-transformer
       v-for="id in visibleIds"
       :key="id"

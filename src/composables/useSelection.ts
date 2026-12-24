@@ -11,9 +11,6 @@ export function useSelection(nodes: { value: Map<string, ShapeNode> }) {
   const clear = () => {
     if (ids.value.length > 0) ids.value = [];
   };
-  const toggle = (id: string) => {
-    ids.value = has(id) ? ids.value.filter((item) => item !== id) : [...ids.value, id];
-  };
 
   // Bỏ id của node đã bị xóa.
   watch(
@@ -24,7 +21,7 @@ export function useSelection(nodes: { value: Map<string, ShapeNode> }) {
     }
   );
 
-  return { ids, has, select, clear, toggle };
+  return { ids, has, select, clear };
 }
 
 export type Selection = ReturnType<typeof useSelection>;

@@ -22,6 +22,10 @@ interface DragSession {
 
 const COMMIT_ERROR_MESSAGE = "Không thể lưu thay đổi. Vui lòng thử lại.";
 
+/** Khối vốn mảnh hơn mức tối thiểu (đường kẻ) giữ nguyên bề dày khi resize chiều còn lại. */
+const resized = (size: number, scale: number) =>
+  Math.max(Math.min(MIN_NODE_SIZE, size), size * scale);
+
 /**
  * Kéo/resize chạy 60fps trên node Konva (Optimistic UI); chỉ gửi lệnh ở dragend/transformend,
  * gom MỌI khối liên quan vào MỘT CommitTransform.
@@ -125,8 +129,8 @@ export function useNodeTransform({
         id,
         x: node.x(),
         y: node.y(),
-        width: resize ? Math.max(MIN_NODE_SIZE, data.width * node.scaleX()) : data.width,
-        height: resize ? Math.max(MIN_NODE_SIZE, data.height * node.scaleY()) : data.height,
+        width: resize ? resized(data.width, node.scaleX()) : data.width,
+        height: resize ? resized(data.height, node.scaleY()) : data.height,
         rotation: node.rotation(),
       });
     }
