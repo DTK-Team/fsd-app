@@ -111,7 +111,7 @@ const {
         v-else
         :nodes="selectedNodes"
         :disabled="isReadOnly"
-        @commit="(field, value, constrain) => commitTransform(field, value, constrain)"
+        @commit="(field, value) => commitTransform(field, value, false)"
         @update-style="updateStyle"
         @reorder="reorderLayer"
       />

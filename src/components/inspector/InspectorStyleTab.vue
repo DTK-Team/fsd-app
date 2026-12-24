@@ -210,7 +210,7 @@ function commitFillHex() {
   const trimmed = fillDraft.value.trim();
   if (!trimmed) {
     if (sharedFill.value.mixed) return;
-    emit("update-style", { fill: null });
+    emit("update-style", { fill: null, gradientEnabled: false });
     return;
   }
   const hex = normalizeHexColor(trimmed);
@@ -267,7 +267,11 @@ function handleGradientColorPicker(e: Event) {
   const value = (e.target as HTMLInputElement).value.toUpperCase();
   gradientColorDraft.value = value;
   styleError.value = null;
-  emitDebouncedStyle({ gradientEnabled: true, gradientColor: value });
+  emitDebouncedStyle({
+    ...(fillEnabled.value ? {} : { fill: "#FFFFFF" }),
+    gradientEnabled: true,
+    gradientColor: value,
+  });
 }
 
 function commitGradientColorHex() {
@@ -283,12 +287,17 @@ function commitGradientColorHex() {
   }
   styleError.value = null;
   gradientColorDraft.value = hex;
-  emit("update-style", { gradientEnabled: true, gradientColor: hex });
+  emit("update-style", {
+    ...(fillEnabled.value ? {} : { fill: "#FFFFFF" }),
+    gradientEnabled: true,
+    gradientColor: hex,
+  });
 }
 
 function handleGradientDirection(value: string) {
   if (props.disabled) return;
   emit("update-style", {
+    ...(fillEnabled.value ? {} : { fill: "#FFFFFF" }),
     gradientEnabled: true,
     gradientDirection: value as GradientDirection,
   });

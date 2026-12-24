@@ -15,7 +15,7 @@ const emit = defineEmits<{
     <button
       type="button"
       tabindex="-1"
-      aria-label="Tăng"
+      aria-label="Increase"
       :disabled="disabled"
       class="inline-flex h-3 w-3.5 cursor-pointer items-center justify-center rounded-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
       @mousedown.prevent
@@ -26,7 +26,7 @@ const emit = defineEmits<{
     <button
       type="button"
       tabindex="-1"
-      aria-label="Giảm"
+      aria-label="Decrease"
       :disabled="disabled"
       class="inline-flex h-3 w-3.5 cursor-pointer items-center justify-center rounded-xs text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
       @mousedown.prevent

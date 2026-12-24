@@ -12,6 +12,7 @@ import {
 import type { ShapeNode, ShapeStylePatch } from "@drawteam/contract";
 import type { ZOrderOp } from "../../lib/canvas/zorder";
 import {
+  MIN_SHAPE_DIMENSION,
   readSharedValue,
   validateAngle,
   validateCoordinate,
@@ -27,7 +28,7 @@ const props = defineProps<{
 }>();
 
 const emit = defineEmits<{
-  (e: "commit", field: TransformField, value: number, constrainProportions: boolean): void;
+  (e: "commit", field: TransformField, value: number): void;
   (e: "update-style", patch: ShapeStylePatch): void;
   (e: "reorder", op: ZOrderOp): void;
 }>();
@@ -106,12 +107,26 @@ function commitField(key: TransformField) {
   fieldError.value = null;
   drafts[key] = String(result.value);
   if (!current.mixed && current.value === result.value) return;
-  emit("commit", key, result.value, false);
+  emit("commit", key, result.value);
 }
 
 function handleBlur(key: TransformField) {
   focusedField.value = null;
   if (dirtyField.value !== key) return;
+  commitField(key);
+}
+
+function applyDelta(key: TransformField, delta: number) {
+  const current = Number(drafts[key] || (shared.value[key].mixed ? 0 : shared.value[key].value));
+  if (!Number.isFinite(current)) return;
+  let next = current + delta;
+  if (key === "width" || key === "height") {
+    next = Math.max(MIN_SHAPE_DIMENSION, next);
+  } else if (key === "rotation") {
+    next = ((next % 360) + 360) % 360;
+  }
+  drafts[key] = String(next);
+  dirtyField.value = key;
   commitField(key);
 }
 
@@ -124,22 +139,13 @@ function handleKeyDown(e: KeyboardEvent, key: TransformField) {
   if (e.key === "ArrowUp" || e.key === "ArrowDown") {
     e.preventDefault();
     const step = e.shiftKey ? NUDGE_SHIFT_STEP : NUDGE_STEP;
-    const delta = e.key === "ArrowUp" ? step : -step;
-    const current = Number(drafts[key] || (shared.value[key].mixed ? 0 : shared.value[key].value));
-    if (!Number.isFinite(current)) return;
-    drafts[key] = String(current + delta);
-    dirtyField.value = key;
-    commitField(key);
+    applyDelta(key, e.key === "ArrowUp" ? step : -step);
   }
 }
 
 function stepField(key: TransformField, dir: 1 | -1) {
   if (props.disabled) return;
-  const current = Number(drafts[key] || (shared.value[key].mixed ? 0 : shared.value[key].value));
-  if (!Number.isFinite(current)) return;
-  drafts[key] = String(current + dir * NUDGE_STEP);
-  dirtyField.value = key;
-  commitField(key);
+  applyDelta(key, dir * NUDGE_STEP);
 }
 
 function rotate90CounterClockwise() {
@@ -148,7 +154,7 @@ function rotate90CounterClockwise() {
   const next = (((base - 90) % 360) + 360) % 360;
   drafts.rotation = String(next);
   fieldError.value = null;
-  emit("commit", "rotation", next, false);
+  emit("commit", "rotation", next);
 }
 </script>
 

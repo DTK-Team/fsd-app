@@ -215,7 +215,7 @@ function commitColorHex() {
   if (colorDraft.value.trim() === "" && sharedColor.value.mixed) return;
   const hex = normalizeHexColor(colorDraft.value);
   if (!hex) {
-    textError.value = "Mã màu chữ không hợp lệ (ví dụ #09090B).";
+    textError.value = "Invalid font color hex (e.g. #09090B).";
     syncFromNodes();
     return;
   }
@@ -256,7 +256,7 @@ function commitTextBgHex() {
   }
   const hex = normalizeHexColor(trimmed);
   if (!hex) {
-    textError.value = "Mã màu nền chữ không hợp lệ (ví dụ #FEF8E5).";
+    textError.value = "Invalid background color hex (e.g. #FEF8E5).";
     syncFromNodes();
     return;
   }
@@ -297,7 +297,7 @@ function commitTextBorderHex() {
   }
   const hex = normalizeHexColor(trimmed);
   if (!hex) {
-    textError.value = "Mã màu viền chữ không hợp lệ (ví dụ #2563EB).";
+    textError.value = "Invalid border color hex (e.g. #2563EB).";
     syncFromNodes();
     return;
   }
