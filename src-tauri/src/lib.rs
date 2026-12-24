@@ -1,3 +1,5 @@
+mod commands;
+
 pub fn list_boards_impl() -> Result<Vec<fsd_contract::BoardMeta>, String> {
     Ok(Vec::new())
 }

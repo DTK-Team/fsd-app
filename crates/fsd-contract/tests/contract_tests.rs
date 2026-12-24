@@ -64,6 +64,8 @@ fn roundtrip_all_seven_v1_blocks_losslessly() {
             created_at: "2026-12-16T10:00:00Z".to_string(),
             label: Some("Initial wireframe".to_string()),
         }],
+        tabs: None,
+        active_tab_id: None,
     };
 
     let json = serde_json::to_string(&doc).expect("serialize BoardDocument");
@@ -135,6 +137,8 @@ fn document_rejects_invalid_metrics() {
     let doc = BoardDocument {
         nodes: vec![node],
         snapshots: vec![],
+        tabs: None,
+        active_tab_id: None,
     };
     let json = serde_json::to_string(&doc).unwrap();
     let err = parse_document(&json).expect_err("opacity > 1 must fail");
@@ -154,6 +158,8 @@ fn roundtrip_board_snapshot_commands_deltas_and_ephemeral() {
         },
         nodes: vec![sample_node("n1", ShapeKind::Rect, 0)],
         snapshots: vec![],
+        tabs: None,
+        active_tab_id: None,
     };
     let snap_json = serde_json::to_string(&snapshot).unwrap();
     let snap_back: BoardSnapshot = serde_json::from_str(&snap_json).unwrap();

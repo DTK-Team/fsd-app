@@ -70,9 +70,25 @@ export interface DocumentSnapshot {
   label?: string | null;
 }
 
+export type SheetComponentProperties = Record<
+  string,
+  Record<string, Record<string, unknown>>
+>;
+
+export interface TabFile {
+  id: string;
+  title: string;
+  order: number;
+  nodes: ShapeNode[];
+  snapshots: DocumentSnapshot[];
+  sheetProperties?: SheetComponentProperties | null;
+}
+
 export interface BoardDocument {
   nodes: ShapeNode[];
   snapshots: DocumentSnapshot[];
+  tabs?: TabFile[];
+  activeTabId?: string | null;
 }
 
 export interface BoardSnapshot {
@@ -164,7 +180,15 @@ export interface EphemeralPayload {
 }
 
 export interface ContractError {
-  code: "INVALID_FSD_MANIFEST" | "INVALID_FSD_DOCUMENT";
+  code: "INVALID_FSD_MANIFEST" | "INVALID_FSD_DOCUMENT" | "UNSUPPORTED_SCHEMA_VERSION";
   message: string;
   detail: string;
+}
+
+export type BoardAccessRole = "can_view" | "can_edit";
+
+export interface OpenFsdResult {
+  snapshot: BoardSnapshot;
+  role: BoardAccessRole;
+  missingAssets: string[];
 }
