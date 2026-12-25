@@ -1,18 +1,13 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { Check, Copy, Loader2, Lock, X } from "lucide-vue-next";
+import { Check, FileText, Loader2, X } from "lucide-vue-next";
 import type { BoardAccessRole } from "@drawteam/contract";
 import type { RoomPeerPresence } from "../../adapters/backendAdapter";
-import FlatSelect from "../ui/FlatSelect.vue";
+import PeerRoleMenu from "../workspace/PeerRoleMenu.vue";
 
 const DISPLAY_NAME_KEY = "fsd.profile.displayName";
 
 const PEER_COLORS = ["#059669", "#7c3aed", "#d97706", "#2563eb", "#db2777", "#0891b2"] as const;
-
-const ROLE_OPTIONS: readonly { value: BoardAccessRole; label: string }[] = [
-  { value: "can_view", label: "Chỉ xem" },
-  { value: "can_edit", label: "Chỉnh sửa" },
-];
 
 const props = defineProps<{
   open: boolean;
@@ -88,10 +83,6 @@ function peerInitials(name: string, peerId: string): string {
   return source.slice(0, 2).toUpperCase() || "?";
 }
 
-function roleLabel(role: BoardAccessRole): string {
-  return role === "can_edit" ? "Chỉnh sửa" : "Chỉ xem";
-}
-
 function handleSubmitCreate(): void {
   const trimmed = displayName.value.trim();
   if (!trimmed) {
@@ -124,11 +115,6 @@ async function handleCopyCode(): Promise<void> {
     codeInputRef.value?.focus();
     codeInputRef.value?.select();
   }
-}
-
-function handleRoleChange(peerId: string, nextValue: string): void {
-  const role: BoardAccessRole = nextValue === "can_edit" ? "can_edit" : "can_view";
-  emit("change-role", peerId, role);
 }
 
 function handleGlobalKeydown(e: KeyboardEvent): void {
@@ -181,49 +167,59 @@ onBeforeUnmount(() => {
         role="dialog"
         aria-modal="true"
         aria-labelledby="share-board-title"
-        class="w-full max-w-[380px] rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-5 text-[var(--text-primary)] shadow-[0_16px_40px_-12px_rgba(9,9,11,0.18)]"
+        class="w-full rounded-2xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-6 text-[var(--text-primary)] shadow-[0_20px_48px_-12px_rgba(9,9,11,0.2)]"
+        :class="isShared ? 'max-w-[460px]' : 'max-w-[440px]'"
       >
         <!-- Header -->
-        <div class="flex items-start justify-between gap-3">
-          <div class="min-w-0">
-            <div class="flex items-center gap-2">
-              <h2
-                id="share-board-title"
-                class="text-[15px] leading-5 font-semibold tracking-[-0.015em]"
-              >
-                Chia sẻ
-              </h2>
-              <span
-                v-if="isShared"
-                class="inline-flex items-center gap-1 text-[11px] font-medium text-[var(--success)]"
-              >
-                <span class="h-1.5 w-1.5 rounded-full bg-[var(--success)]" aria-hidden="true" />
-                Đang mở
-              </span>
-            </div>
-            <p class="mt-0.5 truncate text-xs text-[var(--text-secondary)]">
-              {{ fileName }}
-            </p>
+        <div class="flex items-center justify-between gap-3">
+          <div class="flex min-w-0 flex-wrap items-center gap-2.5">
+            <h2 id="share-board-title" class="text-[18px] leading-6 font-bold tracking-[-0.015em]">
+              {{ isShared ? "Quản lý quyền truy cập" : "Chia sẻ file" }}
+            </h2>
+
+            <span
+              v-if="isShared"
+              class="inline-flex items-center gap-1.5 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--success)]"
+            >
+              <span class="h-1.5 w-1.5 rounded-full bg-[var(--success)]" aria-hidden="true" />
+              Trực tuyến
+            </span>
+            <span
+              v-else
+              class="inline-flex items-center rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-0.5 text-xs font-medium text-[var(--text-secondary)]"
+            >
+              Chưa chia sẻ
+            </span>
           </div>
 
           <button
             type="button"
             aria-label="Đóng"
-            class="-mt-0.5 -mr-1 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+            class="-mr-1 inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             @click="emit('close')"
           >
             <X class="h-4 w-4" />
           </button>
         </div>
 
-        <!-- State 1: Riêng tư -->
-        <form v-if="!isShared" class="mt-5" @submit.prevent="handleSubmitCreate">
+        <!-- State 1: Chưa chia sẻ (Popup A) -->
+        <form v-if="!isShared" class="mt-4 space-y-4" @submit.prevent="handleSubmitCreate">
+          <!-- File summary box -->
+          <div
+            class="flex items-center gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]/70 px-3.5 py-2.5"
+          >
+            <FileText class="h-4 w-4 shrink-0 text-[var(--text-primary)]" aria-hidden="true" />
+            <span class="truncate text-[13px] font-semibold">{{ fileName }}</span>
+            <span class="shrink-0 text-xs text-[var(--text-secondary)]">· Riêng tư</span>
+          </div>
+
+          <!-- Display name -->
           <div>
             <label
               for="share-owner-name"
-              class="mb-1.5 block text-xs font-medium text-[var(--text-primary)]"
+              class="mb-1.5 block text-[13px] font-semibold text-[var(--text-primary)]"
             >
-              Tên của bạn
+              Tên hiển thị của bạn (Chủ phòng) *
             </label>
             <input
               id="share-owner-name"
@@ -232,7 +228,7 @@ onBeforeUnmount(() => {
               type="text"
               maxlength="48"
               placeholder="Nhập tên hiển thị"
-              class="h-9 w-full rounded-md border bg-[var(--bg-app)] px-3 text-[13px] text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-secondary)]/60"
+              class="h-11 w-full rounded-xl border bg-[var(--bg-surface)]/70 px-3.5 text-sm text-[var(--text-primary)] outline-none transition placeholder:text-[var(--text-secondary)]/60 focus:bg-[var(--bg-app)]"
               :class="
                 nameError
                   ? 'border-[var(--danger)]'
@@ -248,120 +244,126 @@ onBeforeUnmount(() => {
             </p>
           </div>
 
-          <div class="mt-3.5 flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-            <Lock class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-            <span>Người mới tham gia mặc định chỉ có quyền xem.</span>
+          <!-- Default role -->
+          <div>
+            <span class="mb-1.5 block text-[13px] font-semibold text-[var(--text-primary)]">
+              Quyền mặc định cho người mới vào link
+            </span>
+            <div
+              class="flex h-11 items-center justify-between rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]/70 px-3.5"
+            >
+              <span class="text-[13px] font-medium text-[var(--text-secondary)]">
+                Chỉ xem (View)
+              </span>
+              <span
+                class="rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+              >
+                Mặc định
+              </span>
+            </div>
           </div>
 
           <p
             v-if="error"
             role="alert"
-            class="mt-3 rounded-md bg-[var(--danger-soft)] px-2.5 py-2 text-xs text-[var(--danger)]"
+            class="rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]"
           >
             {{ error }}
           </p>
 
-          <div class="mt-5 flex items-center justify-end gap-2">
+          <!-- Footer -->
+          <div
+            class="flex items-center justify-end gap-2.5 border-t border-[var(--border-default)] pt-4"
+          >
             <button
               type="button"
-              class="inline-flex h-8 cursor-pointer items-center justify-center rounded-md px-3 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+              class="inline-flex h-10 cursor-pointer items-center justify-center rounded-xl border border-[var(--border-default)] bg-[var(--bg-app)] px-5 text-[13px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface)]"
               @click="emit('close')"
             >
-              Hủy
+              Đóng
             </button>
             <button
               type="submit"
               :disabled="creating"
-              class="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-md bg-[var(--primary)] px-3.5 text-xs font-medium text-[var(--primary-fg)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+              class="inline-flex h-10 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[var(--primary)] px-6 text-[13px] font-semibold text-[var(--primary-fg)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
             >
-              <Loader2 v-if="creating" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-              <span>{{ creating ? "Đang tạo..." : "Tạo mã mời" }}</span>
+              <Loader2 v-if="creating" class="h-4 w-4 animate-spin" aria-hidden="true" />
+              <span>{{ creating ? "Đang tạo..." : "Tạo link phòng" }}</span>
             </button>
           </div>
         </form>
 
-        <!-- State 2: Đang chia sẻ P2P -->
-        <div v-else class="mt-5">
-          <div>
-            <label
-              for="share-join-code"
-              class="mb-1.5 block text-xs font-medium text-[var(--text-primary)]"
+        <!-- State 2: Quản lý phòng P2P (Popup B) -->
+        <div v-else class="mt-4 space-y-4">
+          <!-- Room link + Copy -->
+          <div class="flex items-center gap-2">
+            <input
+              id="share-join-code"
+              ref="codeInputRef"
+              :value="joinCode"
+              type="text"
+              readonly
+              placeholder="link phòng"
+              aria-label="Link phòng P2P"
+              class="h-11 min-w-0 flex-1 truncate rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)]/70 px-3.5 font-mono text-[13px] text-[var(--text-secondary)] outline-none selection:bg-[var(--accent-soft)] selection:text-[var(--text-primary)] focus:border-[var(--border-strong)]"
+              @focus="codeInputRef?.select()"
+            />
+            <button
+              type="button"
+              class="inline-flex h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-xl bg-[var(--primary)] px-5 text-[13px] font-semibold text-[var(--primary-fg)] transition hover:opacity-90"
+              @click="handleCopyCode"
             >
-              Mã mời P2P
-            </label>
-            <div class="flex items-center gap-1.5">
-              <input
-                id="share-join-code"
-                ref="codeInputRef"
-                :value="joinCode"
-                type="text"
-                readonly
-                class="h-9 min-w-0 flex-1 truncate rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 font-mono text-[12px] text-[var(--text-secondary)] outline-none selection:bg-[var(--accent-soft)] selection:text-[var(--text-primary)] focus:border-[var(--border-strong)]"
-                @focus="codeInputRef?.select()"
-              />
-              <button
-                type="button"
-                class="inline-flex h-9 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface)]"
-                @click="handleCopyCode"
-              >
-                <Check v-if="copied" class="h-3.5 w-3.5 text-[var(--success)]" aria-hidden="true" />
-                <Copy v-else class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>{{ copied ? "Đã chép" : "Chép" }}</span>
-              </button>
-            </div>
+              <Check v-if="copied" class="h-4 w-4" aria-hidden="true" />
+              <span>{{ copied ? "Đã chép" : "Sao chép" }}</span>
+            </button>
           </div>
 
-          <div class="mt-4">
-            <div class="mb-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
-              Thành viên ({{ sortedPeers.length }})
+          <!-- Members card -->
+          <div class="rounded-xl border border-[var(--border-default)] bg-[var(--bg-app)] p-3.5">
+            <div
+              class="mb-2 text-[11px] font-semibold tracking-wide text-[var(--text-secondary)] uppercase"
+            >
+              THÀNH VIÊN TRONG PHÒNG ({{ sortedPeers.length }})
             </div>
 
-            <div class="max-h-[196px] space-y-0.5 overflow-y-auto">
+            <div class="max-h-[240px] divide-y divide-[var(--border-default)]/70 overflow-y-auto">
               <div
                 v-for="peer in sortedPeers"
                 :key="peer.peerId"
-                class="flex items-center justify-between gap-2.5 rounded-md px-1.5 py-1.5 transition hover:bg-[var(--bg-surface)]/60"
+                class="flex items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-1"
               >
                 <div class="flex min-w-0 items-center gap-2.5">
                   <span
-                    class="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white"
+                    class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full text-xs font-semibold text-white"
                     :style="{ backgroundColor: peerColor(peer.peerId) }"
                   >
                     {{ peerInitials(peer.displayName, peer.peerId) }}
                   </span>
-                  <div class="flex min-w-0 items-center gap-1.5 text-[13px]">
-                    <span class="truncate font-medium">{{ peer.displayName || peer.peerId }}</span>
-                    <span
-                      v-if="peer.peerId === 'local'"
-                      class="shrink-0 text-[11px] text-[var(--text-secondary)]"
-                    >
-                      bạn
-                    </span>
-                    <span
-                      v-if="peer.online && peer.peerId !== 'local'"
-                      class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--success)]"
-                      title="Trực tuyến"
-                      aria-label="Trực tuyến"
-                    />
-                  </div>
+                  <span class="truncate text-[14px] font-semibold">
+                    {{ peer.displayName || peer.peerId }}
+                    <span v-if="peer.peerId === 'local'">(Bạn)</span>
+                  </span>
                 </div>
 
                 <div class="shrink-0">
-                  <span v-if="peer.peerId === 'local'" class="text-xs text-[var(--text-secondary)]">
+                  <span
+                    v-if="peer.peerId === 'local'"
+                    class="inline-flex h-8 items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)]"
+                  >
                     {{ localRole === "can_edit" ? "Chủ phòng" : "Chỉ xem" }}
                   </span>
-                  <div v-else-if="canManageRoles" class="w-[100px]">
-                    <FlatSelect
-                      :model-value="peer.role"
-                      :options="ROLE_OPTIONS"
-                      size="xs"
-                      :disabled="updatingPeerId === peer.peerId"
-                      :aria-label="`Quyền của ${peer.displayName || peer.peerId}`"
-                      @change="(val: string) => handleRoleChange(peer.peerId, val)"
-                    />
-                  </div>
-                  <span v-else class="text-xs text-[var(--text-secondary)]">
-                    {{ roleLabel(peer.role) }}
+                  <PeerRoleMenu
+                    v-else-if="canManageRoles"
+                    :role="peer.role"
+                    :peer-label="peer.displayName || peer.peerId"
+                    :disabled="updatingPeerId === peer.peerId"
+                    @change-role="(role) => emit('change-role', peer.peerId, role)"
+                  />
+                  <span
+                    v-else
+                    class="inline-flex h-8 items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    {{ peer.role === "can_edit" ? "Edit" : "View" }}
                   </span>
                 </div>
               </div>
@@ -371,29 +373,20 @@ onBeforeUnmount(() => {
           <p
             v-if="error"
             role="alert"
-            class="mt-3 rounded-md bg-[var(--danger-soft)] px-2.5 py-2 text-xs text-[var(--danger)]"
+            class="rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]"
           >
             {{ error }}
           </p>
 
-          <div class="mt-5 flex items-center justify-between gap-2">
-            <button
-              type="button"
-              :disabled="closing"
-              class="inline-flex h-8 cursor-pointer items-center justify-center rounded-md px-2 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-60"
-              @click="emit('stop-sharing')"
-            >
-              {{ closing ? "Đang dừng..." : "Dừng chia sẻ" }}
-            </button>
-
-            <button
-              type="button"
-              class="inline-flex h-8 cursor-pointer items-center justify-center rounded-md bg-[var(--primary)] px-3.5 text-xs font-medium text-[var(--primary-fg)] transition hover:opacity-90"
-              @click="emit('close')"
-            >
-              Xong
-            </button>
-          </div>
+          <!-- Close room -->
+          <button
+            type="button"
+            :disabled="closing"
+            class="inline-flex h-11 w-full cursor-pointer items-center justify-center rounded-xl border border-[var(--danger)]/70 bg-[var(--danger-soft)]/35 text-[14px] font-semibold text-[var(--danger)] transition hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-60"
+            @click="emit('stop-sharing')"
+          >
+            {{ closing ? "Đang đóng phòng..." : "Đóng phòng" }}
+          </button>
         </div>
       </div>
     </div>
