@@ -1,14 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { toast } from "vue-sonner";
-import {
-  CURRENT_SCHEMA_VERSION,
-  type BoardAccessRole,
-  type BoardMeta,
-  type EphemeralPayload,
-  type ShapeKind,
-} from "@drawteam/contract";
-import type { BackendAdapter, RoomPeerPresence, RoomTabMeta } from "../adapters/backendAdapter";
+import type { BoardAccessRole, BoardMeta, EphemeralPayload } from "@drawteam/contract";
+import type { BackendAdapter, RoomPeerPresence } from "../adapters/backendAdapter";
 import {
   extractFsdFileName,
   formatFsdErrorMessage,
@@ -17,29 +11,26 @@ import {
   resolveAccessRoleLabel,
   setSavedFsdPath,
 } from "../lib/fsdArchiveUi";
+import {
+  createSheetView,
+  loadActiveSheet,
+  MAIN_SHEET_ID,
+  saveActiveSheet,
+} from "../lib/canvas/sheets";
 import CanvasStage from "../components/canvas/CanvasStage.vue";
-import AppTopbar, {
-  type CollaboratorAvatar,
-  type EditorDocTab,
-} from "../components/layout/AppTopbar.vue";
-import CanvasTabsBar from "../components/layout/CanvasTabsBar.vue";
+import SheetTabs from "../components/canvas/SheetTabs.vue";
+import AppTopbar, { type CollaboratorAvatar } from "../components/layout/AppTopbar.vue";
 import LeftSidebar from "../components/layout/LeftSidebar.vue";
+import LayersPanel from "../components/layout/LayersPanel.vue";
 import RightSidebar from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
 import CreateBoardDialog from "../components/dialogs/CreateBoardDialog.vue";
 import ShareBoardModal from "../components/dialogs/ShareBoardModal.vue";
-import {
-  addBoardTab,
-  getBoardTabs,
-  removeBoardTab,
-  renameBoardTab,
-  setBoardTabs,
-  type BoardTabEntry,
-} from "../lib/workspace/boardTabs";
 
 const props = defineProps<{
   adapter: BackendAdapter;
   board: BoardMeta;
+  /** App.vue còn truyền vào; editor dùng sheet nên không đọc tới. */
   initialTabId?: string | null;
 }>();
 
@@ -251,7 +242,7 @@ const collaborators = computed<CollaboratorAvatar[]>(() => {
   return list;
 });
 
-const tabs = ref<EditorDocTab[]>([
+const tabs = ref<{ id: string; title: string; dirty: boolean }[]>([
   { id: props.board.id, title: formatDocTitle(props.board.title), dirty: false },
 ]);
 const activeTabId = ref(props.board.id);
@@ -264,120 +255,28 @@ const activeBoardTitle = computed(
   () => activeTab.value?.title ?? formatDocTitle(props.board.title)
 );
 
-const pageTabs = ref<BoardTabEntry[]>(getBoardTabs(props.board.id));
-const activePageTabId = ref<string>(
-  props.initialTabId && pageTabs.value.some((t) => t.id === props.initialTabId)
-    ? props.initialTabId
-    : (pageTabs.value[0]?.id ?? props.board.id)
+// ---------- Sheet ----------
+const activeSheetId = ref(loadActiveSheet(props.board.id));
+const sheetAdapter = computed(() => createSheetView(props.adapter, activeSheetId.value));
+/** Mỗi sheet một canvas riêng; sheet đầu giữ khóa cũ để không mất góc nhìn đã lưu. */
+const sheetKey = computed(() =>
+  activeSheetId.value === MAIN_SHEET_ID
+    ? activeBoardId.value
+    : `${activeBoardId.value}/${activeSheetId.value}`
 );
-const activeCanvasId = computed(() => activePageTabId.value || activeBoardId.value);
+watch(activeBoardId, (boardId) => (activeSheetId.value = loadActiveSheet(boardId)), {
+  flush: "sync",
+});
 
-function syncPageTabsForBoard(boardId: string, preferredTabId?: string | null): void {
-  const loaded = getBoardTabs(boardId);
-  pageTabs.value = loaded;
-  if (preferredTabId && loaded.some((t) => t.id === preferredTabId)) {
-    activePageTabId.value = preferredTabId;
-  } else {
-    activePageTabId.value = loaded[0]?.id ?? boardId;
-  }
-}
-
-async function handleSelectPageTab(tabId: string): Promise<void> {
-  if (tabId === activePageTabId.value) return;
-  const target = pageTabs.value.find((t) => t.id === tabId);
-  if (target && props.adapter.createBoard) {
-    try {
-      const now = new Date().toISOString();
-      await props.adapter.createBoard({
-        id: target.id,
-        title: target.title,
-        schemaVersion: CURRENT_SCHEMA_VERSION,
-        appVersion: "0.1.0",
-        createdAt: now,
-        updatedAt: now,
-      });
-    } catch (err: unknown) {
-      toast.error(formatFsdErrorMessage(err, "Không thể mở tab."));
-      return;
-    }
-  }
-  activePageTabId.value = tabId;
+function handleSelectSheet(sheetId: string) {
+  if (sheetId === activeSheetId.value) return;
   selectedIds.value = [];
-}
-
-function areTabsEqual(a: readonly BoardTabEntry[], b: readonly BoardTabEntry[]): boolean {
-  if (a.length !== b.length) return false;
-  return a.every(
-    (tab, i) => tab.id === b[i]?.id && tab.title === b[i]?.title && tab.order === b[i]?.order
-  );
-}
-
-async function syncTabsToRoom(boardId: string, nextTabs: BoardTabEntry[]): Promise<void> {
-  if (!roomIsShared.value || !props.adapter.syncRoomTabs) return;
-  try {
-    await props.adapter.syncRoomTabs(boardId, nextTabs);
-  } catch (err: unknown) {
-    toast.error(formatFsdErrorMessage(err, "Không thể đồng bộ tab sang phòng P2P."));
-  }
-}
-
-async function handleAddPageTab(): Promise<void> {
-  if (!canEdit.value) {
-    toast.warning("Bạn chỉ có quyền xem trong phòng này.");
-    return;
-  }
-  const boardId = activeBoardId.value;
-  const { tab, tabs: nextTabs } = addBoardTab(boardId);
-  try {
-    if (props.adapter.createBoard) {
-      const now = new Date().toISOString();
-      await props.adapter.createBoard({
-        id: tab.id,
-        title: tab.title,
-        schemaVersion: CURRENT_SCHEMA_VERSION,
-        appVersion: "0.1.0",
-        createdAt: now,
-        updatedAt: now,
-      });
-    }
-  } catch (err: unknown) {
-    removeBoardTab(boardId, tab.id);
-    toast.error(formatFsdErrorMessage(err, "Không thể thêm tab mới."));
-    return;
-  }
-  pageTabs.value = nextTabs;
-  activePageTabId.value = tab.id;
-  selectedIds.value = [];
-  await syncTabsToRoom(boardId, nextTabs);
-}
-
-function handleRenamePageTab(tabId: string, nextTitle: string): void {
-  if (!canEdit.value) return;
-  const boardId = activeBoardId.value;
-  const nextTabs = renameBoardTab(boardId, tabId, nextTitle);
-  pageTabs.value = nextTabs;
-  void syncTabsToRoom(boardId, nextTabs);
-}
-
-async function handleRemovePageTab(tabId: string): Promise<void> {
-  if (!canEdit.value || pageTabs.value.length <= 1) return;
-  const boardId = activeBoardId.value;
-  const idx = pageTabs.value.findIndex((t) => t.id === tabId);
-  const nextTabs = removeBoardTab(boardId, tabId);
-  pageTabs.value = nextTabs;
-  if (activePageTabId.value === tabId) {
-    const fallback = nextTabs[Math.min(idx, nextTabs.length - 1)] ?? nextTabs[0];
-    activePageTabId.value = fallback?.id ?? boardId;
-    selectedIds.value = [];
-  }
-  if (tabId !== boardId && props.adapter.deleteBoard) {
-    await props.adapter.deleteBoard(tabId).catch(() => undefined);
-  }
-  await syncTabsToRoom(boardId, nextTabs);
+  activeSheetId.value = sheetId;
+  saveActiveSheet(activeBoardId.value, sheetId);
 }
 
 const showCreateModal = ref(false);
-const gridVisible = computed(() => canvas.value?.gridVisible ?? true);
+const gridVisible = computed(() => canvas.value?.gridVisible ?? false);
 
 watch(
   () => props.board.id,
@@ -391,21 +290,15 @@ watch(
       existing.title = title;
     }
     activeTabId.value = newId;
-    syncPageTabsForBoard(newId, props.initialTabId);
   }
 );
 
-watch(activeBoardId, (boardId, prevBoardId) => {
-  if (boardId === prevBoardId) return;
-  syncPageTabsForBoard(boardId, boardId === props.board.id ? props.initialTabId : null);
-});
-
-function handleAddShape(kind: ShapeKind) {
+function handleAddBlock(blockId: string) {
   if (!canEdit.value) {
     toast.warning("Bạn chỉ có quyền xem trong phòng này.");
     return;
   }
-  canvas.value?.createShapeAt(kind);
+  void canvas.value?.createBlockAt(blockId);
   if (activeTab.value) activeTab.value.dirty = true;
 }
 
@@ -510,92 +403,6 @@ async function syncBoardAccessOnOpen(boardId: string): Promise<void> {
   }
 }
 
-function handleSelectTab(tabId: string) {
-  if (tabId === activeTabId.value) return;
-  activeTabId.value = tabId;
-  selectedIds.value = [];
-}
-
-function handleCloseTab(tabId: string) {
-  const idx = tabs.value.findIndex((t) => t.id === tabId);
-  if (idx === -1) return;
-  const remaining = tabs.value.filter((t) => t.id !== tabId);
-  if (remaining.length === 0) {
-    emit("go-home");
-    return;
-  }
-  tabs.value = remaining;
-  if (activeTabId.value === tabId) {
-    const next = remaining[Math.min(idx, remaining.length - 1)];
-    activeTabId.value = next.id;
-    selectedIds.value = [];
-  }
-}
-
-async function handleRenameTab(tabId: string, newTitle: string) {
-  if (!canEdit.value) {
-    toast.warning("Bạn chỉ có quyền xem trong phòng này.");
-    return;
-  }
-  const cleanTitle = newTitle
-    .trim()
-    .replace(/\.fsd$/i, "")
-    .trim();
-  if (!cleanTitle) return;
-  const target = tabs.value.find((t) => t.id === tabId);
-  if (!target) return;
-  const previousTitle = target.title;
-  target.title = formatDocTitle(cleanTitle);
-  if (!props.adapter.renameBoard) return;
-  try {
-    const meta = await props.adapter.renameBoard(tabId, cleanTitle);
-    target.title = formatDocTitle(meta.title);
-    if (roomIsShared.value && tabId === activeBoardId.value) {
-      emit("board-shared", {
-        boardId: tabId,
-        joinCode: roomJoinCode.value,
-        peersOnline: Math.max(1, roomPeers.value.filter((p) => p.online).length),
-        title: meta.title,
-      });
-    }
-  } catch (err: unknown) {
-    target.title = previousTitle;
-    toast.error(formatFsdErrorMessage(err, "Không thể đổi tên tệp."));
-  }
-}
-
-async function handleNewTab(): Promise<void> {
-  if (!canEdit.value) return;
-  const existingNames = new Set(tabs.value.map((t) => t.title.toLowerCase()));
-  let title = "Untitled.fsd";
-  let n = 2;
-  while (existingNames.has(title.toLowerCase())) {
-    title = `Untitled-${n}.fsd`;
-    n += 1;
-  }
-  const id = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  const now = new Date().toISOString();
-  const meta: BoardMeta = {
-    id,
-    title: title.replace(/\.fsd$/i, ""),
-    schemaVersion: CURRENT_SCHEMA_VERSION,
-    appVersion: "0.1.0",
-    createdAt: now,
-    updatedAt: now,
-  };
-  try {
-    if (props.adapter.createBoard) {
-      await props.adapter.createBoard(meta);
-    }
-  } catch (err: unknown) {
-    toast.error(formatFsdErrorMessage(err, "Không thể tạo tab mới."));
-    return;
-  }
-  tabs.value = [...tabs.value, { id, title, dirty: false }];
-  activeTabId.value = id;
-  selectedIds.value = [];
-}
-
 function handleCreateNewBoard() {
   // TODO(DRA-10): kết nối Tauri IPC tạo tệp .fsd thật khi DRA-10 hoàn tất.
   showCreateModal.value = false;
@@ -608,7 +415,6 @@ function applyRoomState(state: {
   peers: RoomPeerPresence[];
   isShared?: boolean;
   boardTitle?: string;
-  tabs?: RoomTabMeta[];
 }): void {
   const shared =
     state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
@@ -633,16 +439,6 @@ function applyRoomState(state: {
           peersOnline: Math.max(1, roomPeers.value.filter((p) => p.online).length),
           title: remoteTitle,
         });
-      }
-    }
-    if (Array.isArray(state.tabs) && state.tabs.length > 0) {
-      const nextTabs = setBoardTabs(activeBoardId.value, state.tabs);
-      if (!areTabsEqual(pageTabs.value, nextTabs)) {
-        pageTabs.value = nextTabs;
-      }
-      if (!nextTabs.some((t) => t.id === activePageTabId.value)) {
-        activePageTabId.value = nextTabs[0]?.id ?? activeBoardId.value;
-        selectedIds.value = [];
       }
     }
   }
@@ -671,11 +467,7 @@ async function handleCreateInvite(displayName: string): Promise<void> {
   shareError.value = null;
   const boardId = activeBoardId.value;
   try {
-    const joinCode = await props.adapter.createRoomInvite(
-      boardId,
-      displayName,
-      getBoardTabs(boardId)
-    );
+    const joinCode = await props.adapter.createRoomInvite(boardId, displayName);
     await loadRoomPeers(boardId);
     if (!roomIsShared.value && activeBoardId.value === boardId) {
       roomIsShared.value = true;
@@ -942,8 +734,8 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
 <template>
   <div class="flex h-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
     <AppTopbar
-      :tabs="tabs"
-      :active-tab-id="activeTabId"
+      :title="activeBoardTitle"
+      :dirty="activeTab?.dirty"
       :left-collapsed="leftCollapsed"
       :right-collapsed="rightCollapsed"
       :can-edit="canEdit"
@@ -952,36 +744,25 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       @go-home="emit('go-home')"
       @toggle-left="leftCollapsed = !leftCollapsed"
       @toggle-right="rightCollapsed = !rightCollapsed"
-      @select-tab="handleSelectTab"
-      @close-tab="handleCloseTab"
-      @rename-tab="handleRenameTab"
-      @new-tab="handleNewTab"
       @share="handleShare"
       @export="handleExport"
     />
 
     <div class="flex min-h-0 flex-1 overflow-hidden">
-      <LeftSidebar :collapsed="leftCollapsed" :can-edit="canEdit" @add-shape="handleAddShape" />
+      <LeftSidebar :collapsed="leftCollapsed" :can-edit="canEdit" @add-block="handleAddBlock" />
 
       <main
         class="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
         @pointermove="handlePointerMove"
       >
-        <CanvasTabsBar
-          :tabs="pageTabs"
-          :active-tab-id="activePageTabId"
-          :can-edit="canEdit"
-          @select-tab="handleSelectPageTab"
-          @add-tab="handleAddPageTab"
-          @rename-tab="handleRenamePageTab"
-          @remove-tab="handleRemovePageTab"
-        />
-        <div ref="canvasViewportRef" class="relative min-h-0 flex-1 overflow-hidden">
+        <div ref="canvasViewportRef" class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
           <CanvasStage
             ref="canvas"
-            :key="activeCanvasId"
-            :adapter="adapter"
-            :board-id="activeCanvasId"
+            :key="sheetKey"
+            class="flex-1"
+            :adapter="sheetAdapter"
+            :board-id="activeBoardId"
+            :view-key="sheetKey"
             :can-edit="canEdit"
             @selection-change="selectedIds = $event"
           />
@@ -1020,6 +801,14 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
             </div>
           </div>
         </div>
+        <SheetTabs
+          :key="activeBoardId"
+          :adapter="adapter"
+          :board-id="activeBoardId"
+          :active-id="activeSheetId"
+          :can-edit="canEdit"
+          @select="handleSelectSheet"
+        />
       </main>
 
       <RightSidebar
@@ -1029,9 +818,22 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
         :grid-visible="gridVisible"
         @toggle-grid="handleToggleGrid"
       >
+        <template #layers>
+          <LayersPanel
+            v-if="canvas"
+            :key="sheetKey"
+            :layers="canvas.layers"
+            :selected-ids="selectedIds"
+            :can-edit="canEdit"
+            @select="canvas.selectLayer"
+            @set-flags="canvas.setLayerFlags"
+            @move="canvas.moveLayer"
+          />
+        </template>
         <PropertiesPanel
-          :adapter="adapter"
-          :board-id="activeCanvasId"
+          :key="sheetKey"
+          :adapter="sheetAdapter"
+          :board-id="activeBoardId"
           :selected-ids="selectedIds"
           :can-edit="canEdit"
         />

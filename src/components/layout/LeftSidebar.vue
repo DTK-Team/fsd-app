@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import { Shapes } from "lucide-vue-next";
-import type { ShapeKind } from "@drawteam/contract";
 import ComponentPalette from "../toolbar/ComponentPalette.vue";
 
 defineProps<{
@@ -8,7 +7,7 @@ defineProps<{
   canEdit: boolean;
 }>();
 
-const emit = defineEmits<{ (e: "add-shape", kind: ShapeKind): void }>();
+const emit = defineEmits<{ (e: "add-block", blockId: string): void }>();
 </script>
 
 <template>
@@ -23,8 +22,8 @@ const emit = defineEmits<{ (e: "add-shape", kind: ShapeKind): void }>();
       Khối thành phần
     </div>
 
-    <div class="min-h-0 flex-1 overflow-y-auto">
-      <ComponentPalette :can-edit="canEdit" @add-shape="emit('add-shape', $event)" />
+    <div class="min-h-0 flex-1">
+      <ComponentPalette :can-edit="canEdit" @add-block="emit('add-block', $event)" />
     </div>
   </aside>
 </template>

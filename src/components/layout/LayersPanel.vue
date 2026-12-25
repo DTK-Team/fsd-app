@@ -1,0 +1,332 @@
+<script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch, type Component } from "vue";
+import {
+  ChevronRight,
+  Circle,
+  Eye,
+  EyeOff,
+  Frame,
+  Image,
+  ListChevronsDownUp,
+  Lock,
+  LockOpen,
+  RectangleHorizontal,
+  Spline,
+  SquareDashed,
+  Star,
+  Type,
+} from "lucide-vue-next";
+import {
+  ancestorsOfSelection,
+  layerNodeIds,
+  visibleLayerRows,
+  type LayerIcon,
+  type LayerItem,
+} from "../../lib/canvas/layers";
+import type { DropPosition, LayerMove } from "../../lib/canvas/layerMove";
+
+const props = defineProps<{ layers: LayerItem[]; selectedIds: string[]; canEdit: boolean }>();
+const emit = defineEmits<{
+  (e: "select", ids: string[], additive: boolean): void;
+  (e: "set-flags", ids: string[], flags: { locked?: boolean; visible?: boolean }): void;
+  (e: "move", move: LayerMove): void;
+}>();
+
+const ICONS: Record<LayerIcon, Component> = {
+  frame: Frame,
+  group: SquareDashed,
+  text: Type,
+  image: Image,
+  ellipse: Circle,
+  connector: Spline,
+  icon: Star,
+  shape: RectangleHorizontal,
+};
+const INDENT = 18;
+const ROW_START = 4;
+const DRAG_TYPE = "application/x-fsd-layer";
+const EDGE_RATIO = 0.28; // mép trên/dưới của dòng chứa: thả cạnh nó, phần giữa: thả vào trong
+const OPEN_DELAY = 600; // ms dừng trên dòng đang thu gọn thì mở ra
+
+const listRef = ref<HTMLElement | null>(null);
+const expanded = ref<ReadonlySet<string>>(new Set());
+const selection = computed(() => new Set(props.selectedIds));
+const rows = computed(() => visibleLayerRows(props.layers, expanded.value, selection.value));
+
+function toggle(id: string) {
+  const next = new Set(expanded.value);
+  if (!next.delete(id)) next.add(id);
+  expanded.value = next;
+}
+
+// Chọn khối trên canvas: mở nhánh chứa khối và cuộn tới dòng đó.
+watch(
+  () => props.selectedIds,
+  async () => {
+    const parents = ancestorsOfSelection(props.layers, selection.value);
+    if (parents.some((id) => !expanded.value.has(id))) {
+      expanded.value = new Set([...expanded.value, ...parents]);
+    }
+    await nextTick();
+    listRef.value?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+  },
+  { immediate: true }
+);
+
+function onSelect(e: MouseEvent, item: LayerItem) {
+  emit("select", item.nodeIds, e.shiftKey || e.ctrlKey || e.metaKey);
+}
+
+// ---------- Kéo dòng tới chỗ khác ----------
+const dragged = ref<LayerItem | null>(null);
+const drop = ref<{ targetId: string; position: DropPosition } | null>(null);
+let openTimer: ReturnType<typeof setTimeout> | undefined;
+
+function onDragStart(e: DragEvent, item: LayerItem) {
+  if (!props.canEdit || !e.dataTransfer) return e.preventDefault();
+  e.dataTransfer.setData(DRAG_TYPE, item.id);
+  e.dataTransfer.effectAllowed = "move";
+  dragged.value = item;
+}
+
+function endDrag() {
+  clearTimeout(openTimer);
+  dragged.value = null;
+  drop.value = null;
+}
+onBeforeUnmount(() => clearTimeout(openTimer));
+
+function dropPosition(e: DragEvent, target: LayerItem): DropPosition {
+  const { top, height } = (e.currentTarget as HTMLElement).getBoundingClientRect();
+  const ratio = (e.clientY - top) / height;
+  if (!target.canHold) return ratio < 0.5 ? "before" : "after";
+  if (ratio < EDGE_RATIO) return "before";
+  // Dòng đang mở: ngay dưới nó là các dòng con, nên thả ở đó cũng là thả vào trong.
+  const isOpen = target.children.length > 0 && expanded.value.has(target.id);
+  return ratio > 1 - EDGE_RATIO && !isOpen ? "after" : "inside";
+}
+
+function onDragOver(e: DragEvent, target: LayerItem) {
+  const item = dragged.value;
+  if (!item) return;
+  e.preventDefault();
+  if (drop.value?.targetId !== target.id) {
+    clearTimeout(openTimer);
+    if (target.children.length > 0 && !expanded.value.has(target.id) && target.id !== item.id) {
+      openTimer = setTimeout(() => toggle(target.id), OPEN_DELAY);
+    }
+  }
+  const position = dropPosition(e, target);
+  if (drop.value?.targetId === target.id && drop.value.position === position) return;
+  drop.value = { targetId: target.id, position };
+}
+
+/** Khoảng trống dưới danh sách: đưa xuống dưới cùng, ngoài mọi frame. */
+function onDragOverEmpty(e: DragEvent) {
+  const last = props.layers[props.layers.length - 1];
+  if (!dragged.value || !last) return;
+  e.preventDefault();
+  clearTimeout(openTimer);
+  drop.value = { targetId: last.id, position: "after" };
+}
+
+function onDrop(e: DragEvent) {
+  const item = dragged.value;
+  if (!item || !drop.value) return;
+  e.preventDefault();
+  if (drop.value.position === "inside") {
+    expanded.value = new Set([...expanded.value, drop.value.targetId]);
+  }
+  emit("move", { itemId: item.id, ...drop.value });
+  endDrag();
+}
+
+const dropClass = (item: LayerItem) =>
+  drop.value?.targetId === item.id && dragged.value?.id !== item.id
+    ? `drop-${drop.value.position}`
+    : "";
+
+/** Ẩn khối cha thì ẩn cả khối bên trong; khóa khối cha thì chỉ khóa chính nó, khối bên trong vẫn sửa được. */
+const toggleVisible = (item: LayerItem) =>
+  emit("set-flags", layerNodeIds(item), { visible: !item.visible });
+const toggleLocked = (item: LayerItem) => emit("set-flags", item.nodeIds, { locked: !item.locked });
+
+const lockTitle = ({ locked, isPart }: LayerItem) => {
+  if (!isPart) return locked ? "Mở khóa" : "Khóa";
+  return locked ? "Mở khóa để chỉnh riêng phần này" : "Khóa lại vào component";
+};
+
+function rowClass(index: number) {
+  const row = rows.value[index];
+  if (!row.selected && !row.inSelected) return "rounded-md hover:bg-[var(--bg-surface)]";
+  const next = rows.value[index + 1];
+  return [
+    row.selected ? "layer-selected rounded-t-md" : "layer-in-selected",
+    next?.inSelected ? "" : "rounded-b-md",
+  ];
+}
+</script>
+
+<template>
+  <div class="flex h-full min-h-0 flex-col">
+    <div class="flex h-10 shrink-0 items-center justify-between pr-2 pl-4">
+      <h2 class="text-xs font-semibold">Layers</h2>
+      <button
+        type="button"
+        title="Thu gọn tất cả"
+        aria-label="Thu gọn tất cả"
+        :disabled="expanded.size === 0"
+        class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-40"
+        @click="expanded = new Set()"
+      >
+        <ListChevronsDownUp class="h-4 w-4" />
+      </button>
+    </div>
+
+    <p v-if="rows.length === 0" class="px-4 py-6 text-center text-xs text-[var(--text-secondary)]">
+      Board chưa có khối nào.
+    </p>
+    <ul
+      v-else
+      ref="listRef"
+      role="tree"
+      aria-label="Layers"
+      aria-multiselectable="true"
+      class="min-h-0 flex-1 overflow-y-auto px-2 pt-0.5 pb-8"
+      @dragover.self="onDragOverEmpty"
+      @drop="onDrop"
+      @dragend="endDrag"
+    >
+      <li
+        v-for="({ item, depth, selected, inSelected }, index) in rows"
+        :key="item.id"
+        role="treeitem"
+        :aria-level="depth + 1"
+        :aria-selected="selected"
+        :aria-expanded="item.children.length > 0 ? expanded.has(item.id) : undefined"
+        class="group relative flex h-8 cursor-default items-center gap-1 pr-1.5 text-xs select-none"
+        :class="[rowClass(index), dropClass(item), { 'opacity-40': dragged?.id === item.id }]"
+        :style="{
+          paddingLeft: `${ROW_START + depth * INDENT}px`,
+          '--indent': `${depth * INDENT}px`,
+        }"
+        :draggable="canEdit"
+        @dragstart="onDragStart($event, item)"
+        @dragover="onDragOver($event, item)"
+        @click="onSelect($event, item)"
+      >
+        <button
+          v-if="item.children.length > 0"
+          type="button"
+          :aria-label="expanded.has(item.id) ? `Thu gọn ${item.label}` : `Mở ${item.label}`"
+          class="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+          @click.stop="toggle(item.id)"
+        >
+          <ChevronRight
+            class="h-3 w-3 transition-transform"
+            :class="{ 'rotate-90': expanded.has(item.id) }"
+          />
+        </button>
+        <span v-else class="w-5 shrink-0" />
+
+        <component
+          :is="ICONS[item.icon]"
+          class="h-3.5 w-3.5 shrink-0"
+          :class="[
+            selected ? 'text-[var(--accent-primary)]' : 'text-[var(--text-secondary)]',
+            { 'opacity-40': !item.visible },
+          ]"
+          aria-hidden="true"
+        />
+        <span
+          class="min-w-0 flex-1 truncate pl-1"
+          :class="[
+            selected || (depth === 0 && !inSelected) ? 'font-semibold' : 'font-medium',
+            { 'opacity-40': !item.visible },
+          ]"
+          :title="item.label"
+        >
+          {{ item.label }}
+        </span>
+
+        <button
+          type="button"
+          :disabled="!canEdit"
+          :title="lockTitle(item)"
+          :aria-label="`${item.locked ? 'Mở khóa' : 'Khóa'} ${item.label}`"
+          class="layer-action"
+          :class="{ 'is-on': item.locked }"
+          @click.stop="toggleLocked(item)"
+        >
+          <component :is="item.locked ? Lock : LockOpen" class="h-3.5 w-3.5" />
+        </button>
+        <button
+          type="button"
+          :disabled="!canEdit"
+          :title="item.visible ? 'Ẩn' : 'Hiện'"
+          :aria-label="`${item.visible ? 'Ẩn' : 'Hiện'} ${item.label}`"
+          class="layer-action"
+          :class="{ 'is-on': !item.visible }"
+          @click.stop="toggleVisible(item)"
+        >
+          <component :is="item.visible ? Eye : EyeOff" class="h-3.5 w-3.5" />
+        </button>
+      </li>
+    </ul>
+  </div>
+</template>
+
+<style scoped>
+.layer-selected {
+  background: color-mix(in srgb, var(--accent-primary) 16%, var(--bg-app));
+}
+.layer-in-selected {
+  background: color-mix(in srgb, var(--accent-primary) 7%, var(--bg-app));
+}
+/* Vạch báo chỗ sẽ thả, thụt lề theo cấp của dòng. */
+.drop-before::after,
+.drop-after::after {
+  position: absolute;
+  right: 0;
+  left: calc(var(--indent) + 4px);
+  height: 2px;
+  border-radius: 1px;
+  background: var(--accent-primary);
+  content: "";
+  pointer-events: none;
+}
+.drop-before::after {
+  top: -1px;
+}
+.drop-after::after {
+  bottom: -1px;
+}
+.drop-inside {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+/* Khóa/mắt chỉ hiện khi rê chuột vào dòng, hoặc khi đang bật. */
+.layer-action {
+  display: inline-flex;
+  width: 20px;
+  height: 20px;
+  flex-shrink: 0;
+  align-items: center;
+  justify-content: center;
+  border-radius: 4px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  opacity: 0;
+}
+.layer-action.is-on,
+.group:hover .layer-action,
+.layer-action:focus-visible {
+  opacity: 1;
+}
+.layer-action:hover {
+  color: var(--text-primary);
+}
+.layer-action:disabled {
+  cursor: not-allowed;
+}
+</style>
