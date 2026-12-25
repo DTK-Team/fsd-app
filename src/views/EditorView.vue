@@ -442,6 +442,7 @@ function applyRoomState(state: {
   role: BoardAccessRole;
   peers: RoomPeerPresence[];
   isShared?: boolean;
+  boardTitle?: string;
 }): void {
   const shared =
     state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
@@ -451,6 +452,23 @@ function applyRoomState(state: {
   roomPeers.value = shared ? state.peers : [];
   if (shared) {
     canEdit.value = state.role !== "can_view";
+    const remoteTitle = state.boardTitle
+      ?.trim()
+      .replace(/\.fsd$/i, "")
+      .trim();
+    if (remoteTitle) {
+      const target = tabs.value.find((t) => t.id === activeBoardId.value);
+      const formatted = formatDocTitle(remoteTitle);
+      if (target && target.title !== formatted) {
+        target.title = formatted;
+        emit("board-shared", {
+          boardId: target.id,
+          joinCode: roomJoinCode.value,
+          peersOnline: Math.max(1, roomPeers.value.filter((p) => p.online).length),
+          title: remoteTitle,
+        });
+      }
+    }
   }
 }
 

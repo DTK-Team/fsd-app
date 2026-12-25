@@ -84,11 +84,17 @@ impl AppState {
         board_dir
     }
 
-    pub async fn apply_remote_document(&self, board_id: &str, document: BoardDocument) -> Result<(), String> {
+    pub async fn apply_remote_document(&self, board_id: &str, mut document: BoardDocument) -> Result<(), String> {
         validate_board_id(board_id)?;
         let (board_dir, meta, doc) = {
             let mut guard = self.boards.write().await;
             let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+            if document.tabs.is_none() {
+                document.tabs = record.document.tabs.clone();
+            }
+            if document.active_tab_id.is_none() {
+                document.active_tab_id = record.document.active_tab_id.clone();
+            }
             record.document = document.clone();
             sync_loro_from_document(&record.doc, &record.document)?;
             (record.board_dir.clone(), record.meta.clone(), record.doc.clone())

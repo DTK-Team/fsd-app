@@ -586,29 +586,52 @@ impl FSDCore {
         Ok(())
     }
 
-    /// Ghi và phát toàn bộ payload BoardDocument vào phòng P2P qua LoroMap("document")["payload"]
-    pub async fn sync_document_payload(
+    /// Ghi trạng thái khởi tạo (tên tệp + nodes + snapshots) vào phòng P2P theo từng khóa CRDT
+    pub async fn seed_document_state(
         &self,
         topic_id: &TopicId,
-        payload_json: JsonValue,
+        title: &str,
+        nodes: Vec<JsonValue>,
+        snapshots: Vec<JsonValue>,
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-
         let (sender, delta_bytes) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
                 .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
             let doc = &session.doc;
-
             let my_role = Self::get_peer_role_from_doc(doc, &my_id);
             if !my_role.can_edit() {
-                anyhow::bail!("permission denied: read-only peer cannot sync document");
+                anyhow::bail!("permission denied: read-only peer cannot seed document");
             }
 
             let before_vv = doc.oplog_vv();
-            let root = doc.get_map("document");
-            root.insert("payload", json_to_loro(payload_json))?;
+            let trimmed_title = title.trim();
+            if !trimmed_title.is_empty() {
+                let meta_map = doc.get_map("meta");
+                if meta_map
+                    .get("title")
+                    .and_then(|v| v.as_value().and_then(|lv| lv.as_string()).map(|s| s.as_str().to_string()))
+                    .as_deref()
+                    != Some(trimmed_title)
+                {
+                    meta_map.insert("title", trimmed_title)?;
+                }
+            }
+            let nodes_map = doc.get_map("nodes");
+            for node in nodes {
+                if let Some(id) = node.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                    let node_map = nodes_map.ensure_mergeable_map(&id)?;
+                    write_json_diff_to_loro_map(&node_map, &node)?;
+                }
+            }
+            let snapshots_map = doc.get_map("snapshots");
+            for snap in snapshots {
+                if let Some(id) = snap.get("id").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                    snapshots_map.insert(&id, json_to_loro(snap))?;
+                }
+            }
             doc.commit();
 
             Self::schedule_auto_save(
@@ -617,27 +640,106 @@ impl FSDCore {
                 session.snapshot_path.clone(),
                 session.save_scheduled.clone(),
             );
+            (session.sender.clone(), doc.export(ExportMode::updates(&before_vv))?)
+        };
+
+        if !delta_bytes.is_empty() {
+            sender
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Áp dụng chỉ các thay đổi (added / updated / removed_ids) vào LoroMap("nodes") để gộp CRDT không ghi đè node khác
+    pub async fn apply_document_delta(
+        &self,
+        topic_id: &TopicId,
+        added: Vec<JsonValue>,
+        updated: Vec<JsonValue>,
+        removed_ids: Vec<String>,
+    ) -> anyhow::Result<()> {
+        let my_id = self.endpoint.id().to_string();
+        let (sender, delta_bytes) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let doc = &session.doc;
+            let my_role = Self::get_peer_role_from_doc(doc, &my_id);
+            if !my_role.can_edit() {
+                anyhow::bail!("permission denied: read-only peer cannot sync delta");
+            }
+
+            let before_vv = doc.oplog_vv();
+            write_document_delta_to_doc(doc, &added, &updated, &removed_ids)?;
+            doc.commit();
 
             let delta = doc.export(ExportMode::updates(&before_vv))?;
+            if !delta.is_empty() {
+                Self::schedule_auto_save(
+                    *topic_id,
+                    doc.clone(),
+                    session.snapshot_path.clone(),
+                    session.save_scheduled.clone(),
+                );
+            }
             (session.sender.clone(), delta)
         };
 
         if !delta_bytes.is_empty() {
             sender
-                .broadcast_neighbors(encode_raw(MSG_DELTA, &delta_bytes))
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
         }
-
         Ok(())
     }
 
-    /// Đọc payload BoardDocument hiện tại từ LoroMap("document")["payload"]
-    pub async fn get_document_payload(&self, topic_id: &TopicId) -> Option<JsonValue> {
+    /// Đồng bộ tên tệp (meta.title) của phòng P2P sang các thành viên khác
+    pub async fn sync_room_title(&self, topic_id: &TopicId, title: &str) -> anyhow::Result<()> {
+        let trimmed = title.trim();
+        if trimmed.is_empty() {
+            return Ok(());
+        }
+        let my_id = self.endpoint.id().to_string();
+        let (sender, delta_bytes) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let doc = &session.doc;
+            let my_role = Self::get_peer_role_from_doc(doc, &my_id);
+            if !my_role.can_edit() {
+                anyhow::bail!("permission denied: read-only peer cannot rename room");
+            }
+
+            let before_vv = doc.oplog_vv();
+            let meta_map = doc.get_map("meta");
+            meta_map.insert("title", trimmed)?;
+            doc.commit();
+
+            Self::schedule_auto_save(
+                *topic_id,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.save_scheduled.clone(),
+            );
+            (session.sender.clone(), doc.export(ExportMode::updates(&before_vv))?)
+        };
+
+        if !delta_bytes.is_empty() {
+            sender
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Đọc `(meta.title, BoardDocument JSON)` hiện tại từ LoroDoc CRDT (hỗ trợ fallback payload cũ)
+    pub async fn get_document_state(&self, topic_id: &TopicId) -> Option<(Option<String>, JsonValue)> {
         let rooms = self.active_rooms.read().await;
         let session = rooms.get(topic_id)?;
-        let deep = session.doc.get_map("document").get_deep_value();
-        let val = serde_json::to_value(deep).ok()?;
-        val.get("payload").cloned()
+        Some(read_document_state_from_doc(&session.doc))
     }
 
     /// 1. Thêm ảnh bằng bytes vào FsStore & gắn tag giữ lại trên đĩa.
@@ -1138,5 +1240,213 @@ fn json_to_loro(val: JsonValue) -> LoroValue {
             }
             LoroValue::Map(m.into())
         }
+    }
+}
+
+fn json_values_equal(a: &JsonValue, b: &JsonValue) -> bool {
+    match (a, b) {
+        (JsonValue::Number(na), JsonValue::Number(nb)) => {
+            if let (Some(fa), Some(fb)) = (na.as_f64(), nb.as_f64()) {
+                fa == fb
+            } else {
+                na == nb
+            }
+        }
+        (JsonValue::Array(aa), JsonValue::Array(ab)) => {
+            aa.len() == ab.len() && aa.iter().zip(ab.iter()).all(|(x, y)| json_values_equal(x, y))
+        }
+        (JsonValue::Object(oa), JsonValue::Object(ob)) => {
+            oa.len() == ob.len()
+                && oa
+                    .iter()
+                    .all(|(k, va)| ob.get(k).is_some_and(|vb| json_values_equal(va, vb)))
+        }
+        _ => a == b,
+    }
+}
+
+fn write_json_diff_to_loro_map(target: &loro::LoroMap, value: &JsonValue) -> anyhow::Result<()> {
+    let Some(obj) = value.as_object() else {
+        return Ok(());
+    };
+    for (k, v) in obj {
+        if v.is_object() {
+            let existing_is_map = matches!(
+                target.get(k),
+                Some(loro::ValueOrContainer::Container(loro::Container::Map(_)))
+            );
+            if existing_is_map || target.get(k).is_none() {
+                let child = target.ensure_mergeable_map(k)?;
+                write_json_diff_to_loro_map(&child, v)?;
+                continue;
+            }
+        }
+        let unchanged = target
+            .get(k)
+            .and_then(|entry| entry.as_value().cloned())
+            .and_then(|lv| serde_json::to_value(lv).ok())
+            .is_some_and(|existing| json_values_equal(&existing, v));
+        if !unchanged {
+            target.insert(k, json_to_loro(v.clone()))?;
+        }
+    }
+    Ok(())
+}
+
+fn write_document_delta_to_doc(
+    doc: &LoroDoc,
+    added: &[JsonValue],
+    updated: &[JsonValue],
+    removed_ids: &[String],
+) -> anyhow::Result<()> {
+    let nodes_map = doc.get_map("nodes");
+    for id in removed_ids {
+        nodes_map.delete(id)?;
+    }
+    for node in added.iter().chain(updated.iter()) {
+        if let Some(id) = node.get("id").and_then(|v| v.as_str()) {
+            let node_map = nodes_map.ensure_mergeable_map(id)?;
+            write_json_diff_to_loro_map(&node_map, node)?;
+        }
+    }
+    Ok(())
+}
+
+fn read_document_state_from_doc(doc: &LoroDoc) -> (Option<String>, JsonValue) {
+    let title = doc
+        .get_map("meta")
+        .get("title")
+        .and_then(|v| v.as_value().and_then(|lv| lv.as_string()).map(|s| s.as_str().trim().to_string()))
+        .filter(|s| !s.is_empty());
+
+    let nodes_deep = doc.get_map("nodes").get_deep_value();
+    let mut nodes: Vec<JsonValue> = Vec::new();
+    if let Ok(JsonValue::Object(map)) = serde_json::to_value(nodes_deep) {
+        for (_id, val) in map {
+            if val.is_object() {
+                nodes.push(val);
+            }
+        }
+    }
+    // Hỗ trợ fallback nếu còn room cũ ghi toàn bộ vào document.payload
+    if nodes.is_empty() {
+        let doc_deep = doc.get_map("document").get_deep_value();
+        if let Ok(val) = serde_json::to_value(doc_deep) {
+            if let Some(payload) = val.get("payload") {
+                return (title, payload.clone());
+            }
+        }
+    }
+
+    nodes.sort_by(|a, b| {
+        let za = a.get("zIndex").and_then(|v| v.as_i64()).unwrap_or(0);
+        let zb = b.get("zIndex").and_then(|v| v.as_i64()).unwrap_or(0);
+        za.cmp(&zb).then_with(|| {
+            let ia = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let ib = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            ia.cmp(ib)
+        })
+    });
+
+    let snaps_deep = doc.get_map("snapshots").get_deep_value();
+    let mut snapshots: Vec<JsonValue> = Vec::new();
+    if let Ok(JsonValue::Object(map)) = serde_json::to_value(snaps_deep) {
+        for (_id, val) in map {
+            if val.is_object() {
+                snapshots.push(val);
+            }
+        }
+    }
+
+    (
+        title,
+        serde_json::json!({
+            "nodes": nodes,
+            "snapshots": snapshots,
+        }),
+    )
+}
+
+#[cfg(test)]
+mod crdt_sync_tests {
+    use super::*;
+
+    fn node_json(id: &str, kind: &str, x: f64, text: Option<&str>, z_index: i64) -> JsonValue {
+        serde_json::json!({
+            "id": id,
+            "kind": kind,
+            "x": x,
+            "y": 100.0,
+            "width": 160.0,
+            "height": 90.0,
+            "rotation": 0.0,
+            "zIndex": z_index,
+            "style": {
+                "fill": "#FFFFFF",
+                "stroke": "#18181B",
+                "strokeWidth": 1.0,
+                "borderRadius": 0.0,
+                "fontSize": 14.0,
+                "opacity": 1.0
+            },
+            "locked": false,
+            "visible": true,
+            "groupId": null,
+            "name": id,
+            "text": text,
+            "assetRef": null
+        })
+    }
+
+    #[test]
+    fn crdt_concurrent_node_and_title_edits_converge_without_overwrite() {
+        let owner = LoroDoc::new();
+        owner.get_map("meta").insert("title", "Untitled").unwrap();
+        let rect_initial = node_json("rect-1", "rect", 50.0, Some(""), 0);
+        write_document_delta_to_doc(&owner, &[rect_initial], &[], &[]).unwrap();
+        owner.commit();
+
+        let guest = LoroDoc::new();
+        guest.import(&owner.export(ExportMode::snapshot()).unwrap()).unwrap();
+        let (guest_title, _) = read_document_state_from_doc(&guest);
+        assert_eq!(guest_title.as_deref(), Some("Untitled"));
+
+        // Owner di chuyển rect-1 và thêm btn-1 đồng thời với Guest sửa text của rect-1 và thêm frame-1
+        let owner_vv = owner.oplog_vv();
+        let rect_moved = node_json("rect-1", "rect", 220.0, Some(""), 0);
+        let button = node_json("btn-1", "button", 300.0, Some("Button"), 1);
+        write_document_delta_to_doc(&owner, &[button], &[rect_moved], &[]).unwrap();
+        owner.commit();
+        let owner_delta = owner.export(ExportMode::updates(&owner_vv)).unwrap();
+
+        let guest_vv = guest.oplog_vv();
+        let rect_hello = node_json("rect-1", "rect", 50.0, Some("hello"), 0);
+        let frame = node_json("frame-1", "frame", 400.0, None, 2);
+        write_document_delta_to_doc(&guest, &[frame], &[rect_hello], &[]).unwrap();
+        guest.commit();
+        let guest_delta = guest.export(ExportMode::updates(&guest_vv)).unwrap();
+
+        owner.import(&guest_delta).unwrap();
+        guest.import(&owner_delta).unwrap();
+
+        for doc in [&owner, &guest] {
+            let (title, state) = read_document_state_from_doc(doc);
+            assert_eq!(title.as_deref(), Some("Untitled"));
+            let nodes = state["nodes"].as_array().unwrap();
+            assert_eq!(nodes.len(), 3);
+            let rect = nodes.iter().find(|n| n["id"] == "rect-1").unwrap();
+            assert_eq!(rect["x"].as_f64(), Some(220.0));
+            assert_eq!(rect["text"].as_str(), Some("hello"));
+            assert!(nodes.iter().any(|n| n["id"] == "btn-1"));
+            assert!(nodes.iter().any(|n| n["id"] == "frame-1"));
+        }
+
+        // Xóa btn-1 trên Guest cũng đồng bộ sang Owner
+        let del_vv = guest.oplog_vv();
+        write_document_delta_to_doc(&guest, &[], &[], &["btn-1".to_string()]).unwrap();
+        guest.commit();
+        owner.import(&guest.export(ExportMode::updates(&del_vv)).unwrap()).unwrap();
+        let (_, after_del) = read_document_state_from_doc(&owner);
+        assert_eq!(after_del["nodes"].as_array().unwrap().len(), 2);
     }
 }

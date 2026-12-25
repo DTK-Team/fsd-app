@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use fsd_contract::{BoardAccessRole, BoardDocument};
+use fsd_contract::{BoardAccessRole, BoardDelta, BoardDocument};
 use fsd_core::core::{CoreEvent, FSDCore, PeerPresence, RoomInvite, RoomRole};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -27,6 +27,8 @@ pub struct RoomShareState {
     pub peers: Vec<RoomPeerPresence>,
     #[serde(default)]
     pub is_shared: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub board_title: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -46,6 +48,8 @@ pub struct P2pRoomEntry {
     pub local_peer_id: String,
     pub local_role: BoardAccessRole,
     pub peers: HashMap<String, RoomPeerPresence>,
+    pub board_title: Option<String>,
+    pub use_remote_title: bool,
 }
 
 #[derive(Clone, Default)]
@@ -120,6 +124,11 @@ fn build_share_state(board_id: &str, entry: Option<&P2pRoomEntry>) -> RoomShareS
                 role: room.local_role,
                 peers,
                 is_shared: true,
+                board_title: if room.use_remote_title {
+                    room.board_title.clone()
+                } else {
+                    None
+                },
             }
         }
         None => RoomShareState {
@@ -132,6 +141,7 @@ fn build_share_state(board_id: &str, entry: Option<&P2pRoomEntry>) -> RoomShareS
                 online: true,
             }],
             is_shared: false,
+            board_title: None,
         },
     }
 }
@@ -199,25 +209,64 @@ pub fn spawn_core_event_forwarder(
                 }
                 CoreEvent::DeltaApplied { topic_id, .. } => {
                     let hex = FSDCore::topic_id_to_hex(topic_id);
-                    let remote_doc: Option<BoardDocument> = match room_state.core.read().await.clone() {
-                        Some(core) => core
-                            .get_document_payload(topic_id)
-                            .await
-                            .and_then(|val| serde_json::from_value(val).ok()),
-                        None => None,
-                    };
-                    let boards: Vec<String> = {
+                    let (remote_title, remote_doc): (Option<String>, Option<BoardDocument>) =
+                        match room_state.core.read().await.clone() {
+                            Some(core) => match core.get_document_state(topic_id).await {
+                                Some((title, val)) => {
+                                    let doc = match serde_json::from_value::<BoardDocument>(val) {
+                                        Ok(parsed) => Some(parsed),
+                                        Err(err) => {
+                                            eprintln!(
+                                                "[p2p] giải mã BoardDocument từ peer thất bại: {err}"
+                                            );
+                                            None
+                                        }
+                                    };
+                                    (title, doc)
+                                }
+                                None => (None, None),
+                            },
+                            None => (None, None),
+                        };
+                    let boards: Vec<(String, bool, Option<String>)> = {
                         let guard = room_state.rooms_by_board.read().await;
                         guard
                             .iter()
                             .filter(|(_, e)| e.topic_hex == hex)
-                            .map(|(board_id, _)| board_id.clone())
+                            .map(|(board_id, e)| {
+                                (board_id.clone(), e.use_remote_title, e.board_title.clone())
+                            })
                             .collect()
                     };
-                    for board_id in boards {
+                    for (board_id, use_remote_title, prev_title) in boards {
+                        if use_remote_title {
+                            if let Some(ref next_title) = remote_title {
+                                if prev_title.as_deref() != Some(next_title.as_str()) {
+                                    if let Ok(meta) =
+                                        app_state.rename_board_sync(&board_id, next_title)
+                                    {
+                                        let share_state = {
+                                            let mut guard = room_state.rooms_by_board.write().await;
+                                            if let Some(entry) = guard.get_mut(&board_id) {
+                                                entry.board_title = Some(meta.title);
+                                                Some(build_share_state(&board_id, Some(entry)))
+                                            } else {
+                                                None
+                                            }
+                                        };
+                                        if let Some(state) = share_state {
+                                            let _ = app
+                                                .emit(&format!("fsd://board/{board_id}/peers"), &state);
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if let Some(doc) = remote_doc.clone() {
                             if let Err(err) = app_state.apply_remote_document(&board_id, doc).await {
-                                eprintln!("[p2p] cập nhật board từ peer thất bại ({board_id}): {err}");
+                                eprintln!(
+                                    "[p2p] cập nhật board từ peer thất bại ({board_id}): {err}"
+                                );
                             }
                         }
                         let payload = serde_json::json!({
@@ -289,10 +338,10 @@ pub fn spawn_core_event_forwarder(
     });
 }
 
-pub async fn broadcast_board_document(
+pub async fn broadcast_board_delta(
     room_state: P2pRoomState,
-    app_state: AppState,
     board_id: String,
+    delta: BoardDelta,
 ) {
     let Some(topic_hex) = room_state
         .rooms_by_board
@@ -309,20 +358,47 @@ pub async fn broadcast_board_document(
     let Ok(topic_id) = FSDCore::parse_topic_id_hex(&topic_hex) else {
         return;
     };
-    let Some(document) = app_state
-        .boards
-        .read()
+    let added = delta
+        .added
+        .into_iter()
+        .filter_map(|n| serde_json::to_value(n).ok())
+        .collect();
+    let updated = delta
+        .updated
+        .into_iter()
+        .filter_map(|n| serde_json::to_value(n).ok())
+        .collect();
+    if let Err(err) = core
+        .apply_document_delta(&topic_id, added, updated, delta.removed_ids)
         .await
-        .get(&board_id)
-        .map(|record| record.document.clone())
-    else {
-        return;
-    };
-    let Ok(payload) = serde_json::to_value(&document) else {
-        return;
-    };
-    if let Err(err) = core.sync_document_payload(&topic_id, payload).await {
+    {
         eprintln!("[p2p] gửi delta thất bại ({board_id}): {err}");
+    }
+}
+
+pub async fn broadcast_board_title(room_state: P2pRoomState, board_id: String, title: String) {
+    let (topic_hex, is_local_override) = {
+        let mut guard = room_state.rooms_by_board.write().await;
+        let Some(entry) = guard.get_mut(&board_id) else {
+            return;
+        };
+        let was_remote = entry.use_remote_title;
+        // Nếu người dùng chủ động đổi tên tệp thì ngừng tự động ghi đè theo tên từ phòng
+        entry.use_remote_title = false;
+        entry.board_title = Some(title.clone());
+        (entry.topic_hex.clone(), was_remote)
+    };
+    if is_local_override {
+        return;
+    }
+    let Some(core) = room_state.core.read().await.clone() else {
+        return;
+    };
+    let Ok(topic_id) = FSDCore::parse_topic_id_hex(&topic_hex) else {
+        return;
+    };
+    if let Err(err) = core.sync_room_title(&topic_id, &title).await {
+        eprintln!("[p2p] gửi tên tệp thất bại ({board_id}): {err}");
     }
 }
 
@@ -360,15 +436,24 @@ pub async fn create_p2p_invite(
     let topic_hex = FSDCore::topic_id_to_hex(&topic_id);
 
     let app_state = app.state::<AppState>().inner().clone();
+    let mut initial_title: Option<String> = None;
     if let Ok(snapshot) = app_state.open_board_sync(&board_id) {
-        let initial_doc = BoardDocument {
-            nodes: snapshot.nodes,
-            snapshots: snapshot.snapshots,
-            tabs: snapshot.tabs,
-            active_tab_id: snapshot.active_tab_id,
-        };
-        if let Ok(payload) = serde_json::to_value(&initial_doc) {
-            let _ = core.sync_document_payload(&topic_id, payload).await;
+        initial_title = Some(snapshot.meta.title.clone());
+        let nodes = snapshot
+            .nodes
+            .into_iter()
+            .filter_map(|n| serde_json::to_value(n).ok())
+            .collect();
+        let snapshots = snapshot
+            .snapshots
+            .into_iter()
+            .filter_map(|s| serde_json::to_value(s).ok())
+            .collect();
+        if let Err(err) = core
+            .seed_document_state(&topic_id, &snapshot.meta.title, nodes, snapshots)
+            .await
+        {
+            eprintln!("[p2p] khởi tạo dữ liệu phòng thất bại ({board_id}): {err}");
         }
     }
 
@@ -388,6 +473,8 @@ pub async fn create_p2p_invite(
         local_peer_id,
         local_role: BoardAccessRole::CanEdit,
         peers,
+        board_title: initial_title,
+        use_remote_title: false,
     };
     let share_state = build_share_state(&board_id, Some(&entry));
     room_state
@@ -407,6 +494,7 @@ pub async fn join_p2p_room(
     board_id: String,
     join_code: String,
     display_name: Option<String>,
+    use_remote_title: Option<bool>,
 ) -> Result<(), String> {
     let trimmed = join_code.trim();
     if trimmed.is_empty() {
@@ -445,6 +533,8 @@ pub async fn join_p2p_room(
         local_peer_id,
         local_role: initial_role,
         peers,
+        board_title: None,
+        use_remote_title: use_remote_title.unwrap_or(false),
     };
     let share_state = build_share_state(&board_id, Some(&entry));
     room_state
@@ -613,6 +703,8 @@ mod tests {
             local_peer_id: "endpoint-local".to_string(),
             local_role: BoardAccessRole::CanView,
             peers,
+            board_title: None,
+            use_remote_title: false,
         };
         let state = build_share_state("board-1", Some(&entry));
         assert!(state.is_shared);
@@ -639,6 +731,8 @@ mod tests {
             local_peer_id: "08f75bd547d96b2c4734".to_string(),
             local_role: BoardAccessRole::CanView,
             peers,
+            board_title: None,
+            use_remote_title: false,
         };
 
         apply_role_changed(&mut entry, "other-peer", BoardAccessRole::CanEdit);

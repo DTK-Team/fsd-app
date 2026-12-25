@@ -25,6 +25,7 @@ export interface RoomShareState {
   role: BoardAccessRole;
   peers: RoomPeerPresence[];
   isShared?: boolean;
+  boardTitle?: string;
 }
 
 export interface BackendAdapter {
@@ -46,7 +47,12 @@ export interface BackendAdapter {
   openFsdArchive?(archivePath: string): Promise<OpenFsdResult>;
   saveBoardSnapshot?(boardId: string): Promise<void>;
   createRoomInvite?(boardId: string, displayName?: string): Promise<string>;
-  joinRoom?(boardId: string, joinCode: string, displayName?: string): Promise<void>;
+  joinRoom?(
+    boardId: string,
+    joinCode: string,
+    displayName?: string,
+    useRemoteTitle?: boolean
+  ): Promise<void>;
   closeRoom?(boardId: string): Promise<RoomShareState>;
   publishCursor?(boardId: string, payload: EphemeralPayload): Promise<void>;
   getRoomShareState?(boardId: string): Promise<RoomShareState>;

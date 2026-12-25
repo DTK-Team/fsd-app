@@ -130,11 +130,17 @@ export class TauriAdapter implements BackendAdapter {
     });
   }
 
-  async joinRoom(boardId: string, joinCode: string, displayName?: string): Promise<void> {
+  async joinRoom(
+    boardId: string,
+    joinCode: string,
+    displayName?: string,
+    useRemoteTitle?: boolean
+  ): Promise<void> {
     await getTauriInvoke()<void>("join_p2p_room", {
       boardId,
       joinCode,
       displayName: displayName?.trim() || null,
+      useRemoteTitle: Boolean(useRemoteTitle),
     });
   }
 

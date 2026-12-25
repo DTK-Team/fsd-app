@@ -46,11 +46,20 @@ fn open_board(
 
 #[tauri::command]
 fn rename_board(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     board_id: String,
     title: String,
 ) -> Result<fsd_contract::BoardMeta, String> {
-    state.rename_board_sync(&board_id, &title)
+    let meta = state.rename_board_sync(&board_id, &title)?;
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        let room_state = room_state.inner().clone();
+        let next_title = meta.title.clone();
+        tauri::async_runtime::spawn(async move {
+            commands::p2p::broadcast_board_title(room_state, board_id, next_title).await;
+        });
+    }
+    Ok(meta)
 }
 
 #[tauri::command]
@@ -81,14 +90,10 @@ pub fn dispatch_command_with_persist(
                 );
             }
         }
-        if let (Some(room_state), Some(app_state)) = (
-            app.try_state::<P2pRoomState>(),
-            app.try_state::<AppState>(),
-        ) {
+        if let Some(room_state) = app.try_state::<P2pRoomState>() {
             let room_state = room_state.inner().clone();
-            let app_state = app_state.inner().clone();
             tauri::async_runtime::spawn(async move {
-                commands::p2p::broadcast_board_document(room_state, app_state, board_id).await;
+                commands::p2p::broadcast_board_delta(room_state, board_id, delta).await;
             });
         }
     }

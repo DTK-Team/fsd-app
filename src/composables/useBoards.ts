@@ -463,7 +463,12 @@ export function useBoards(adapter: BackendAdapter) {
     }
 
     try {
-      await adapter.joinRoom(parsed.boardId, trimmedCode, displayName.trim() || undefined);
+      await adapter.joinRoom(
+        parsed.boardId,
+        trimmedCode,
+        displayName.trim() || undefined,
+        !cleanCustomName
+      );
     } catch (err: unknown) {
       const message =
         typeof err === "string" && err.trim()
