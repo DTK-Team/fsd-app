@@ -65,6 +65,7 @@ const activeAccessItem = ref<WorkspaceBoardItem | null>(null);
 const accessIsShared = ref(false);
 const accessJoinCode = ref("");
 const accessLocalRole = ref<BoardAccessRole>("can_edit");
+const accessLocalIsOwner = ref(false);
 const accessPeers = ref<RoomPeerPresence[]>([]);
 const accessLoading = ref(false);
 const accessCreating = ref(false);
@@ -208,6 +209,7 @@ function applyAccessState(state: RoomShareState): void {
   accessIsShared.value = shared;
   accessJoinCode.value = shared ? state.joinCode : "";
   accessLocalRole.value = state.role;
+  accessLocalIsOwner.value = shared ? Boolean(state.isOwner) : true;
   accessPeers.value = shared ? state.peers : [];
 }
 
@@ -227,6 +229,7 @@ async function openAccessModal(item: WorkspaceBoardItem): Promise<void> {
   accessIsShared.value = false;
   accessJoinCode.value = "";
   accessLocalRole.value = "can_edit";
+  accessLocalIsOwner.value = false;
   accessPeers.value = [];
   accessError.value = null;
   accessLoading.value = true;
@@ -511,6 +514,7 @@ onBeforeUnmount(() => {
       :is-shared="accessIsShared"
       :join-code="accessJoinCode"
       :local-role="accessLocalRole"
+      :local-is-owner="accessLocalIsOwner"
       :peers="accessPeers"
       :loading="accessLoading"
       :creating="accessCreating"

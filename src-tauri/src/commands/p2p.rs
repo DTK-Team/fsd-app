@@ -29,6 +29,8 @@ pub struct RoomPeerPresence {
     pub display_name: String,
     pub role: BoardAccessRole,
     pub online: bool,
+    #[serde(default)]
+    pub is_owner: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -39,6 +41,8 @@ pub struct RoomShareState {
     pub peers: Vec<RoomPeerPresence>,
     #[serde(default)]
     pub is_shared: bool,
+    #[serde(default)]
+    pub is_owner: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub board_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,6 +66,8 @@ pub struct P2pRoomEntry {
     pub join_code: String,
     #[serde(default)]
     pub local_peer_id: String,
+    #[serde(default)]
+    pub owner_peer_id: Option<String>,
     pub local_role: BoardAccessRole,
     #[serde(default)]
     pub peers: HashMap<String, RoomPeerPresence>,
@@ -391,6 +397,15 @@ fn reconcile_peer_roles(entry: &mut P2pRoomEntry, roles: &HashMap<String, RoomRo
         return false;
     }
     let mut changed = false;
+    let next_owner = roles
+        .iter()
+        .find_map(|(peer_id, role)| (*role == RoomRole::Owner).then(|| peer_id.clone()));
+    if let Some(owner_id) = next_owner {
+        if entry.owner_peer_id.as_deref() != Some(owner_id.as_str()) {
+            entry.owner_peer_id = Some(owner_id);
+            changed = true;
+        }
+    }
     if !entry.local_peer_id.is_empty() {
         let local_access = roles
             .get(&entry.local_peer_id)
@@ -426,13 +441,31 @@ fn reconcile_peer_roles(entry: &mut P2pRoomEntry, roles: &HashMap<String, RoomRo
 fn build_share_state(board_id: &str, entry: Option<&P2pRoomEntry>) -> RoomShareState {
     match entry {
         Some(room) => {
-            let mut peers: Vec<RoomPeerPresence> = room.peers.values().cloned().collect();
+            let local_is_owner = room.owner_peer_id.as_deref().is_some_and(|owner_id| {
+                !room.local_peer_id.is_empty() && owner_id == room.local_peer_id
+            });
+            let mut peers: Vec<RoomPeerPresence> = room
+                .peers
+                .values()
+                .cloned()
+                .map(|mut peer| {
+                    peer.is_owner = if peer.peer_id == "local" {
+                        local_is_owner
+                    } else {
+                        room.owner_peer_id
+                            .as_deref()
+                            .is_some_and(|owner_id| owner_id == peer.peer_id)
+                    };
+                    peer
+                })
+                .collect();
             peers.sort_by(|a, b| a.peer_id.cmp(&b.peer_id));
             RoomShareState {
                 join_code: room.join_code.clone(),
                 role: room.local_role,
                 peers,
                 is_shared: true,
+                is_owner: local_is_owner,
                 board_title: if room.use_remote_title {
                     room.board_title.clone()
                 } else {
@@ -449,8 +482,10 @@ fn build_share_state(board_id: &str, entry: Option<&P2pRoomEntry>) -> RoomShareS
                 display_name: "You".to_string(),
                 role: BoardAccessRole::CanEdit,
                 online: true,
+                is_owner: true,
             }],
             is_shared: false,
+            is_owner: true,
             board_title: None,
             tabs: None,
         },
@@ -748,6 +783,7 @@ pub fn spawn_core_event_forwarder(
                                 display_name: clean_name.clone(),
                                 role: role_from_doc,
                                 online: presence.in_editor,
+                                is_owner: false,
                             });
                         if is_new || peer_entry.display_name != clean_name {
                             peer_entry.display_name = clean_name.clone();
@@ -781,6 +817,7 @@ pub fn spawn_core_event_forwarder(
                             display_name: id.clone(),
                             role: role_from_doc,
                             online: false,
+                            is_owner: false,
                         });
                     })
                     .await;
@@ -1008,11 +1045,13 @@ pub async fn create_p2p_invite(
             display_name: owner_name,
             role: BoardAccessRole::CanEdit,
             online: true,
+            is_owner: true,
         },
     );
     let entry = P2pRoomEntry {
         topic_hex,
         join_code: join_code.clone(),
+        owner_peer_id: Some(local_peer_id.clone()),
         local_peer_id,
         local_role: BoardAccessRole::CanEdit,
         peers,
@@ -1191,12 +1230,14 @@ pub async fn join_p2p_room(
             display_name: peer_name,
             role: initial_role,
             online: true,
+            is_owner: false,
         },
     );
     let mut entry = P2pRoomEntry {
         topic_hex: FSDCore::topic_id_to_hex(&topic_id),
         join_code: trimmed.to_string(),
         local_peer_id,
+        owner_peer_id: None,
         local_role: initial_role,
         peers,
         board_title: None,
@@ -1319,6 +1360,7 @@ pub async fn set_p2p_peer_role(
             display_name: peer_id.clone(),
             role,
             online: true,
+            is_owner: false,
         });
         peer.role = role;
         if peer_id == "local" || peer_id == entry.local_peer_id {
@@ -1375,10 +1417,12 @@ mod tests {
     fn build_share_state_defaults_to_local_can_edit_and_sorts_peers() {
         let default_state = build_share_state("board-1", None);
         assert!(!default_state.is_shared);
+        assert!(default_state.is_owner);
         assert_eq!(default_state.join_code, "fsd-room:board-1");
         assert_eq!(default_state.role, BoardAccessRole::CanEdit);
         assert_eq!(default_state.peers.len(), 1);
         assert_eq!(default_state.peers[0].peer_id, "local");
+        assert!(default_state.peers[0].is_owner);
 
         let mut peers = HashMap::new();
         peers.insert(
@@ -1388,6 +1432,7 @@ mod tests {
                 display_name: "B".to_string(),
                 role: BoardAccessRole::CanView,
                 online: true,
+                is_owner: false,
             },
         );
         peers.insert(
@@ -1397,12 +1442,14 @@ mod tests {
                 display_name: "A".to_string(),
                 role: BoardAccessRole::CanEdit,
                 online: true,
+                is_owner: false,
             },
         );
         let entry = P2pRoomEntry {
             topic_hex: "07".repeat(32),
             join_code: "fsd-invite:board-1".to_string(),
             local_peer_id: "endpoint-local".to_string(),
+            owner_peer_id: Some("peer-a".to_string()),
             local_role: BoardAccessRole::CanView,
             peers,
             board_title: None,
@@ -1411,9 +1458,12 @@ mod tests {
         };
         let state = build_share_state("board-1", Some(&entry));
         assert!(state.is_shared);
+        assert!(!state.is_owner);
         assert_eq!(state.role, BoardAccessRole::CanView);
         assert_eq!(state.peers[0].peer_id, "peer-a");
+        assert!(state.peers[0].is_owner);
         assert_eq!(state.peers[1].peer_id, "peer-b");
+        assert!(!state.peers[1].is_owner);
     }
 
     #[test]
@@ -1426,12 +1476,14 @@ mod tests {
                 display_name: "Guest".to_string(),
                 role: BoardAccessRole::CanView,
                 online: true,
+                is_owner: false,
             },
         );
         let mut entry = P2pRoomEntry {
             topic_hex: "07".repeat(32),
             join_code: "fsd-invite:board-1".to_string(),
             local_peer_id: "08f75bd547d96b2c4734".to_string(),
+            owner_peer_id: Some("host-endpoint".to_string()),
             local_role: BoardAccessRole::CanView,
             peers,
             board_title: None,
@@ -1479,6 +1531,7 @@ mod tests {
                 topic_hex: "aa".repeat(32),
                 join_code: "fsd-invite:board-1".to_string(),
                 local_peer_id: "local-id".to_string(),
+                owner_peer_id: None,
                 local_role: BoardAccessRole::CanEdit,
                 peers: HashMap::new(),
                 board_title: None,
@@ -1516,6 +1569,7 @@ mod tests {
                 display_name: "Host".to_string(),
                 role: BoardAccessRole::CanEdit,
                 online: true,
+                is_owner: false,
             },
         );
         peers.insert(
@@ -1525,6 +1579,7 @@ mod tests {
                 display_name: "Guest".to_string(),
                 role: BoardAccessRole::CanEdit,
                 online: true,
+                is_owner: false,
             },
         );
         state.rooms_by_board.write().await.insert(
@@ -1533,6 +1588,7 @@ mod tests {
                 topic_hex: "bb".repeat(32),
                 join_code: "fsd-invite:test-code".to_string(),
                 local_peer_id: "host-1".to_string(),
+                owner_peer_id: None,
                 local_role: BoardAccessRole::CanEdit,
                 peers,
                 board_title: Some("Team Design".to_string()),
@@ -1560,13 +1616,18 @@ mod tests {
         assert_eq!(entry.local_role, BoardAccessRole::CanEdit);
         assert_eq!(entry.peers["guest-1"].role, BoardAccessRole::CanEdit);
 
-        // Bảng CRDT mới cập nhật đúng quyền của cả chủ phòng và khách
+        // Bảng CRDT mới cập nhật đúng quyền và owner_peer_id của cả chủ phòng và khách
         let mut roles = HashMap::new();
         roles.insert("host-1".to_string(), RoomRole::Owner);
         roles.insert("guest-1".to_string(), RoomRole::ReadOnly);
         assert!(reconcile_peer_roles(entry, &roles));
+        assert_eq!(entry.owner_peer_id.as_deref(), Some("host-1"));
         assert_eq!(entry.local_role, BoardAccessRole::CanEdit);
         assert_eq!(entry.peers["guest-1"].role, BoardAccessRole::CanView);
+        let built = build_share_state("board-1", Some(entry));
+        assert!(built.is_owner);
+        assert!(built.peers.iter().find(|p| p.peer_id == "local").unwrap().is_owner);
+        assert!(!built.peers.iter().find(|p| p.peer_id == "guest-1").unwrap().is_owner);
 
         drop(guard);
         let _ = std::fs::remove_dir_all(&dir);
@@ -1594,6 +1655,7 @@ mod tests {
             topic_hex: hex.to_string(),
             join_code: "fsd-invite:test".to_string(),
             local_peer_id: core.endpoint.id().to_string(),
+            owner_peer_id: Some(core.endpoint.id().to_string()),
             local_role: BoardAccessRole::CanEdit,
             peers: HashMap::new(),
             board_title: None,

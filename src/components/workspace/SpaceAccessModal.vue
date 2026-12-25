@@ -19,6 +19,7 @@ const props = defineProps<{
   isShared: boolean;
   joinCode: string;
   localRole: BoardAccessRole;
+  localIsOwner?: boolean;
   peers: readonly RoomPeerPresence[];
   loading?: boolean;
   creating?: boolean;
@@ -38,7 +39,7 @@ const emit = defineEmits<{
 const copied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
-const canManageRoles = computed(() => props.localRole === "can_edit");
+const canManageRoles = computed(() => Boolean(props.localIsOwner));
 
 const sortedPeers = computed(() =>
   [...props.peers].sort((a, b) => {
@@ -197,14 +198,25 @@ watch(
                     </div>
                     <div class="member-sub">
                       {{ peer.online ? "Đang trực tuyến" : "Ngoại tuyến" }} ·
-                      {{ roleLabel(peer.role) }}
+                      {{
+                        (peer.peerId === "local" ? localIsOwner : peer.isOwner)
+                          ? "Chủ phòng"
+                          : roleLabel(peer.peerId === "local" ? localRole : peer.role)
+                      }}
                     </div>
                   </div>
                 </div>
 
                 <div class="member-actions">
-                  <span v-if="peer.peerId === 'local' || !canManageRoles" class="role-badge">
-                    {{ peer.peerId === "local" ? roleLabel(localRole) : roleLabel(peer.role) }}
+                  <span
+                    v-if="peer.peerId === 'local' || peer.isOwner || !canManageRoles"
+                    class="role-badge"
+                  >
+                    {{
+                      (peer.peerId === "local" ? localIsOwner : peer.isOwner)
+                        ? "Chủ phòng"
+                        : roleLabel(peer.peerId === "local" ? localRole : peer.role)
+                    }}
                   </span>
                   <div v-else class="w-[104px]">
                     <FlatSelect

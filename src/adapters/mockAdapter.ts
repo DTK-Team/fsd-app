@@ -280,7 +280,10 @@ export class MockAdapter implements BackendAdapter {
       joinCode,
       role: "can_edit",
       isShared: true,
-      peers: [{ peerId: "local", displayName: ownerName, role: "can_edit", online: true }],
+      isOwner: true,
+      peers: [
+        { peerId: "local", displayName: ownerName, role: "can_edit", online: true, isOwner: true },
+      ],
     };
     this.roomStates.set(boardId, state);
     this.emitRoomState(boardId, state);
@@ -348,6 +351,7 @@ export class MockAdapter implements BackendAdapter {
       joinCode: trimmed,
       role: "can_view",
       isShared: true,
+      isOwner: false,
       peers: [
         ...otherPeers,
         {
@@ -355,6 +359,7 @@ export class MockAdapter implements BackendAdapter {
           displayName: peerName,
           role: "can_view",
           online: true,
+          isOwner: false,
         },
       ],
     };
@@ -368,7 +373,10 @@ export class MockAdapter implements BackendAdapter {
       joinCode: `fsd-room:${boardId}`,
       role: "can_edit",
       isShared: false,
-      peers: [{ peerId: "local", displayName: "You", role: "can_edit", online: true }],
+      isOwner: true,
+      peers: [
+        { peerId: "local", displayName: "You", role: "can_edit", online: true, isOwner: true },
+      ],
     };
     this.emitRoomState(boardId, state);
     return state;
@@ -388,7 +396,10 @@ export class MockAdapter implements BackendAdapter {
       joinCode: `fsd-room:${boardId}`,
       role: "can_edit",
       isShared: false,
-      peers: [{ peerId: "local", displayName: "You", role: "can_edit", online: true }],
+      isOwner: true,
+      peers: [
+        { peerId: "local", displayName: "You", role: "can_edit", online: true, isOwner: true },
+      ],
     };
   }
 

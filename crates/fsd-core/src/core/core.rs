@@ -1382,10 +1382,45 @@ impl FSDCore {
         tokio::spawn(async move {
             let my_id = endpoint.id().to_string();
             let mut last_sync_req: Option<std::time::Instant> = None;
-            let sync_cooldown = Duration::from_secs(1);
-            while let Some(event) = receiver.next().await {
+            let sync_cooldown = Duration::from_secs(2);
+            let mut last_presence_on_sync: Option<std::time::Instant> = None;
+            let presence_sync_cooldown = Duration::from_secs(15);
+            let mut sync_interval = tokio::time::interval(Duration::from_secs(3));
+            sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            // Bỏ qua tick đầu tiên ngay lúc vừa subscribe để tránh spam trước khi NeighborUp
+            sync_interval.tick().await;
+            let mut known_neighbors: HashSet<EndpointId> = HashSet::new();
+
+            loop {
+                let event = tokio::select! {
+                    maybe_event = receiver.next() => {
+                        let Some(ev) = maybe_event else {
+                            break;
+                        };
+                        ev
+                    }
+                    _ = sync_interval.tick() => {
+                        // Đồng bộ anti-entropy định kỳ khi có neighbor kết nối để tự hồi phục sau restart/mất gói/3-peer relay
+                        if !known_neighbors.is_empty()
+                            && last_sync_req.is_none_or(|t| t.elapsed() >= sync_cooldown)
+                        {
+                            let vv_bytes = doc.oplog_vv().encode();
+                            let _ = sender
+                                .broadcast_neighbors(encode_raw(MSG_SYNC_REQ, &vv_bytes))
+                                .await;
+                            last_sync_req = Some(std::time::Instant::now());
+                        }
+                        continue;
+                    }
+                };
+
                 match event {
                     Ok(Event::NeighborUp(peer_id)) => {
+                        known_neighbors.insert(peer_id);
+                        log_info(&format!(
+                            "[P2P] NeighborUp peer={peer_id} topic={topic_id:?} (neighbors={})",
+                            known_neighbors.len()
+                        ));
                         let _ = event_tx.send(CoreEvent::PeerJoined { topic_id, peer_id });
 
                         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
@@ -1403,7 +1438,25 @@ impl FSDCore {
                     }
 
                     Ok(Event::NeighborDown(peer_id)) => {
+                        known_neighbors.remove(&peer_id);
+                        log_info(&format!(
+                            "[P2P] NeighborDown peer={peer_id} topic={topic_id:?} (neighbors={})",
+                            known_neighbors.len()
+                        ));
                         let _ = event_tx.send(CoreEvent::PeerLeft { topic_id, peer_id });
+                    }
+
+                    Ok(Event::Lagged) => {
+                        log_warn(&format!(
+                            "[P2P] Gossip Event::Lagged topic={topic_id:?} -> xin đồng bộ lại"
+                        ));
+                        if last_sync_req.is_none_or(|t| t.elapsed() >= sync_cooldown) {
+                            let vv_bytes = doc.oplog_vv().encode();
+                            let _ = sender
+                                .broadcast_neighbors(encode_raw(MSG_SYNC_REQ, &vv_bytes))
+                                .await;
+                            last_sync_req = Some(std::time::Instant::now());
+                        }
                     }
 
                     Ok(Event::Received(msg)) => {
@@ -1437,6 +1490,11 @@ impl FSDCore {
 
                                     // Chỉ xử lý kéo ảnh, auto-save, check role và báo UI khi doc thực sự có thay đổi mới
                                     if after != before {
+                                        log_info(&format!(
+                                            "[SYNC RES] Đã hợp nhất {} byte từ {} (topic={topic_id:?})",
+                                            bytes.len(),
+                                            msg.delivered_from
+                                        ));
                                         let changed_hashes = Self::collect_changed_asset_hashes(
                                             &doc, &before, &after,
                                         );
@@ -1483,10 +1541,9 @@ impl FSDCore {
                                     log_warn(&format!(
                                         "[DELTA DROP] Bỏ qua delta từ {sender_id} (perms_empty={perms_empty}, topic={topic_id:?})"
                                     ));
-                                    if perms_empty
-                                        && last_sync_req
-                                            .is_none_or(|t| t.elapsed() >= sync_cooldown)
-                                    {
+                                    // Xin đồng bộ lại theo cooldown kể cả khi permissions không rỗng
+                                    // (phòng trường hợp snapshot cũ chưa có quyền Editor mới được cấp)
+                                    if last_sync_req.is_none_or(|t| t.elapsed() >= sync_cooldown) {
                                         let vv_bytes = doc.oplog_vv().encode();
                                         let _ = sender
                                             .broadcast_neighbors(encode_raw(
@@ -1553,10 +1610,15 @@ impl FSDCore {
                             }
 
                             Packet::SyncReq(vv_bytes) => {
-                                // Gửi lại Presence mới nhất khi peer xin đồng bộ để phản ánh đúng tên và trạng thái đang mở file
-                                let current_presence = my_presence.read().await.clone();
-                                if let Ok(pkt) = encode_presence(&current_presence) {
-                                    let _ = sender.broadcast(pkt).await;
+                                // Gửi lại Presence mới nhất khi peer xin đồng bộ (giới hạn tần suất tránh spam khi anti-entropy chạy 3s/lần)
+                                if last_presence_on_sync
+                                    .is_none_or(|t| t.elapsed() >= presence_sync_cooldown)
+                                {
+                                    let current_presence = my_presence.read().await.clone();
+                                    if let Ok(pkt) = encode_presence(&current_presence) {
+                                        let _ = sender.broadcast(pkt).await;
+                                        last_presence_on_sync = Some(std::time::Instant::now());
+                                    }
                                 }
 
                                 let diff = match VersionVector::decode(&vv_bytes) {

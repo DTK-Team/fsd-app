@@ -31,6 +31,7 @@ export interface RoomPeerPresence {
   displayName: string;
   role: BoardAccessRole;
   online: boolean;
+  isOwner?: boolean;
 }
 
 export interface RoomShareState {
@@ -38,6 +39,7 @@ export interface RoomShareState {
   role: BoardAccessRole;
   peers: RoomPeerPresence[];
   isShared?: boolean;
+  isOwner?: boolean;
   boardTitle?: string;
   tabs?: RoomTabMeta[];
 }

@@ -77,6 +77,7 @@ function peerInitials(displayName: string, peerId: string): string {
 const roomIsShared = ref(false);
 const roomJoinCode = ref("");
 const roomLocalRole = ref<BoardAccessRole>("can_edit");
+const roomLocalIsOwner = ref(false);
 const roomPeers = ref<RoomPeerPresence[]>([]);
 const remoteCursors = ref<Record<string, EphemeralPayload>>({});
 const canvasViewportRef = ref<HTMLDivElement | null>(null);
@@ -414,6 +415,7 @@ function applyRoomState(state: {
   role: BoardAccessRole;
   peers: RoomPeerPresence[];
   isShared?: boolean;
+  isOwner?: boolean;
   boardTitle?: string;
 }): void {
   const shared =
@@ -421,6 +423,7 @@ function applyRoomState(state: {
   roomIsShared.value = shared;
   roomJoinCode.value = shared ? state.joinCode : "";
   roomLocalRole.value = state.role;
+  roomLocalIsOwner.value = shared ? Boolean(state.isOwner) : true;
   roomPeers.value = shared ? state.peers : [];
   if (shared) {
     canEdit.value = state.role !== "can_view";
@@ -448,6 +451,7 @@ function resetRoomState(): void {
   roomIsShared.value = false;
   roomJoinCode.value = "";
   roomLocalRole.value = "can_edit";
+  roomLocalIsOwner.value = false;
   roomPeers.value = [];
 }
 
@@ -473,7 +477,10 @@ async function handleCreateInvite(displayName: string): Promise<void> {
       roomIsShared.value = true;
       roomJoinCode.value = joinCode;
       roomLocalRole.value = "can_edit";
-      roomPeers.value = [{ peerId: "local", displayName, role: "can_edit", online: true }];
+      roomLocalIsOwner.value = true;
+      roomPeers.value = [
+        { peerId: "local", displayName, role: "can_edit", online: true, isOwner: true },
+      ];
     }
     await navigator.clipboard?.writeText(joinCode).catch(() => undefined);
     emit("board-shared", {
@@ -867,6 +874,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       :is-shared="roomIsShared"
       :join-code="roomJoinCode"
       :local-role="roomLocalRole"
+      :local-is-owner="roomLocalIsOwner"
       :peers="roomPeers"
       :creating="shareCreating"
       :closing="shareClosing"
