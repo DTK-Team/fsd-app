@@ -1,5 +1,11 @@
 @import "tailwindcss";
 
+@font-face {
+  font-family: "DrawTeam Icons";
+  src: url("../assets/fonts/drawteam-icons.woff2") format("woff2");
+  font-display: block;
+}
+
 :root {
   --bg-app: #ffffff;
   --bg-surface: #f8f9fa;

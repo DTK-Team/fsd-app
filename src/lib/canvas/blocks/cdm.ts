@@ -1,0 +1,212 @@
+import { NODE_COLORS as C } from "../tokens";
+import {
+  box,
+  ellipse,
+  fill,
+  hline,
+  label,
+  link,
+  muted,
+  outline,
+  place,
+  preset,
+  repeat,
+  unit,
+  type BlockPart,
+} from "./parts";
+
+const ROW_HEIGHT = 24;
+const HEADER_HEIGHT = 32;
+const ENTITY_WIDTH = 220;
+const centered = { textAlign: "center" } as const;
+
+interface Attribute {
+  name: string;
+  type: string;
+  /** Định danh: gạch chân và ký hiệu <pi> như CDM của PowerDesigner. */
+  identifier?: boolean;
+}
+
+const attributeRow = ({ name, type, identifier }: Attribute, y: number): BlockPart[] => [
+  label(12, y, 96, name, { fontSize: 13, textUnderline: identifier }),
+  ...(identifier ? [muted(112, y, 30, "<pi>")] : []),
+  muted(146, y, 66, type),
+];
+
+function entity(name: string, attributes: Attribute[]): BlockPart[] {
+  const height = HEADER_HEIGHT + 12 + attributes.length * ROW_HEIGHT;
+  return [
+    box(0, 0, ENTITY_WIDTH, height),
+    fill(1, 1, ENTITY_WIDTH - 2, HEADER_HEIGHT - 1, C.muted),
+    hline(0, HEADER_HEIGHT, ENTITY_WIDTH, C.text),
+    label(0, 8, ENTITY_WIDTH, name, { ...centered, fontBold: true }),
+    ...repeat(attributes, (attribute, i) =>
+      attributeRow(attribute, HEADER_HEIGHT + 10 + i * ROW_HEIGHT)
+    ),
+  ];
+}
+
+const DEFAULT_ATTRIBUTES: Attribute[] = [
+  { name: "Mã", type: "Integer", identifier: true },
+  { name: "Tên", type: "Text" },
+  { name: "Ngày tạo", type: "Date" },
+];
+
+type Cardinality = "0,1" | "1,1" | "0,n" | "1,n";
+
+/** Quan hệ: ký hiệu chân quạ tự vẽ theo bản số ghi ở hai đầu. */
+const relationship = (left: Cardinality, right: Cardinality, name = "quan hệ", ends?: string[]) =>
+  link({
+    from: { unit: ends?.[0], cap: "crow", label: left },
+    to: { unit: ends?.[1], cap: "crow", label: right },
+    label: name,
+  });
+
+const plainLink = (from: string, to: string, fromLabel = "", toLabel = "") =>
+  link({ from: { unit: from, label: fromLabel }, to: { unit: to, label: toLabel } });
+
+/** Chỉ một đầu có bản số. */
+const lineEnd = (cardinality: Cardinality) => link({ to: { cap: "crow", label: cardinality } });
+
+const diamond = (width: number, height: number, inset = 0) =>
+  outline([
+    [width / 2, inset],
+    [width - inset * 2, height / 2],
+    [width / 2, height - inset],
+    [inset * 2, height / 2],
+  ]);
+
+const association = (name: string, attributes: string[]): BlockPart[] => [
+  box(0, 0, 160, 36 + attributes.length * ROW_HEIGHT + 8, { borderRadius: 16 }),
+  label(0, 10, 160, name, { ...centered, fontBold: true }),
+  hline(0, 34, 160, C.text),
+  ...attributes.map((text, i) => label(16, 42 + i * ROW_HEIGHT, 128, text, { fontSize: 13 })),
+];
+
+const inheritance = (): BlockPart[] => [
+  ...outline([
+    [30, 0],
+    [60, 40],
+    [0, 40],
+  ]),
+  label(0, 20, 60, "ISA", { ...centered, fontSize: 12, fontBold: true }),
+];
+
+export const ENTITY_BLOCKS = [
+  preset("cdm-entity", "Thực thể", "Entity có thuộc tính", entity("Thực thể", DEFAULT_ATTRIBUTES)),
+  preset("cdm-entity-simple", "Thực thể rút gọn", "Entity chỉ có tên", [
+    box(0, 0, 160, 56),
+    label(0, 20, 160, "Thực thể", { ...centered, fontBold: true }),
+  ]),
+  preset("cdm-weak-entity", "Thực thể yếu", "Weak entity", [
+    box(0, 0, 160, 60),
+    box(5, 5, 150, 50),
+    label(0, 22, 160, "Thực thể yếu", { ...centered, fontBold: true }),
+  ]),
+  preset("cdm-associative-entity", "Thực thể kết hợp", "Associative entity", [
+    box(0, 0, 180, 84),
+    ...diamond(180, 84),
+    label(0, 34, 180, "Kết hợp", { ...centered, fontBold: true }),
+  ]),
+];
+
+export const ATTRIBUTE_BLOCKS = [
+  preset("cdm-attribute-row", "Dòng thuộc tính", "Attribute row", [
+    ...attributeRow({ name: "Thuộc tính", type: "Text" }, 0),
+  ]),
+  preset("cdm-identifier-row", "Dòng định danh", "Identifier key primary pi", [
+    ...attributeRow({ name: "Mã", type: "Integer", identifier: true }, 0),
+  ]),
+  preset("cdm-attribute", "Thuộc tính", "Attribute elip", [ellipse(0, 0, 130, 52, "Thuộc tính")]),
+  preset("cdm-key-attribute", "Thuộc tính khóa", "Key attribute identifier", [
+    ellipse(0, 0, 130, 52, "Mã", { textUnderline: true }),
+  ]),
+  preset("cdm-derived-attribute", "Thuộc tính suy ra", "Derived attribute", [
+    ellipse(0, 0, 130, 52, "Suy ra", { strokeStyle: "dashed" }),
+  ]),
+  preset("cdm-multivalued-attribute", "Thuộc tính đa trị", "Multivalued attribute", [
+    ellipse(0, 0, 130, 56, ""),
+    ellipse(5, 5, 120, 46, "Đa trị"),
+  ]),
+];
+
+export const CDM_RELATION_BLOCKS = [
+  preset("cdm-one-one", "Quan hệ 1 - 1", "One to one relationship", [relationship("1,1", "1,1")]),
+  preset("cdm-one-many", "Quan hệ 1 - n", "One to many relationship", [relationship("1,1", "0,n")]),
+  preset("cdm-many-many", "Quan hệ n - n", "Many to many relationship", [
+    relationship("0,n", "0,n"),
+  ]),
+  preset("cdm-link", "Đường nối", "Link line", [link()]),
+  preset("cdm-relationship", "Quan hệ (Chen)", "Hình thoi Relationship diamond Chen", [
+    ...diamond(150, 80),
+    label(0, 32, 150, "Quan hệ", centered),
+  ]),
+  preset("cdm-identifying", "Định danh (Chen)", "Quan hệ Identifying relationship", [
+    ...diamond(160, 88),
+    ...diamond(160, 88, 6),
+    label(0, 36, 160, "Định danh", centered),
+  ]),
+  preset(
+    "cdm-association",
+    "Association",
+    "Association liên kết có thuộc tính",
+    association("Liên kết", ["Số lượng"])
+  ),
+  preset("cdm-inheritance", "Kế thừa", "Inheritance ISA", inheritance()),
+];
+
+export const CARDINALITY_BLOCKS = [
+  preset("cdm-end-one", "Đúng một (1,1)", "Exactly one cardinality", [lineEnd("1,1")]),
+  preset("cdm-end-zero-one", "Không hoặc một", "Zero or one 0,1 cardinality", [lineEnd("0,1")]),
+  preset("cdm-end-one-many", "Một hoặc nhiều", "One or many 1,n cardinality", [lineEnd("1,n")]),
+  preset("cdm-end-zero-many", "Không hoặc nhiều", "Zero or many 0,n", [lineEnd("0,n")]),
+];
+
+const OWNER: Attribute[] = [
+  { name: "Mã chủ trọ", type: "Integer", identifier: true },
+  { name: "Họ tên", type: "Text" },
+  { name: "SĐT", type: "Text" },
+];
+const POST: Attribute[] = [
+  { name: "Mã bài", type: "Integer", identifier: true },
+  { name: "Tiêu đề", type: "Text" },
+  { name: "Giá thuê", type: "Money" },
+];
+
+const ORDER: Attribute[] = [
+  { name: "Mã đơn", type: "Integer", identifier: true },
+  { name: "Ngày đặt", type: "Date" },
+];
+const PRODUCT: Attribute[] = [
+  { name: "Mã SP", type: "Integer", identifier: true },
+  { name: "Tên", type: "Text" },
+];
+
+const simpleEntity = (name: string): BlockPart[] => [
+  box(0, 0, 160, 48),
+  label(0, 16, 160, name, { ...centered, fontBold: true }),
+];
+
+export const CDM_SAMPLE_BLOCKS = [
+  preset("cdm-sample-one-many", "Mẫu 1 - n", "Mẫu one to many", [
+    ...unit("owner", entity("Chủ trọ", OWNER)),
+    ...unit("post", place(entity("Bài đăng", POST), ENTITY_WIDTH + 180, 0)),
+    relationship("1,1", "0,n", "đăng", ["owner", "post"]),
+  ]),
+  preset("cdm-sample-association", "Mẫu n - n", "Mẫu many to many association", [
+    ...unit("order", entity("Đơn hàng", ORDER)),
+    ...unit("detail", place(association("Chi tiết", ["Số lượng"]), 310, 12)),
+    ...unit("product", place(entity("Sản phẩm", PRODUCT), 560, 0)),
+    plainLink("order", "detail", "1,n"),
+    plainLink("detail", "product", "", "0,n"),
+  ]),
+  preset("cdm-sample-inheritance", "Mẫu kế thừa", "Mẫu inheritance ISA", [
+    ...unit("parent", place(simpleEntity("Người dùng"), 100, 0)),
+    ...unit("isa", place(inheritance(), 150, 88)),
+    ...unit("child-1", place(simpleEntity("Chủ trọ"), 0, 180)),
+    ...unit("child-2", place(simpleEntity("Người thuê"), 200, 180)),
+    plainLink("parent", "isa"),
+    plainLink("isa", "child-1"),
+    plainLink("isa", "child-2"),
+  ]),
+];

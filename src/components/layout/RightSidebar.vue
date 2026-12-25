@@ -1,5 +1,6 @@
 <script setup lang="ts">
-import { Grid3x3, SlidersHorizontal } from "lucide-vue-next";
+import { ref, type Component } from "vue";
+import { Grid3x3, Layers, SlidersHorizontal } from "lucide-vue-next";
 import type { BoardMeta } from "@drawteam/contract";
 import { formatDateTime } from "../../lib/format";
 
@@ -11,6 +12,13 @@ defineProps<{
 }>();
 
 const emit = defineEmits<{ (e: "toggle-grid"): void }>();
+
+type SidebarTab = "property" | "layer";
+const activeTab = ref<SidebarTab>("property");
+const TABS: { key: SidebarTab; label: string; icon: Component }[] = [
+  { key: "property", label: "Property", icon: SlidersHorizontal },
+  { key: "layer", label: "Layer", icon: Layers },
+];
 </script>
 
 <template>
@@ -19,15 +27,33 @@ const emit = defineEmits<{ (e: "toggle-grid"): void }>();
     class="flex w-[300px] shrink-0 flex-col border-l border-[var(--border-default)] bg-[var(--bg-app)]"
   >
     <div
-      class="flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-default)] px-3"
+      class="flex h-10 shrink-0 items-center gap-1 border-b border-[var(--border-default)] px-2"
+      role="tablist"
+      aria-label="Bảng bên phải"
     >
-      <span class="inline-flex items-center gap-1.5 text-xs font-semibold">
-        <SlidersHorizontal class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-        Property
-      </span>
+      <button
+        v-for="tab in TABS"
+        :key="tab.key"
+        type="button"
+        role="tab"
+        :aria-selected="activeTab === tab.key"
+        class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition"
+        :class="
+          activeTab === tab.key
+            ? 'bg-[var(--bg-canvas)] font-semibold text-[var(--text-primary)]'
+            : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+        "
+        @click="activeTab = tab.key"
+      >
+        <component :is="tab.icon" class="h-3.5 w-3.5" />
+        {{ tab.label }}
+      </button>
     </div>
 
-    <div class="min-h-0 flex-1 overflow-y-auto">
+    <div v-if="activeTab === 'layer'" class="min-h-0 flex-1">
+      <slot name="layers" />
+    </div>
+    <div v-else class="min-h-0 flex-1 overflow-y-auto">
       <!-- Khi chưa chọn khối nào: thông tin Board + nút gạt Lưới -->
       <div v-if="selectedCount === 0" class="space-y-4 p-4">
         <div class="space-y-1">

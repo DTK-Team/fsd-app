@@ -3,6 +3,7 @@ import {
   type BoardCommand,
   type BoardMeta,
   type BoardSnapshot,
+  type OpenFsdResult,
 } from "@drawteam/contract";
 import { MockAdapter } from "../../adapters/mockAdapter";
 import type {
@@ -149,7 +150,14 @@ export class PersistedMockAdapter implements BackendAdapter {
     return this.inner.exportFsdArchive(boardId, destPath);
   }
 
-  async openFsdArchive(archivePath: string) {
+  async openFsdArchive(archivePath: string): Promise<OpenFsdResult> {
+    // MockAdapter luôn trả board rỗng: board đã có thì giữ nguyên, kẻo mở lại là mất hết khối.
+    const id = /([^\\/]+)\.fsd$/i.exec(archivePath.trim())?.[1];
+    const known = (await this.inner.listBoards()).some((board) => board.id === id);
+    if (id && known) {
+      const snapshot = await this.inner.openBoard(id);
+      return { snapshot, role: "can_edit", missingAssets: [] };
+    }
     const result = await this.inner.openFsdArchive(archivePath);
     this.remember(result.snapshot);
     return result;

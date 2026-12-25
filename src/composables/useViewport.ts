@@ -1,6 +1,8 @@
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type Konva from "konva";
 import { isEditableTarget } from "../lib/canvas/dom";
+import type { Bounds } from "../lib/canvas/frame";
+import { clampView, scrollRange, wheelDelta, type ScrollAxis } from "../lib/canvas/scroll";
 import { ZOOM_MAX, ZOOM_MIN, ZOOM_STEP } from "../lib/canvas/tokens";
 
 interface SavedViewport {
@@ -12,11 +14,22 @@ interface SavedViewport {
 const isFiniteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
-/** Pan/zoom thao tác thẳng trên stage; chỉ `scale` được đồng bộ sang Vue (qua rAF). */
-export function useViewport(getStage: () => Konva.Stage | null, storageKey: string) {
+const FIT_PADDING = 80; // px màn hình, chừa chỗ cho thanh công cụ
+
+/** Pan/zoom thao tác thẳng trên stage; `scale` và `position` được đồng bộ sang Vue (qua rAF). */
+export function useViewport(
+  getStage: () => Konva.Stage | null,
+  storageKey: string,
+  /** Hộp bao nội dung (toạ độ canvas), để biết cuộn được tới đâu; null khi board trống. */
+  getContent: () => Bounds | null
+) {
   const scale = ref(1);
-  const gridVisible = ref(true);
+  const position = ref({ x: 0, y: 0 });
+  const gridVisible = ref(false); // bật trong Property khi cần
   const spaceHeld = ref(false);
+  /** Công cụ Bàn tay đang bật: kéo nền để dời khung nhìn mà không cần giữ Space. */
+  const handActive = ref(false);
+  const panning = computed(() => spaceHeld.value || handActive.value);
   let rafId = 0;
 
   /** Lưu góc nhìn (cá nhân, chỉ trên máy này) để F5 không bị reset zoom/pan. */
@@ -34,6 +47,7 @@ export function useViewport(getStage: () => Konva.Stage | null, storageKey: stri
   function restore() {
     const stage = getStage();
     if (!stage) return;
+    stage.on("xChange yChange scaleXChange widthChange heightChange", syncView);
     try {
       const raw = localStorage.getItem(storageKey);
       const saved: Partial<SavedViewport> | null = raw ? JSON.parse(raw) : null;
@@ -44,18 +58,20 @@ export function useViewport(getStage: () => Konva.Stage | null, storageKey: stri
       stage.scale({ x: next, y: next });
       stage.position({ x: saved.x, y: saved.y });
       stage.batchDraw();
-      scale.value = next;
     } catch {
       // dữ liệu hỏng: dùng góc nhìn mặc định
     }
   }
 
-  function syncScale() {
+  function syncView() {
     if (rafId) return;
     rafId = requestAnimationFrame(() => {
       rafId = 0;
       const stage = getStage();
-      if (stage) scale.value = stage.scaleX();
+      if (stage) {
+        scale.value = stage.scaleX();
+        position.value = { x: stage.x(), y: stage.y() };
+      }
       persist();
     });
   }
@@ -74,7 +90,6 @@ export function useViewport(getStage: () => Konva.Stage | null, storageKey: stri
     stage.scale({ x: next, y: next });
     stage.position({ x: anchor.x - world.x * next, y: anchor.y - world.y * next });
     stage.batchDraw();
-    syncScale();
   }
 
   function stageCenter() {
@@ -82,13 +97,60 @@ export function useViewport(getStage: () => Konva.Stage | null, storageKey: stri
     return { x: (stage?.width() ?? 0) / 2, y: (stage?.height() ?? 0) / 2 };
   }
 
-  function onWheel(e: Konva.KonvaEventObject<WheelEvent>) {
-    e.evt.preventDefault();
+  function axisOf(stage: Konva.Stage, side: "x" | "y"): ScrollAxis {
+    const s = stage.scaleX();
+    const viewSize = side === "x" ? stage.width() : stage.height();
+    const content = getContent();
+    // Board trống: coi như có một trang đúng bằng khung nhìn.
+    if (!content) return { contentStart: 0, contentEnd: viewSize, view: -stage[side](), viewSize };
+    return {
+      contentStart: (side === "x" ? content.left : content.top) * s,
+      contentEnd: (side === "x" ? content.right : content.bottom) * s,
+      view: -stage[side](),
+      viewSize,
+    };
+  }
+
+  /** Dữ liệu cho hai thanh cuộn. */
+  const scrollAxes = computed(() => {
     const stage = getStage();
-    const pointer = stage?.getPointerPosition();
-    if (!stage || !pointer) return;
-    const old = stage.scaleX();
-    zoomAt(pointer, e.evt.deltaY > 0 ? old / ZOOM_STEP : old * ZOOM_STEP);
+    // `position`/`scale` đổi thì tính lại; số đo lấy thẳng từ stage.
+    if (!stage || !position.value || !scale.value) return null;
+    return { x: axisOf(stage, "x"), y: axisOf(stage, "y") };
+  });
+
+  function scrollTo(side: "x" | "y", view: number) {
+    const stage = getStage();
+    if (!stage) return;
+    stage[side](-view);
+    stage.batchDraw();
+  }
+
+  function scrollBy(delta: { x: number; y: number }) {
+    const stage = getStage();
+    if (!stage) return;
+    for (const side of ["x", "y"] as const) {
+      if (delta[side] === 0) continue;
+      const axis = axisOf(stage, side);
+      scrollTo(side, clampView(axis.view + delta[side], axis.viewSize, scrollRange(axis)));
+    }
+  }
+
+  /** Lăn: cuộn dọc như trang web, Shift + lăn: cuộn ngang, Ctrl/Cmd + lăn (hoặc chụm hai ngón): zoom. */
+  function onWheel(e: WheelEvent) {
+    e.preventDefault();
+    const stage = getStage();
+    if (!stage) return;
+    if (e.ctrlKey || e.metaKey) {
+      stage.setPointersPositions(e);
+      const pointer = stage.getPointerPosition();
+      const old = stage.scaleX();
+      if (pointer && e.deltaY !== 0) {
+        zoomAt(pointer, e.deltaY > 0 ? old / ZOOM_STEP : old * ZOOM_STEP);
+      }
+      return;
+    }
+    scrollBy(wheelDelta(e, { width: stage.width(), height: stage.height() }));
   }
 
   const zoomTo = (next: number) => zoomAt(stageCenter(), next);
@@ -101,26 +163,51 @@ export function useViewport(getStage: () => Konva.Stage | null, storageKey: stri
     stage.scale({ x: 1, y: 1 });
     stage.position({ x: 0, y: 0 });
     stage.batchDraw();
-    syncScale();
   }
 
-  function setSpace(held: boolean) {
+  /** Đưa vùng `bounds` vào giữa khung nhìn; không phóng to quá 100%. */
+  function fitTo(bounds: Bounds) {
     const stage = getStage();
-    if (!stage || spaceHeld.value === held) return;
-    spaceHeld.value = held;
-    stage.draggable(held);
-    stage.container().style.cursor = held ? "grab" : "";
+    if (!stage) return;
+    const width = Math.max(1, bounds.right - bounds.left);
+    const height = Math.max(1, bounds.bottom - bounds.top);
+    const next = clamp(
+      Math.min(
+        1,
+        (stage.width() - FIT_PADDING * 2) / width,
+        (stage.height() - FIT_PADDING * 2) / height
+      )
+    );
+    stage.scale({ x: next, y: next });
+    stage.position({
+      x: stage.width() / 2 - ((bounds.left + bounds.right) / 2) * next,
+      y: stage.height() / 2 - ((bounds.top + bounds.bottom) / 2) * next,
+    });
+    stage.batchDraw();
   }
+
+  watch(
+    panning,
+    (active) => {
+      const stage = getStage();
+      if (!stage) return;
+      stage.draggable(active);
+      stage.container().style.cursor = active ? "grab" : "";
+    },
+    { flush: "sync" }
+  );
 
   function onKeyDown(e: KeyboardEvent) {
     if (e.code !== "Space" || e.repeat || isEditableTarget(document.activeElement)) return;
     e.preventDefault();
-    setSpace(true);
+    spaceHeld.value = true;
   }
   const onKeyUp = (e: KeyboardEvent) => {
-    if (e.code === "Space") setSpace(false);
+    if (e.code === "Space") spaceHeld.value = false;
   };
-  const onBlur = () => setSpace(false);
+  const onBlur = () => {
+    spaceHeld.value = false;
+  };
 
   onMounted(() => {
     window.addEventListener("keydown", onKeyDown);
@@ -136,8 +223,13 @@ export function useViewport(getStage: () => Konva.Stage | null, storageKey: stri
 
   return {
     scale,
+    position,
+    scrollAxes,
+    scrollTo,
+    scrollBy,
     gridVisible,
-    spaceHeld,
+    handActive,
+    panning,
     restore,
     persist,
     onWheel,
@@ -145,5 +237,6 @@ export function useViewport(getStage: () => Konva.Stage | null, storageKey: stri
     zoomIn,
     zoomOut,
     resetView,
+    fitTo,
   };
 }

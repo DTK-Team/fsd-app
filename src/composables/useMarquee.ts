@@ -12,7 +12,11 @@ interface Box {
 }
 
 /** Kéo trên nền để chọn các khối visible giao với hộp. */
-export function useMarquee(getLayer: () => Konva.Layer | null, selection: Selection) {
+export function useMarquee(
+  getLayer: () => Konva.Layer | null,
+  selection: Selection,
+  expand: (ids: string[]) => string[]
+) {
   const marquee = ref<Box | null>(null);
   let origin: { x: number; y: number } | null = null;
   let additive = false;
@@ -57,8 +61,8 @@ export function useMarquee(getLayer: () => Konva.Layer | null, selection: Select
         );
       })
       .map((node) => node.id());
-    // TODO(DRA-24): mở rộng theo groupId qua resolveSelection.
-    selection.select(additive ? [...new Set([...selection.ids.value, ...hit])] : hit);
+    const next = expand(hit);
+    selection.select(additive ? [...new Set([...selection.ids.value, ...next])] : next);
   }
 
   onBeforeUnmount(() => window.removeEventListener("mouseup", end));
