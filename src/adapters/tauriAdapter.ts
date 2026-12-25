@@ -11,7 +11,10 @@ import type {
   BackendAdapter,
   BoardDeltaListener,
   EphemeralListener,
+  FileMenuAction,
+  FsdSyncEvent,
   RoomShareState,
+  RoomTabMeta,
   Unsubscribe,
 } from "./backendAdapter";
 
@@ -49,6 +52,7 @@ async function listenTauriEvent<T>(
   const unlistenId = await internals.invoke<number>("plugin:event|listen", {
     event: eventName,
     handler: callbackId,
+    target: { kind: "Any" },
   });
   return () => {
     void internals.invoke?.("plugin:event|unlisten", {
@@ -69,6 +73,27 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<BoardSnapshot>("open_board", { boardId });
   }
 
+  async createBoard(meta: BoardMeta): Promise<BoardSnapshot> {
+    const snapshot = await this.openBoard(meta.id);
+    const cleanTitle = meta.title
+      .trim()
+      .replace(/\.fsd$/i, "")
+      .trim();
+    if (!cleanTitle || snapshot.meta.title === cleanTitle) {
+      return snapshot;
+    }
+    const updatedMeta = await this.renameBoard(meta.id, cleanTitle);
+    return { ...snapshot, meta: updatedMeta };
+  }
+
+  async renameBoard(boardId: string, title: string): Promise<BoardMeta> {
+    return getTauriInvoke()<BoardMeta>("rename_board", { boardId, title });
+  }
+
+  async deleteBoard(boardId: string): Promise<void> {
+    await getTauriInvoke()<void>("delete_board", { boardId });
+  }
+
   async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
     return getTauriInvoke()<BoardSnapshot>("dispatch_command", { boardId, command });
   }
@@ -81,6 +106,36 @@ export class TauriAdapter implements BackendAdapter {
     return listenTauriEvent<EphemeralPayload>(`fsd://board/${boardId}/ephemeral`, listener);
   }
 
+  async subscribeRoomState(
+    boardId: string,
+    listener: (state: RoomShareState) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<RoomShareState>(`fsd://board/${boardId}/peers`, listener);
+  }
+
+  async subscribeFsdSync(
+    boardId: string,
+    listener: (event: FsdSyncEvent) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<FsdSyncEvent>(`fsd://board/${boardId}/fsd-sync`, listener);
+  }
+
+  async subscribeFileMenu(listener: (action: FileMenuAction) => void): Promise<Unsubscribe> {
+    return listenTauriEvent<FileMenuAction>("fsd://menu/file", listener);
+  }
+
+  async getLinkedFsdPath(boardId: string): Promise<string | null> {
+    return getTauriInvoke()<string | null>("get_linked_fsd_path", { boardId });
+  }
+
+  async pickSaveFsdPath(defaultName: string): Promise<string | null> {
+    return getTauriInvoke()<string | null>("pick_save_fsd_path", { defaultName });
+  }
+
+  async pickOpenFsdPath(): Promise<string | null> {
+    return getTauriInvoke()<string | null>("pick_open_fsd_path");
+  }
+
   async exportFsdArchive(boardId: string, destPath: string): Promise<void> {
     await getTauriInvoke()<void>("export_fsd_archive", { boardId, destPath });
   }
@@ -89,16 +144,52 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<OpenFsdResult>("open_fsd_archive", { archivePath });
   }
 
-  async createRoomInvite(boardId: string): Promise<string> {
-    return getTauriInvoke()<string>("create_p2p_invite", { boardId });
+  async createRoomInvite(
+    boardId: string,
+    displayName?: string,
+    tabs?: RoomTabMeta[]
+  ): Promise<string> {
+    return getTauriInvoke()<string>("create_p2p_invite", {
+      boardId,
+      displayName: displayName?.trim() || null,
+      tabs: tabs ?? null,
+    });
   }
 
-  async joinRoom(boardId: string, joinCode: string): Promise<void> {
-    await getTauriInvoke()<void>("join_p2p_room", { boardId, joinCode });
+  async joinRoom(
+    boardId: string,
+    joinCode: string,
+    displayName?: string,
+    useRemoteTitle?: boolean
+  ): Promise<void> {
+    await getTauriInvoke()<void>("join_p2p_room", {
+      boardId,
+      joinCode,
+      displayName: displayName?.trim() || null,
+      useRemoteTitle: Boolean(useRemoteTitle),
+    });
+  }
+
+  async syncRoomTabs(boardId: string, tabs: RoomTabMeta[]): Promise<void> {
+    await getTauriInvoke()<void>("sync_p2p_tabs", { boardId, tabs });
+  }
+
+  async closeRoom(boardId: string): Promise<RoomShareState> {
+    return getTauriInvoke()<RoomShareState>("close_p2p_room", { boardId });
   }
 
   async publishCursor(boardId: string, payload: EphemeralPayload): Promise<void> {
-    await getTauriInvoke()<void>("update_p2p_cursor", { boardId, payload });
+    const cursorPayload = {
+      peerId: payload.peerId,
+      peerName: payload.peerName,
+      x: payload.cursor?.x ?? 0,
+      y: payload.cursor?.y ?? 0,
+      selectedIds: payload.selectedIds,
+    };
+    await getTauriInvoke()<void>("update_p2p_cursor", {
+      boardId,
+      payload: cursorPayload,
+    });
   }
 
   async getRoomShareState(boardId: string): Promise<RoomShareState> {

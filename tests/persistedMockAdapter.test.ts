@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { CURRENT_SCHEMA_VERSION } from "@drawteam/contract";
 import { createNode } from "../src/lib/canvas/defaults";
 import { PersistedMockAdapter } from "../src/lib/canvas/persistedMockAdapter";
 
@@ -17,7 +18,16 @@ Object.defineProperty(globalThis, "localStorage", {
 async function boardWithOneShape() {
   store.clear();
   const adapter = new PersistedMockAdapter();
-  const [{ id }] = await adapter.listBoards();
+  const id = "board-1";
+  const now = new Date().toISOString();
+  await adapter.createBoard({
+    id,
+    title: "Board 1",
+    schemaVersion: CURRENT_SCHEMA_VERSION,
+    appVersion: "0.1.0",
+    createdAt: now,
+    updatedAt: now,
+  });
   const node = createNode("rect", { x: 0, y: 0 }, []);
   await adapter.dispatchCommand(id, { type: "CreateShape", node });
   return id;

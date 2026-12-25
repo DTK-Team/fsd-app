@@ -261,6 +261,17 @@ function getFilterTooltip(filter: WorkspaceFilter): string {
   transform: translateX(-50%) translateY(0);
 }
 
+.actions .icon-btn:last-child::after {
+  left: auto;
+  right: 0;
+  transform: translateY(-2px);
+}
+
+.actions .icon-btn:last-child:hover::after,
+.actions .icon-btn:last-child:focus-visible::after {
+  transform: translateY(0);
+}
+
 .icon-btn.primary {
   background: var(--primary);
   border: 1px solid var(--primary);
@@ -274,6 +285,7 @@ function getFilterTooltip(filter: WorkspaceFilter): string {
 }
 
 .page-head {
+  padding: 20px 28px 0;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -361,6 +373,7 @@ function getFilterTooltip(filter: WorkspaceFilter): string {
   }
 
   .page-head {
+    padding: 16px 16px 0;
     flex-direction: column;
     align-items: flex-start;
   }

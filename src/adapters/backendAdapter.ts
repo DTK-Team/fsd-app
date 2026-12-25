@@ -10,7 +10,21 @@ import type {
 
 export type BoardDeltaListener = (delta: BoardDelta) => void;
 export type EphemeralListener = (payload: EphemeralPayload) => void;
+export type FileMenuAction = "new" | "open" | "save" | "save_as" | "close";
 export type Unsubscribe = () => void;
+
+export interface FsdSyncEvent {
+  boardId: string;
+  path: string;
+  ok: boolean;
+  error?: string;
+}
+
+export interface RoomTabMeta {
+  id: string;
+  title: string;
+  order: number;
+}
 
 export interface RoomPeerPresence {
   peerId: string;
@@ -23,20 +37,42 @@ export interface RoomShareState {
   joinCode: string;
   role: BoardAccessRole;
   peers: RoomPeerPresence[];
+  isShared?: boolean;
+  boardTitle?: string;
+  tabs?: RoomTabMeta[];
 }
 
 export interface BackendAdapter {
   readonly mode: "tauri" | "mock";
   listBoards(): Promise<BoardMeta[]>;
   openBoard(boardId: string): Promise<BoardSnapshot>;
+  createBoard?(meta: BoardMeta): Promise<BoardSnapshot>;
+  renameBoard?(boardId: string, title: string): Promise<BoardMeta>;
+  deleteBoard?(boardId: string): Promise<void>;
   dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot>;
   subscribeDelta(boardId: string, listener: BoardDeltaListener): Promise<Unsubscribe>;
   subscribeEphemeral(boardId: string, listener: EphemeralListener): Promise<Unsubscribe>;
+  subscribeRoomState?(
+    boardId: string,
+    listener: (state: RoomShareState) => void
+  ): Promise<Unsubscribe>;
+  subscribeFsdSync?(boardId: string, listener: (event: FsdSyncEvent) => void): Promise<Unsubscribe>;
+  subscribeFileMenu?(listener: (action: FileMenuAction) => void): Promise<Unsubscribe>;
+  getLinkedFsdPath?(boardId: string): Promise<string | null>;
+  pickSaveFsdPath?(defaultName: string): Promise<string | null>;
+  pickOpenFsdPath?(): Promise<string | null>;
   exportFsdArchive?(boardId: string, destPath: string): Promise<void>;
   openFsdArchive?(archivePath: string): Promise<OpenFsdResult>;
   saveBoardSnapshot?(boardId: string): Promise<void>;
-  createRoomInvite?(boardId: string): Promise<string>;
-  joinRoom?(boardId: string, joinCode: string): Promise<void>;
+  createRoomInvite?(boardId: string, displayName?: string, tabs?: RoomTabMeta[]): Promise<string>;
+  joinRoom?(
+    boardId: string,
+    joinCode: string,
+    displayName?: string,
+    useRemoteTitle?: boolean
+  ): Promise<void>;
+  syncRoomTabs?(boardId: string, tabs: RoomTabMeta[]): Promise<void>;
+  closeRoom?(boardId: string): Promise<RoomShareState>;
   publishCursor?(boardId: string, payload: EphemeralPayload): Promise<void>;
   getRoomShareState?(boardId: string): Promise<RoomShareState>;
   setPeerRole?(boardId: string, peerId: string, role: BoardAccessRole): Promise<RoomShareState>;

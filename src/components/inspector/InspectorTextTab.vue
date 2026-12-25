@@ -127,6 +127,45 @@ watch([sharedText, sharedFontSize, sharedColor, sharedTextBg, sharedTextBorder],
   deep: true,
 });
 
+const TEXT_DEBOUNCE_MS = 80;
+let textTimer: ReturnType<typeof setTimeout> | null = null;
+let pendingTextValue: string | null = null;
+
+function clearPendingTextTimer() {
+  if (textTimer) {
+    clearTimeout(textTimer);
+    textTimer = null;
+  }
+}
+
+function flushPendingText() {
+  clearPendingTextTimer();
+  if (pendingTextValue === null || props.disabled) {
+    pendingTextValue = null;
+    return;
+  }
+  const value = pendingTextValue;
+  pendingTextValue = null;
+  emit("update-text", value);
+}
+
+function scheduleTextEmit(value: string) {
+  pendingTextValue = value;
+  clearPendingTextTimer();
+  textTimer = setTimeout(() => {
+    textTimer = null;
+    flushPendingText();
+  }, TEXT_DEBOUNCE_MS);
+}
+
+const selectedNodeIdsKey = computed(() => textNodes.value.map((n) => n.id).join("|"));
+watch(selectedNodeIdsKey, (next, prev) => {
+  if (prev && next !== prev) {
+    pendingTextValue = null;
+    clearPendingTextTimer();
+  }
+});
+
 let colorTimer: ReturnType<typeof setTimeout> | null = null;
 function clearPendingColorTimer() {
   if (colorTimer) {
@@ -143,7 +182,10 @@ function emitDebouncedColor(patch: ShapeStylePatch) {
   }, COLOR_DEBOUNCE_MS);
 }
 
-onBeforeUnmount(clearPendingColorTimer);
+onBeforeUnmount(() => {
+  clearPendingColorTimer();
+  flushPendingText();
+});
 
 function handleTextInput(e: Event) {
   const value = (e.target as HTMLTextAreaElement).value;
@@ -152,10 +194,17 @@ function handleTextInput(e: Event) {
   const err = validateTextContent(value);
   if (err) {
     textError.value = err;
+    pendingTextValue = null;
+    clearPendingTextTimer();
     return;
   }
   textError.value = null;
-  emit("update-text", value);
+  scheduleTextEmit(value);
+}
+
+function handleTextBlur() {
+  focused.value = null;
+  flushPendingText();
 }
 
 function handleCompositionEnd(e: CompositionEvent) {
@@ -166,10 +215,13 @@ function handleCompositionEnd(e: CompositionEvent) {
   const err = validateTextContent(value);
   if (err) {
     textError.value = err;
+    pendingTextValue = null;
+    clearPendingTextTimer();
     return;
   }
   textError.value = null;
-  emit("update-text", value);
+  pendingTextValue = value;
+  flushPendingText();
 }
 
 function handleFontFamily(value: string) {
@@ -331,7 +383,7 @@ function commitTextBorderHex() {
         :placeholder="sharedText.mixed ? 'Mixed' : 'Enter text...'"
         class="w-full resize-none rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs outline-none transition hover:border-[var(--border-strong)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-app)] disabled:cursor-not-allowed disabled:opacity-55"
         @focus="focused = 'text'"
-        @blur="focused = null"
+        @blur="handleTextBlur"
         @compositionstart="isComposing = true"
         @compositionend="handleCompositionEnd"
         @input="handleTextInput"

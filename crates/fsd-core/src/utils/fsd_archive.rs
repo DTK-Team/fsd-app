@@ -113,7 +113,10 @@ where
         .and_then(|name| name.to_str())
         .unwrap_or("board.fsd");
 
-    let temp_path: PathBuf = parent_dir.join(format!(".{target_name}.{}.tmp", std::process::id()));
+    static TEMP_ZIP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = TEMP_ZIP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp_path: PathBuf =
+        parent_dir.join(format!(".{target_name}.{}.{seq}.tmp", std::process::id()));
 
     let write_result = write_zip_entries(
         &temp_path,

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { ClipboardPaste, Link2, X } from "lucide-vue-next";
+import { onMounted, ref, watch } from "vue";
+import { ClipboardPaste, Link2, Loader2, X } from "lucide-vue-next";
 import { toast } from "vue-sonner";
 
 export interface CursorColorOption {
@@ -9,7 +9,7 @@ export interface CursorColorOption {
   label: string;
 }
 
-const SAMPLE_ROOM_LINK = "fsd.app/room/wf-8a92k";
+const DISPLAY_NAME_KEY = "fsd.profile.displayName";
 
 const CURSOR_COLORS: readonly CursorColorOption[] = [
   { color: "#10b981", bg: "#ecfdf5", label: "Xanh lá" },
@@ -18,20 +18,45 @@ const CURSOR_COLORS: readonly CursorColorOption[] = [
   { color: "#ec4899", bg: "#fdf2f8", label: "Hồng" },
 ];
 
-defineProps<{ open: boolean }>();
+const props = defineProps<{
+  open: boolean;
+  joining?: boolean;
+  error?: string | null;
+}>();
 
 const emit = defineEmits<{
   (e: "close"): void;
-  (e: "submit", payload: { code: string; displayName: string; colorLabel: string }): void;
+  (
+    e: "submit",
+    payload: { code: string; displayName: string; spaceName?: string; colorLabel: string }
+  ): void;
+  (e: "clear-error"): void;
 }>();
 
 const joinCodeInputRef = ref<HTMLInputElement | null>(null);
 const joinCode = ref("");
-const joinDisplayName = ref("Lâm Thư");
-const joinError = ref<string | null>(null);
+const joinSpaceName = ref("");
+const joinDisplayName = ref("");
+const localError = ref<string | null>(null);
 const selectedCursorColor = ref<string>(CURSOR_COLORS[0].color);
 const pastedFeedback = ref(false);
 let pasteTimer: ReturnType<typeof setTimeout> | null = null;
+
+function readStoredName(): string {
+  try {
+    return localStorage.getItem(DISPLAY_NAME_KEY)?.trim() || "";
+  } catch {
+    return "";
+  }
+}
+
+function saveStoredName(name: string): void {
+  try {
+    localStorage.setItem(DISPLAY_NAME_KEY, name);
+  } catch {
+    // Bỏ qua khi storage bị chặn.
+  }
+}
 
 function focusJoinCode(): void {
   joinCodeInputRef.value?.focus();
@@ -39,52 +64,83 @@ function focusJoinCode(): void {
 
 async function handlePasteJoinCode(): Promise<void> {
   let clipboardText = "";
-  let usedFallback = false;
+  let readFailed = false;
   try {
     if (navigator.clipboard?.readText) {
       clipboardText = (await navigator.clipboard.readText()).trim();
     } else {
-      usedFallback = true;
+      readFailed = true;
     }
   } catch {
-    usedFallback = true;
+    readFailed = true;
   }
 
-  joinCode.value = clipboardText || SAMPLE_ROOM_LINK;
-  joinError.value = null;
+  if (!clipboardText) {
+    toast.info(
+      readFailed
+        ? "Không đọc được clipboard — hãy dán mã mời thủ công."
+        : "Clipboard đang trống — hãy sao chép mã mời từ chủ phòng."
+    );
+    focusJoinCode();
+    return;
+  }
+
+  joinCode.value = clipboardText;
+  localError.value = null;
+  emit("clear-error");
   focusJoinCode();
   pastedFeedback.value = true;
   if (pasteTimer) clearTimeout(pasteTimer);
   pasteTimer = setTimeout(() => {
     pastedFeedback.value = false;
   }, 1500);
-
-  if (clipboardText) {
-    toast.success("Đã dán link phòng");
-  } else if (usedFallback) {
-    toast.info("Không đọc được clipboard — đã điền mã phòng mẫu");
-  } else {
-    toast.info("Clipboard trống — đã điền mã phòng mẫu");
-  }
+  toast.success("Đã dán mã mời P2P");
 }
 
 function handleSubmit(): void {
+  if (props.joining) return;
   const trimmedCode = joinCode.value.trim();
   if (!trimmedCode) {
-    joinError.value = "Vui lòng nhập link hoặc mã phòng.";
+    localError.value = "Vui lòng dán mã mời P2P.";
+    focusJoinCode();
     return;
   }
-  const displayNameVal = joinDisplayName.value.trim() || "Lâm Thư";
+  const displayNameVal = joinDisplayName.value.trim();
+  if (!displayNameVal) {
+    localError.value = "Vui lòng nhập tên hiển thị của bạn.";
+    return;
+  }
+  saveStoredName(displayNameVal);
   const selectedColor =
     CURSOR_COLORS.find((c) => c.color === selectedCursorColor.value) ?? CURSOR_COLORS[0];
-  joinError.value = null;
+  localError.value = null;
+  emit("clear-error");
+  const trimmedSpaceName = joinSpaceName.value.trim();
   emit("submit", {
     code: trimmedCode,
     displayName: displayNameVal,
+    spaceName: trimmedSpaceName || undefined,
     colorLabel: selectedColor.label,
   });
-  joinCode.value = "";
 }
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (!isOpen) return;
+    localError.value = null;
+    joinCode.value = "";
+    joinSpaceName.value = "";
+    emit("clear-error");
+    if (!joinDisplayName.value) {
+      joinDisplayName.value = readStoredName();
+    }
+  }
+);
+
+onMounted(() => {
+  joinDisplayName.value = readStoredName();
+});
 </script>
 
 <template>
@@ -118,22 +174,42 @@ function handleSubmit(): void {
                 ref="joinCodeInputRef"
                 v-model="joinCode"
                 type="text"
-                :placeholder="SAMPLE_ROOM_LINK"
-                @input="joinError = null"
+                placeholder="fsd-invite:..."
+                :disabled="joining"
+                @input="
+                  localError = null;
+                  emit('clear-error');
+                "
               />
               <button
                 type="button"
                 class="join-paste-btn"
                 :class="{ copied: pastedFeedback }"
+                :disabled="joining"
                 @click.stop="handlePasteJoinCode"
               >
                 <ClipboardPaste v-if="!pastedFeedback" class="h-3 w-3" aria-hidden="true" />
                 <span>{{ pastedFeedback ? "Đã dán" : "Dán" }}</span>
               </button>
             </div>
-            <p v-if="joinError" role="alert" class="text-xs text-[var(--danger)]">
-              {{ joinError }}
+            <p v-if="localError || error" role="alert" class="text-xs text-[var(--danger)]">
+              {{ localError || error }}
             </p>
+          </div>
+
+          <div class="join-field">
+            <label class="join-label" for="join-space-name">
+              Tên tệp / Team Space
+              <span class="text-[11.5px] font-normal text-[var(--text-secondary)]">(tuỳ chọn)</span>
+            </label>
+            <input
+              id="join-space-name"
+              v-model="joinSpaceName"
+              class="join-name-input"
+              type="text"
+              :disabled="joining"
+              placeholder="Ví dụ: thiet-ke-login"
+            />
           </div>
 
           <div class="join-field">
@@ -147,6 +223,7 @@ function handleSubmit(): void {
               class="join-name-input"
               type="text"
               required
+              :disabled="joining"
               placeholder="Nhập tên hiển thị..."
             />
           </div>
@@ -172,8 +249,17 @@ function handleSubmit(): void {
         </div>
 
         <div class="join-foot">
-          <button type="button" class="join-btn-cancel" @click="emit('close')">Hủy</button>
-          <button type="submit" class="join-btn-submit">Tham gia phòng</button>
+          <button type="button" class="join-btn-cancel" :disabled="joining" @click="emit('close')">
+            Hủy
+          </button>
+          <button
+            type="submit"
+            class="join-btn-submit inline-flex items-center justify-center gap-1.5"
+            :disabled="joining"
+          >
+            <Loader2 v-if="joining" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            <span>{{ joining ? "Đang tham gia..." : "Tham gia phòng" }}</span>
+          </button>
         </div>
       </form>
     </div>

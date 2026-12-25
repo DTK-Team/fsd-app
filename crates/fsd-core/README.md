@@ -45,12 +45,12 @@ Mở một phòng cũ hoặc kết nối vào phòng bạn bè. Tự động n�
 * `event_tx: mpsc::UnboundedSender<CoreEvent>` — Kênh nhận sự kiện `CoreEvent`.
 
 ### `create_invite_code(topic_id) -> anyhow::Result<String>`
-Sinh chuỗi mã mời JSON chứa `topic_id` và `bootstrap_peers` để gửi cho bạn bè. Chỉ **Owner** mới được phép gọi.
+Sinh chuỗi mã mời gọn `fsd-invite:<base64url>` chứa `topic_id` và `bootstrap_peers` để gửi cho bạn bè. Chỉ **Owner** mới được phép gọi.
 * `topic_id: &TopicId` — ID của phòng đang mở.
 
 ### `join_room_by_invite(invite_code, snapshot_bytes, my_presence, event_tx) -> anyhow::Result<TopicId>`
-Giải mã chuỗi JSON mã mời rồi tự động gọi `open_room`. Trả về `TopicId` của phòng vừa vào.
-* `invite_code: &str` — Chuỗi JSON nhận được từ `create_invite_code`.
+Giải mã chuỗi `fsd-invite:<base64url>` (hoặc JSON `RoomInvite` cũ) rồi tự động gọi `open_room`. Trả về `TopicId` của phòng vừa vào.
+* `invite_code: &str` — Mã mời nhận được từ `create_invite_code` (hoặc JSON cũ).
 * `snapshot_bytes: Option<Vec<u8>>` — Dữ liệu snapshot cũ (thường truyền `None`).
 * `my_presence: PeerPresence` — Thông tin hiển thị của bản thân.
 * `event_tx: mpsc::UnboundedSender<CoreEvent>` — Kênh nhận sự kiện `CoreEvent`.

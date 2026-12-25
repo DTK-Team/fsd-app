@@ -17,6 +17,18 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
   }
 
   function applyDelta(delta: BoardDelta) {
+    if (
+      !delta ||
+      !Array.isArray(delta.removedIds) ||
+      !Array.isArray(delta.added) ||
+      !Array.isArray(delta.updated)
+    ) {
+      void adapter
+        .openBoard(boardId)
+        .then(applySnapshot)
+        .catch(() => undefined);
+      return;
+    }
     const next = new Map(nodes.value);
     for (const id of delta.removedIds) next.delete(id);
     for (const node of [...delta.added, ...delta.updated]) {
@@ -58,7 +70,8 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
   }
 
   async function dispatch(command: BoardCommand) {
-    await adapter.dispatchCommand(boardId, command);
+    const snapshot = await adapter.dispatchCommand(boardId, command);
+    if (snapshot) applySnapshot(snapshot);
   }
 
   return { nodes, sorted, open, close, dispatch, patchZIndex, patchNodes };
