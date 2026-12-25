@@ -136,3 +136,11 @@ export function clearBoardTabs(boardId: string): string[] {
   }
   return childIds;
 }
+
+export function setBoardTabs(boardId: string, tabs: BoardTabEntry[]): BoardTabEntry[] {
+  const map = readMap();
+  const next = normalizeTabs(boardId, tabs);
+  map[boardId] = next;
+  writeMap(map);
+  return next;
+}

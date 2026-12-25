@@ -133,23 +133,42 @@ export function useProperties(
     }
   }
 
+  let textDispatchInFlight = false;
+  let pendingTextPayload: { board: Board; ids: string[]; text: string } | null = null;
+
+  async function drainTextQueue(): Promise<void> {
+    if (textDispatchInFlight) return;
+    textDispatchInFlight = true;
+    try {
+      while (pendingTextPayload) {
+        const current = pendingTextPayload;
+        pendingTextPayload = null;
+        for (const id of current.ids) {
+          await current.board.dispatch({
+            type: "UpdateProps",
+            id,
+            patch: { text: current.text },
+          });
+        }
+      }
+    } catch (err: unknown) {
+      pendingTextPayload = null;
+      console.error("[useProperties] UpdateProps(text) thất bại:", err);
+      toast.error("Không thể cập nhật nội dung chữ.");
+    } finally {
+      textDispatchInFlight = false;
+    }
+  }
+
   async function updateText(text: string): Promise<void> {
     const board = ensureWritable();
     if (!board) return;
-    const targets = selectedNodes.value.filter((node) => !node.locked && hasTextSupport(node.kind));
-    if (targets.length === 0) return;
-    try {
-      for (const node of targets) {
-        await board.dispatch({
-          type: "UpdateProps",
-          id: node.id,
-          patch: { text },
-        });
-      }
-    } catch (err: unknown) {
-      console.error("[useProperties] UpdateProps(text) thất bại:", err);
-      toast.error("Không thể cập nhật nội dung chữ.");
-    }
+    const ids = selectedNodes.value
+      .filter((node) => !node.locked && hasTextSupport(node.kind))
+      .map((node) => node.id);
+    if (ids.length === 0) return;
+    pendingTextPayload = { board, ids, text };
+    await drainTextQueue();
   }
 
   async function reorderLayer(op: ZOrderOp): Promise<void> {

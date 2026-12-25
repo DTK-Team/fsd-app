@@ -7,7 +7,12 @@ import EditorView from "./views/EditorView.vue";
 import { PersistedMockAdapter } from "./lib/canvas/persistedMockAdapter";
 import { TauriAdapter } from "./adapters/tauriAdapter";
 import type { BackendAdapter, Unsubscribe } from "./adapters/backendAdapter";
-import { formatFsdErrorMessage, notifyMissingAssets } from "./lib/fsdArchiveUi";
+import {
+  extractFsdFileName,
+  formatFsdErrorMessage,
+  notifyMissingAssets,
+  setSavedFsdPath,
+} from "./lib/fsdArchiveUi";
 
 const hasTauriRuntime = Boolean(
   (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke
@@ -99,6 +104,39 @@ async function createUntitledBoard(): Promise<void> {
   }
 }
 
+async function openFsdAtPath(filePath: string, displayName?: string): Promise<void> {
+  try {
+    if (!adapter.openFsdArchive) {
+      toast.error("Adapter hiện tại chưa hỗ trợ mở tệp .fsd.");
+      return;
+    }
+    const result = await adapter.openFsdArchive(filePath);
+    if (adapter.mode === "tauri") {
+      setSavedFsdPath(result.snapshot.meta.id, filePath);
+    }
+    const roleState = result.role === "can_view" ? "Can view" : "Can edit";
+    notifyMissingAssets(result.missingAssets, (msg) => toast.warning(msg));
+    toast.success(`Đã mở ${displayName ?? extractFsdFileName(filePath)} (${roleState})`);
+    openBoardWithTab(result.snapshot.meta);
+  } catch (err: unknown) {
+    toast.error(formatFsdErrorMessage(err, "Không thể mở tệp .fsd."));
+  }
+}
+
+async function handleOpenArchive(): Promise<void> {
+  if (adapter.pickOpenFsdPath) {
+    try {
+      const picked = await adapter.pickOpenFsdPath();
+      if (!picked) return;
+      await openFsdAtPath(picked);
+    } catch (err: unknown) {
+      toast.error(formatFsdErrorMessage(err, "Không thể mở hộp thoại chọn tệp .fsd."));
+    }
+    return;
+  }
+  archiveInputRef.value?.click();
+}
+
 async function handleArchiveFileChange(event: Event): Promise<void> {
   const input = event.target as HTMLInputElement | null;
   const file = input?.files?.[0];
@@ -106,19 +144,7 @@ async function handleArchiveFileChange(event: Event): Promise<void> {
   if (!file) return;
 
   const filePath = (file as File & { path?: string }).path || file.name;
-  try {
-    if (!adapter.openFsdArchive) {
-      toast.error("Adapter hiện tại chưa hỗ trợ mở tệp .fsd.");
-      return;
-    }
-    const result = await adapter.openFsdArchive(filePath);
-    const roleState = result.role === "can_view" ? "Can view" : "Can edit";
-    notifyMissingAssets(result.missingAssets, (msg) => toast.warning(msg));
-    toast.success(`Đã mở ${file.name} (${roleState})`);
-    openBoardWithTab(result.snapshot.meta);
-  } catch (err: unknown) {
-    toast.error(formatFsdErrorMessage(err, "Không thể mở tệp .fsd."));
-  }
+  await openFsdAtPath(filePath, file.name);
 }
 
 onMounted(async () => {
@@ -126,8 +152,9 @@ onMounted(async () => {
   unsubscribeMenu = await adapter
     .subscribeFileMenu((action) => {
       if (action === "new") void createUntitledBoard();
-      else if (action === "open") archiveInputRef.value?.click();
+      else if (action === "open") void handleOpenArchive();
       else if (action === "save") void editorRef.value?.save();
+      else if (action === "save_as") void editorRef.value?.saveAs();
       else if (action === "close") {
         activeInitialTabId.value = null;
         activeBoard.value = null;

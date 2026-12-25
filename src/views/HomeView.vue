@@ -19,7 +19,7 @@ import JoinRoomModal from "../components/workspace/JoinRoomModal.vue";
 import SpaceAccessModal from "../components/workspace/SpaceAccessModal.vue";
 import WorkspaceHeader from "../components/workspace/WorkspaceHeader.vue";
 
-import { BOARD_TABS_STORAGE_KEY } from "../lib/workspace/boardTabs";
+import { BOARD_TABS_STORAGE_KEY, getBoardTabs } from "../lib/workspace/boardTabs";
 
 const DISPLAY_NAME_KEY = "fsd.profile.displayName";
 
@@ -282,7 +282,11 @@ async function handleCreateAccessRoom(): Promise<void> {
     displayName = "";
   }
   try {
-    const joinCode = await props.adapter.createRoomInvite(target.id, displayName || undefined);
+    const joinCode = await props.adapter.createRoomInvite(
+      target.id,
+      displayName || undefined,
+      getBoardTabs(target.id)
+    );
     if (props.adapter.getRoomShareState) {
       const state = await props.adapter.getRoomShareState(target.id);
       if (activeAccessItem.value?.id === target.id) {

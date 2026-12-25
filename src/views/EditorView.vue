@@ -8,11 +8,14 @@ import {
   type EphemeralPayload,
   type ShapeKind,
 } from "@drawteam/contract";
-import type { BackendAdapter, RoomPeerPresence } from "../adapters/backendAdapter";
+import type { BackendAdapter, RoomPeerPresence, RoomTabMeta } from "../adapters/backendAdapter";
 import {
+  extractFsdFileName,
   formatFsdErrorMessage,
+  getSavedFsdPath,
   notifyMissingAssets,
   resolveAccessRoleLabel,
+  setSavedFsdPath,
 } from "../lib/fsdArchiveUi";
 import CanvasStage from "../components/canvas/CanvasStage.vue";
 import AppTopbar, {
@@ -30,6 +33,7 @@ import {
   getBoardTabs,
   removeBoardTab,
   renameBoardTab,
+  setBoardTabs,
   type BoardTabEntry,
 } from "../lib/workspace/boardTabs";
 
@@ -92,17 +96,34 @@ const shareUpdatingPeerId = ref<string | null>(null);
 const shareError = ref<string | null>(null);
 let unsubscribeEphemeral: (() => void) | null = null;
 let unsubscribeRoomState: (() => void) | null = null;
+let unsubscribeFsdSync: (() => void) | null = null;
+let fsdSyncBindToken = 0;
 let lastCursorSentAt = 0;
-const CURSOR_THROTTLE_MS = 50;
+let lastCursorSentX = -1;
+let lastCursorSentY = -1;
+let pendingCursorCoords: { x: number; y: number } | null = null;
+let cursorTrailingTimer: ReturnType<typeof setTimeout> | null = null;
+let cachedViewportRect: DOMRect | null = null;
+let viewportResizeObserver: ResizeObserver | null = null;
+const CURSOR_THROTTLE_MS = 30;
 const CURSOR_EXPIRY_MS = 6000;
+const CURSOR_LERP_ALPHA = 0.38;
 const cursorExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+interface CursorMotionState {
+  targetX: number;
+  targetY: number;
+  currentX: number;
+  currentY: number;
+}
+const cursorMotion = new Map<string, CursorMotionState>();
+const cursorElementRefs = new Map<string, HTMLDivElement>();
+let cursorRafId: number | null = null;
 
 interface VisibleRemoteCursor {
   peerId: string;
   label: string;
   color: string;
-  x: number;
-  y: number;
 }
 
 const visibleRemoteCursors = computed<VisibleRemoteCursor[]>(() => {
@@ -117,16 +138,86 @@ const visibleRemoteCursors = computed<VisibleRemoteCursor[]>(() => {
       peerId: payload.peerId,
       label,
       color: peerColor(payload.peerId),
-      x: payload.cursor.x,
-      y: payload.cursor.y,
     });
   }
   return result;
 });
 
+function setCursorElementRef(peerId: string, el: Element | null): void {
+  if (el instanceof HTMLDivElement) {
+    cursorElementRefs.set(peerId, el);
+    const motion = cursorMotion.get(peerId);
+    if (motion) {
+      el.style.transform = `translate3d(${motion.currentX}px, ${motion.currentY}px, 0)`;
+    }
+  } else {
+    cursorElementRefs.delete(peerId);
+  }
+}
+
+function stopCursorAnimationLoop(): void {
+  if (cursorRafId !== null) {
+    cancelAnimationFrame(cursorRafId);
+    cursorRafId = null;
+  }
+}
+
+function stepCursorAnimation(): void {
+  let hasRemaining = false;
+  for (const [peerId, motion] of cursorMotion) {
+    const dx = motion.targetX - motion.currentX;
+    const dy = motion.targetY - motion.currentY;
+    if (Math.abs(dx) < 0.35 && Math.abs(dy) < 0.35) {
+      motion.currentX = motion.targetX;
+      motion.currentY = motion.targetY;
+    } else {
+      motion.currentX += dx * CURSOR_LERP_ALPHA;
+      motion.currentY += dy * CURSOR_LERP_ALPHA;
+      hasRemaining = true;
+    }
+    const el = cursorElementRefs.get(peerId);
+    if (el) {
+      el.style.transform = `translate3d(${motion.currentX}px, ${motion.currentY}px, 0)`;
+    }
+  }
+  if (hasRemaining) {
+    cursorRafId = requestAnimationFrame(stepCursorAnimation);
+  } else {
+    cursorRafId = null;
+  }
+}
+
+function ensureCursorAnimationLoop(): void {
+  if (cursorRafId === null) {
+    cursorRafId = requestAnimationFrame(stepCursorAnimation);
+  }
+}
+
+function invalidateViewportRect(): void {
+  cachedViewportRect = null;
+}
+
+function getViewportRect(): DOMRect | null {
+  const viewport = canvasViewportRef.value;
+  if (!viewport) return null;
+  if (!cachedViewportRect) {
+    cachedViewportRect = viewport.getBoundingClientRect();
+  }
+  return cachedViewportRect;
+}
+
 function clearCursorExpiryTimers(): void {
   for (const timer of cursorExpiryTimers.values()) clearTimeout(timer);
   cursorExpiryTimers.clear();
+  if (cursorTrailingTimer) {
+    clearTimeout(cursorTrailingTimer);
+    cursorTrailingTimer = null;
+  }
+  pendingCursorCoords = null;
+  lastCursorSentX = -1;
+  lastCursorSentY = -1;
+  cursorMotion.clear();
+  stopCursorAnimationLoop();
 }
 
 function scheduleCursorExpiry(peerId: string): void {
@@ -136,6 +227,7 @@ function scheduleCursorExpiry(peerId: string): void {
     peerId,
     setTimeout(() => {
       cursorExpiryTimers.delete(peerId);
+      cursorMotion.delete(peerId);
       if (!(peerId in remoteCursors.value)) return;
       const next = { ...remoteCursors.value };
       delete next[peerId];
@@ -213,6 +305,22 @@ async function handleSelectPageTab(tabId: string): Promise<void> {
   selectedIds.value = [];
 }
 
+function areTabsEqual(a: readonly BoardTabEntry[], b: readonly BoardTabEntry[]): boolean {
+  if (a.length !== b.length) return false;
+  return a.every(
+    (tab, i) => tab.id === b[i]?.id && tab.title === b[i]?.title && tab.order === b[i]?.order
+  );
+}
+
+async function syncTabsToRoom(boardId: string, nextTabs: BoardTabEntry[]): Promise<void> {
+  if (!roomIsShared.value || !props.adapter.syncRoomTabs) return;
+  try {
+    await props.adapter.syncRoomTabs(boardId, nextTabs);
+  } catch (err: unknown) {
+    toast.error(formatFsdErrorMessage(err, "Không thể đồng bộ tab sang phòng P2P."));
+  }
+}
+
 async function handleAddPageTab(): Promise<void> {
   if (!canEdit.value) {
     toast.warning("Bạn chỉ có quyền xem trong phòng này.");
@@ -240,11 +348,15 @@ async function handleAddPageTab(): Promise<void> {
   pageTabs.value = nextTabs;
   activePageTabId.value = tab.id;
   selectedIds.value = [];
+  await syncTabsToRoom(boardId, nextTabs);
 }
 
 function handleRenamePageTab(tabId: string, nextTitle: string): void {
   if (!canEdit.value) return;
-  pageTabs.value = renameBoardTab(activeBoardId.value, tabId, nextTitle);
+  const boardId = activeBoardId.value;
+  const nextTabs = renameBoardTab(boardId, tabId, nextTitle);
+  pageTabs.value = nextTabs;
+  void syncTabsToRoom(boardId, nextTabs);
 }
 
 async function handleRemovePageTab(tabId: string): Promise<void> {
@@ -261,6 +373,7 @@ async function handleRemovePageTab(tabId: string): Promise<void> {
   if (tabId !== boardId && props.adapter.deleteBoard) {
     await props.adapter.deleteBoard(tabId).catch(() => undefined);
   }
+  await syncTabsToRoom(boardId, nextTabs);
 }
 
 const showCreateModal = ref(false);
@@ -301,7 +414,25 @@ function handleToggleGrid() {
   canvas.value.gridVisible = !canvas.value.gridVisible;
 }
 
-async function handleSave() {
+async function exportBoardToPath(boardId: string, destPath: string): Promise<void> {
+  if (!props.adapter.exportFsdArchive || exportingArchive.value) return;
+  exportingArchive.value = true;
+  try {
+    await props.adapter.exportFsdArchive(boardId, destPath);
+    if (props.adapter.mode === "tauri") {
+      setSavedFsdPath(boardId, destPath);
+    }
+    const targetTab = tabs.value.find((t) => t.id === boardId);
+    if (targetTab) targetTab.dirty = false;
+    toast.success(`Đã lưu ${extractFsdFileName(destPath)}`);
+  } catch (err: unknown) {
+    toast.error(formatFsdErrorMessage(err, "Không thể lưu tệp .fsd."));
+  } finally {
+    exportingArchive.value = false;
+  }
+}
+
+async function handleSaveAs(): Promise<void> {
   if (!canEdit.value) {
     toast.warning("Bạn chỉ có quyền xem trong phòng này.");
     return;
@@ -311,17 +442,51 @@ async function handleSave() {
     return;
   }
   if (exportingArchive.value) return;
-  exportingArchive.value = true;
-  try {
-    const destPath = `${activeBoardId.value}.fsd`;
-    await props.adapter.exportFsdArchive(activeBoardId.value, destPath);
-    if (activeTab.value) activeTab.value.dirty = false;
-    toast.success(`Đã xuất ${destPath}`);
-  } catch (err: unknown) {
-    toast.error(formatFsdErrorMessage(err, "Không thể xuất tệp .fsd."));
-  } finally {
-    exportingArchive.value = false;
+
+  const boardId = activeBoardId.value;
+  const defaultName = formatDocTitle(activeBoardTitle.value);
+  let destPath = defaultName;
+  if (props.adapter.pickSaveFsdPath) {
+    try {
+      const picked = await props.adapter.pickSaveFsdPath(defaultName);
+      if (!picked) return;
+      destPath = picked;
+    } catch (err: unknown) {
+      toast.error(formatFsdErrorMessage(err, "Không thể mở hộp thoại lưu tệp .fsd."));
+      return;
+    }
   }
+  await exportBoardToPath(boardId, destPath);
+}
+
+async function handleSave(): Promise<void> {
+  if (!canEdit.value) {
+    toast.warning("Bạn chỉ có quyền xem trong phòng này.");
+    return;
+  }
+  if (!props.adapter.exportFsdArchive) {
+    toast.info("Adapter hiện tại chưa hỗ trợ xuất tệp .fsd.");
+    return;
+  }
+  if (exportingArchive.value) return;
+
+  const boardId = activeBoardId.value;
+  let existingPath: string | null = null;
+  if (props.adapter.getLinkedFsdPath) {
+    try {
+      existingPath = await props.adapter.getLinkedFsdPath(boardId);
+    } catch {
+      existingPath = null;
+    }
+  }
+  if (!existingPath && props.adapter.mode === "tauri") {
+    existingPath = getSavedFsdPath(boardId);
+  }
+  if (!existingPath) {
+    await handleSaveAs();
+    return;
+  }
+  await exportBoardToPath(boardId, existingPath);
 }
 
 async function syncBoardAccessOnOpen(boardId: string): Promise<void> {
@@ -443,6 +608,7 @@ function applyRoomState(state: {
   peers: RoomPeerPresence[];
   isShared?: boolean;
   boardTitle?: string;
+  tabs?: RoomTabMeta[];
 }): void {
   const shared =
     state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
@@ -467,6 +633,16 @@ function applyRoomState(state: {
           peersOnline: Math.max(1, roomPeers.value.filter((p) => p.online).length),
           title: remoteTitle,
         });
+      }
+    }
+    if (Array.isArray(state.tabs) && state.tabs.length > 0) {
+      const nextTabs = setBoardTabs(activeBoardId.value, state.tabs);
+      if (!areTabsEqual(pageTabs.value, nextTabs)) {
+        pageTabs.value = nextTabs;
+      }
+      if (!nextTabs.some((t) => t.id === activePageTabId.value)) {
+        activePageTabId.value = nextTabs[0]?.id ?? activeBoardId.value;
+        selectedIds.value = [];
       }
     }
   }
@@ -495,7 +671,11 @@ async function handleCreateInvite(displayName: string): Promise<void> {
   shareError.value = null;
   const boardId = activeBoardId.value;
   try {
-    const joinCode = await props.adapter.createRoomInvite(boardId, displayName);
+    const joinCode = await props.adapter.createRoomInvite(
+      boardId,
+      displayName,
+      getBoardTabs(boardId)
+    );
     await loadRoomPeers(boardId);
     if (!roomIsShared.value && activeBoardId.value === boardId) {
       roomIsShared.value = true;
@@ -602,10 +782,23 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
   const unsubEphemeral = await props.adapter.subscribeEphemeral(boardId, (payload) => {
     if (!payload.cursor || activeBoardId.value !== boardId) return;
     if (payload.peerId === "local") return;
-    remoteCursors.value = {
-      ...remoteCursors.value,
-      [payload.peerId]: payload,
-    };
+    const { x, y } = payload.cursor;
+    const existingMotion = cursorMotion.get(payload.peerId);
+    if (existingMotion) {
+      existingMotion.targetX = x;
+      existingMotion.targetY = y;
+    } else {
+      cursorMotion.set(payload.peerId, { targetX: x, targetY: y, currentX: x, currentY: y });
+    }
+    ensureCursorAnimationLoop();
+
+    const prevMeta = remoteCursors.value[payload.peerId];
+    if (!prevMeta || prevMeta.peerName !== payload.peerName) {
+      remoteCursors.value = {
+        ...remoteCursors.value,
+        [payload.peerId]: payload,
+      };
+    }
     scheduleCursorExpiry(payload.peerId);
   });
   if (activeBoardId.value !== boardId) {
@@ -615,17 +808,12 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
   unsubscribeEphemeral = unsubEphemeral;
 }
 
-function handlePointerMove(e: PointerEvent): void {
+function sendCursorPosition(x: number, y: number): void {
   if (!roomIsShared.value || !props.adapter.publishCursor) return;
-  const viewport = canvasViewportRef.value;
-  if (!viewport) return;
-  const now = performance.now();
-  if (now - lastCursorSentAt < CURSOR_THROTTLE_MS) return;
-  const rect = viewport.getBoundingClientRect();
-  const x = e.clientX - rect.left;
-  const y = e.clientY - rect.top;
-  if (x < 0 || y < 0 || x > rect.width || y > rect.height) return;
-  lastCursorSentAt = now;
+  if (Math.abs(x - lastCursorSentX) < 1 && Math.abs(y - lastCursorSentY) < 1) return;
+  lastCursorSentAt = performance.now();
+  lastCursorSentX = x;
+  lastCursorSentY = y;
   const localPeer = roomPeers.value.find((p) => p.peerId === "local");
   const payload: EphemeralPayload = {
     peerId: "local",
@@ -637,6 +825,37 @@ function handlePointerMove(e: PointerEvent): void {
   void props.adapter.publishCursor(activeBoardId.value, payload);
 }
 
+function handlePointerMove(e: PointerEvent): void {
+  if (!roomIsShared.value || !props.adapter.publishCursor) return;
+  const rect = getViewportRect();
+  if (!rect) return;
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+  if (x < 0 || y < 0 || x > rect.width || y > rect.height) return;
+
+  const elapsed = performance.now() - lastCursorSentAt;
+  if (elapsed >= CURSOR_THROTTLE_MS) {
+    if (cursorTrailingTimer) {
+      clearTimeout(cursorTrailingTimer);
+      cursorTrailingTimer = null;
+    }
+    pendingCursorCoords = null;
+    sendCursorPosition(x, y);
+  } else {
+    pendingCursorCoords = { x, y };
+    if (!cursorTrailingTimer) {
+      cursorTrailingTimer = setTimeout(() => {
+        cursorTrailingTimer = null;
+        if (pendingCursorCoords) {
+          const next = pendingCursorCoords;
+          pendingCursorCoords = null;
+          sendCursorPosition(next.x, next.y);
+        }
+      }, CURSOR_THROTTLE_MS - elapsed);
+    }
+  }
+}
+
 function handleExport() {
   // TODO(DRA-19): kết nối hộp thoại xuất PDF / PNG.
   toast.info("Tính năng xuất PDF / PNG đang được tích hợp (DRA-19).");
@@ -646,30 +865,78 @@ function onKeyDown(e: KeyboardEvent) {
   const isMod = e.ctrlKey || e.metaKey;
   if (isMod && e.key.toLowerCase() === "s") {
     e.preventDefault();
-    void handleSave();
+    if (e.shiftKey) {
+      void handleSaveAs();
+    } else {
+      void handleSave();
+    }
+  }
+}
+
+async function bindFsdSync(boardId: string): Promise<void> {
+  const token = ++fsdSyncBindToken;
+  unsubscribeFsdSync?.();
+  unsubscribeFsdSync = null;
+  if (!props.adapter.subscribeFsdSync) return;
+  try {
+    const unsub = await props.adapter.subscribeFsdSync(boardId, (event) => {
+      if (event.ok) {
+        const targetTab = tabs.value.find((t) => t.id === event.boardId);
+        if (targetTab) targetTab.dirty = false;
+        if (props.adapter.mode === "tauri") {
+          setSavedFsdPath(event.boardId, event.path);
+        }
+        return;
+      }
+      toast.warning(
+        `Tự động đồng bộ ${extractFsdFileName(event.path)} thất bại: ${event.error ?? "Lỗi ghi tệp"}`
+      );
+    });
+    if (token !== fsdSyncBindToken) {
+      unsub();
+      return;
+    }
+    unsubscribeFsdSync = unsub;
+  } catch {
+    // Không chặn mở editor nếu không đăng ký được listener đồng bộ.
   }
 }
 
 watch(activeBoardId, (nextId) => {
   void bindEphemeralCursors(nextId);
+  void bindFsdSync(nextId);
 });
 
 onMounted(() => {
   window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("resize", invalidateViewportRect);
+  if (canvasViewportRef.value && typeof ResizeObserver !== "undefined") {
+    viewportResizeObserver = new ResizeObserver(invalidateViewportRect);
+    viewportResizeObserver.observe(canvasViewportRef.value);
+  }
   void syncBoardAccessOnOpen(props.board.id);
   void bindEphemeralCursors(activeBoardId.value);
+  void bindFsdSync(activeBoardId.value);
 });
 
 onBeforeUnmount(() => {
+  fsdSyncBindToken += 1;
   window.removeEventListener("keydown", onKeyDown);
+  window.removeEventListener("resize", invalidateViewportRect);
+  viewportResizeObserver?.disconnect();
+  viewportResizeObserver = null;
+  invalidateViewportRect();
   clearCursorExpiryTimers();
+  cursorElementRefs.clear();
   unsubscribeEphemeral?.();
   unsubscribeEphemeral = null;
   unsubscribeRoomState?.();
   unsubscribeRoomState = null;
+  unsubscribeFsdSync?.();
+  unsubscribeFsdSync = null;
 });
 
-defineExpose({ save: handleSave });
+defineExpose({ save: handleSave, saveAs: handleSaveAs });
 </script>
 
 <template>
@@ -726,8 +993,8 @@ defineExpose({ save: handleSave });
             <div
               v-for="cursor in visibleRemoteCursors"
               :key="cursor.peerId"
-              class="absolute left-0 top-0 transition-transform duration-75 ease-out will-change-transform"
-              :style="{ transform: `translate3d(${cursor.x}px, ${cursor.y}px, 0)` }"
+              :ref="(el) => setCursorElementRef(cursor.peerId, el as Element | null)"
+              class="absolute left-0 top-0 will-change-transform"
             >
               <svg
                 width="16"

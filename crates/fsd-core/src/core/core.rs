@@ -586,13 +586,15 @@ impl FSDCore {
         Ok(())
     }
 
-    /// Ghi trạng thái khởi tạo (tên tệp + nodes + snapshots) vào phòng P2P theo từng khóa CRDT
+    /// Ghi trạng thái khởi tạo (tên tệp + nodes + snapshots + tabs) vào phòng P2P theo từng khóa CRDT
     pub async fn seed_document_state(
         &self,
         topic_id: &TopicId,
         title: &str,
         nodes: Vec<JsonValue>,
         snapshots: Vec<JsonValue>,
+        primary_tab_meta: Option<(String, u32)>,
+        tabs: Vec<RoomTabState>,
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
         let (sender, delta_bytes) = {
@@ -612,12 +614,19 @@ impl FSDCore {
                 let meta_map = doc.get_map("meta");
                 if meta_map
                     .get("title")
-                    .and_then(|v| v.as_value().and_then(|lv| lv.as_string()).map(|s| s.as_str().to_string()))
+                    .and_then(|v| {
+                        v.as_value()
+                            .and_then(|lv| lv.as_string())
+                            .map(|s| s.as_str().to_string())
+                    })
                     .as_deref()
                     != Some(trimmed_title)
                 {
                     meta_map.insert("title", trimmed_title)?;
                 }
+            }
+            if let Some((tab_title, tab_order)) = primary_tab_meta {
+                write_primary_tab_meta_to_doc(doc, &tab_title, tab_order)?;
             }
             let nodes_map = doc.get_map("nodes");
             for node in nodes {
@@ -632,6 +641,12 @@ impl FSDCore {
                     snapshots_map.insert(&id, json_to_loro(snap))?;
                 }
             }
+            for tab in tabs {
+                write_tab_meta_to_doc(doc, &tab.id, &tab.title, tab.order)?;
+                if !tab.nodes.is_empty() {
+                    write_tab_delta_to_doc(doc, &tab.id, &tab.nodes, &[], &[])?;
+                }
+            }
             doc.commit();
 
             Self::schedule_auto_save(
@@ -640,7 +655,10 @@ impl FSDCore {
                 session.snapshot_path.clone(),
                 session.save_scheduled.clone(),
             );
-            (session.sender.clone(), doc.export(ExportMode::updates(&before_vv))?)
+            (
+                session.sender.clone(),
+                doc.export(ExportMode::updates(&before_vv))?,
+            )
         };
 
         if !delta_bytes.is_empty() {
@@ -695,6 +713,180 @@ impl FSDCore {
         Ok(())
     }
 
+    /// Áp dụng chỉ các thay đổi node vào LoroMap("tabs")[tab_id]["nodes"]
+    pub async fn apply_tab_delta(
+        &self,
+        topic_id: &TopicId,
+        tab_id: &str,
+        added: Vec<JsonValue>,
+        updated: Vec<JsonValue>,
+        removed_ids: Vec<String>,
+    ) -> anyhow::Result<()> {
+        let my_id = self.endpoint.id().to_string();
+        let (sender, delta_bytes) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let doc = &session.doc;
+            let my_role = Self::get_peer_role_from_doc(doc, &my_id);
+            if !my_role.can_edit() {
+                anyhow::bail!("permission denied: read-only peer cannot sync tab delta");
+            }
+
+            let before_vv = doc.oplog_vv();
+            write_tab_delta_to_doc(doc, tab_id, &added, &updated, &removed_ids)?;
+            doc.commit();
+
+            let delta = doc.export(ExportMode::updates(&before_vv))?;
+            if !delta.is_empty() {
+                Self::schedule_auto_save(
+                    *topic_id,
+                    doc.clone(),
+                    session.snapshot_path.clone(),
+                    session.save_scheduled.clone(),
+                );
+            }
+            (session.sender.clone(), delta)
+        };
+
+        if !delta_bytes.is_empty() {
+            sender
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Đồng bộ tên/thứ tự của tab gốc (lưu trong meta để tương thích khi boardId của owner/guest khác nhau)
+    pub async fn sync_primary_tab_meta(
+        &self,
+        topic_id: &TopicId,
+        title: &str,
+        order: u32,
+    ) -> anyhow::Result<()> {
+        let my_id = self.endpoint.id().to_string();
+        let (sender, delta_bytes) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let doc = &session.doc;
+            let my_role = Self::get_peer_role_from_doc(doc, &my_id);
+            if !my_role.can_edit() {
+                anyhow::bail!("permission denied: read-only peer cannot update primary tab");
+            }
+
+            let before_vv = doc.oplog_vv();
+            write_primary_tab_meta_to_doc(doc, title, order)?;
+            doc.commit();
+
+            let delta = doc.export(ExportMode::updates(&before_vv))?;
+            if !delta.is_empty() {
+                Self::schedule_auto_save(
+                    *topic_id,
+                    doc.clone(),
+                    session.snapshot_path.clone(),
+                    session.save_scheduled.clone(),
+                );
+            }
+            (session.sender.clone(), delta)
+        };
+
+        if !delta_bytes.is_empty() {
+            sender
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Tạo hoặc cập nhật metadata (title, order) của tab phụ mà không ghi đè nodes bên trong
+    pub async fn sync_tab_meta(
+        &self,
+        topic_id: &TopicId,
+        tab_id: &str,
+        title: &str,
+        order: u32,
+        seed_nodes: Vec<JsonValue>,
+    ) -> anyhow::Result<()> {
+        let my_id = self.endpoint.id().to_string();
+        let (sender, delta_bytes) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let doc = &session.doc;
+            let my_role = Self::get_peer_role_from_doc(doc, &my_id);
+            if !my_role.can_edit() {
+                anyhow::bail!("permission denied: read-only peer cannot update tab");
+            }
+
+            let before_vv = doc.oplog_vv();
+            write_tab_meta_to_doc(doc, tab_id, title, order)?;
+            if !seed_nodes.is_empty() {
+                write_tab_delta_to_doc(doc, tab_id, &seed_nodes, &[], &[])?;
+            }
+            doc.commit();
+
+            let delta = doc.export(ExportMode::updates(&before_vv))?;
+            if !delta.is_empty() {
+                Self::schedule_auto_save(
+                    *topic_id,
+                    doc.clone(),
+                    session.snapshot_path.clone(),
+                    session.save_scheduled.clone(),
+                );
+            }
+            (session.sender.clone(), delta)
+        };
+
+        if !delta_bytes.is_empty() {
+            sender
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Xóa một tab phụ khỏi LoroMap("tabs")
+    pub async fn delete_tab(&self, topic_id: &TopicId, tab_id: &str) -> anyhow::Result<()> {
+        let my_id = self.endpoint.id().to_string();
+        let (sender, delta_bytes) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let doc = &session.doc;
+            let my_role = Self::get_peer_role_from_doc(doc, &my_id);
+            if !my_role.can_edit() {
+                anyhow::bail!("permission denied: read-only peer cannot delete tab");
+            }
+
+            let before_vv = doc.oplog_vv();
+            delete_tab_from_doc(doc, tab_id)?;
+            doc.commit();
+
+            let delta = doc.export(ExportMode::updates(&before_vv))?;
+            if !delta.is_empty() {
+                Self::schedule_auto_save(
+                    *topic_id,
+                    doc.clone(),
+                    session.snapshot_path.clone(),
+                    session.save_scheduled.clone(),
+                );
+            }
+            (session.sender.clone(), delta)
+        };
+
+        if !delta_bytes.is_empty() {
+            sender
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Đồng bộ tên tệp (meta.title) của phòng P2P sang các thành viên khác
     pub async fn sync_room_title(&self, topic_id: &TopicId, title: &str) -> anyhow::Result<()> {
         let trimmed = title.trim();
@@ -724,7 +916,10 @@ impl FSDCore {
                 session.snapshot_path.clone(),
                 session.save_scheduled.clone(),
             );
-            (session.sender.clone(), doc.export(ExportMode::updates(&before_vv))?)
+            (
+                session.sender.clone(),
+                doc.export(ExportMode::updates(&before_vv))?,
+            )
         };
 
         if !delta_bytes.is_empty() {
@@ -735,8 +930,8 @@ impl FSDCore {
         Ok(())
     }
 
-    /// Đọc `(meta.title, BoardDocument JSON)` hiện tại từ LoroDoc CRDT (hỗ trợ fallback payload cũ)
-    pub async fn get_document_state(&self, topic_id: &TopicId) -> Option<(Option<String>, JsonValue)> {
+    /// Đọc `RoomDocumentState` (tên tệp, tab gốc, document chính, và các tab phụ) từ LoroDoc CRDT
+    pub async fn get_document_state(&self, topic_id: &TopicId) -> Option<RoomDocumentState> {
         let rooms = self.active_rooms.read().await;
         let session = rooms.get(topic_id)?;
         Some(read_document_state_from_doc(&session.doc))
@@ -965,12 +1160,6 @@ impl FSDCore {
                     }
 
                     Ok(Event::Received(msg)) => {
-                        println!(
-                            "[DEBUG] NHẬN RAW gói {} bytes (tag={:?}) từ {:?}",
-                            msg.content.len(),
-                            msg.content.first(),
-                            msg.delivered_from
-                        );
                         let packet = match decode_packet(&msg.content) {
                             Ok(p) => p,
                             Err(e) => {
@@ -1293,13 +1482,41 @@ fn write_json_diff_to_loro_map(target: &loro::LoroMap, value: &JsonValue) -> any
     Ok(())
 }
 
-fn write_document_delta_to_doc(
-    doc: &LoroDoc,
+#[derive(Debug, Clone)]
+pub struct RoomTabState {
+    pub id: String,
+    pub title: String,
+    pub order: u32,
+    pub nodes: Vec<JsonValue>,
+}
+
+#[derive(Debug, Clone)]
+pub struct RoomDocumentState {
+    pub title: Option<String>,
+    pub primary_tab_title: Option<String>,
+    pub primary_tab_order: Option<u32>,
+    pub document: JsonValue,
+    pub tabs: Vec<RoomTabState>,
+}
+
+fn sort_nodes_json(nodes: &mut [JsonValue]) {
+    nodes.sort_by(|a, b| {
+        let za = a.get("zIndex").and_then(|v| v.as_i64()).unwrap_or(0);
+        let zb = b.get("zIndex").and_then(|v| v.as_i64()).unwrap_or(0);
+        za.cmp(&zb).then_with(|| {
+            let ia = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let ib = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            ia.cmp(ib)
+        })
+    });
+}
+
+fn write_node_delta_to_map(
+    nodes_map: &loro::LoroMap,
     added: &[JsonValue],
     updated: &[JsonValue],
     removed_ids: &[String],
 ) -> anyhow::Result<()> {
-    let nodes_map = doc.get_map("nodes");
     for id in removed_ids {
         nodes_map.delete(id)?;
     }
@@ -1312,12 +1529,176 @@ fn write_document_delta_to_doc(
     Ok(())
 }
 
-fn read_document_state_from_doc(doc: &LoroDoc) -> (Option<String>, JsonValue) {
-    let title = doc
-        .get_map("meta")
+fn write_document_delta_to_doc(
+    doc: &LoroDoc,
+    added: &[JsonValue],
+    updated: &[JsonValue],
+    removed_ids: &[String],
+) -> anyhow::Result<()> {
+    let nodes_map = doc.get_map("nodes");
+    write_node_delta_to_map(&nodes_map, added, updated, removed_ids)
+}
+
+fn write_primary_tab_meta_to_doc(doc: &LoroDoc, title: &str, order: u32) -> anyhow::Result<()> {
+    let trimmed = title.trim();
+    let meta_map = doc.get_map("meta");
+    if !trimmed.is_empty() {
+        let current = meta_map
+            .get("primaryTabTitle")
+            .and_then(|v| {
+                v.as_value()
+                    .and_then(|lv| lv.as_string())
+                    .map(|s| s.as_str().to_string())
+            });
+        if current.as_deref() != Some(trimmed) {
+            meta_map.insert("primaryTabTitle", trimmed)?;
+        }
+    }
+    let current_order = meta_map
+        .get("primaryTabOrder")
+        .and_then(|v| v.as_value().and_then(|lv| lv.as_i64()).copied());
+    if current_order != Some(order as i64) {
+        meta_map.insert("primaryTabOrder", order as i64)?;
+    }
+    Ok(())
+}
+
+fn write_tab_meta_to_doc(
+    doc: &LoroDoc,
+    tab_id: &str,
+    title: &str,
+    order: u32,
+) -> anyhow::Result<()> {
+    let tabs_map = doc.get_map("tabs");
+    let tab_map = tabs_map.ensure_mergeable_map(tab_id)?;
+    let trimmed = title.trim();
+    let effective_title = if trimmed.is_empty() { "Trang" } else { trimmed };
+    let current_id = tab_map
+        .get("id")
+        .and_then(|v| {
+            v.as_value()
+                .and_then(|lv| lv.as_string())
+                .map(|s| s.as_str().to_string())
+        });
+    if current_id.as_deref() != Some(tab_id) {
+        tab_map.insert("id", tab_id)?;
+    }
+    let current_title = tab_map
         .get("title")
-        .and_then(|v| v.as_value().and_then(|lv| lv.as_string()).map(|s| s.as_str().trim().to_string()))
+        .and_then(|v| {
+            v.as_value()
+                .and_then(|lv| lv.as_string())
+                .map(|s| s.as_str().to_string())
+        });
+    if current_title.as_deref() != Some(effective_title) {
+        tab_map.insert("title", effective_title)?;
+    }
+    let current_order = tab_map
+        .get("order")
+        .and_then(|v| v.as_value().and_then(|lv| lv.as_i64()).copied());
+    if current_order != Some(order as i64) {
+        tab_map.insert("order", order as i64)?;
+    }
+    let _ = tab_map.ensure_mergeable_map("nodes")?;
+    Ok(())
+}
+
+fn write_tab_delta_to_doc(
+    doc: &LoroDoc,
+    tab_id: &str,
+    added: &[JsonValue],
+    updated: &[JsonValue],
+    removed_ids: &[String],
+) -> anyhow::Result<()> {
+    let tabs_map = doc.get_map("tabs");
+    let tab_map = tabs_map.ensure_mergeable_map(tab_id)?;
+    let current_id = tab_map
+        .get("id")
+        .and_then(|v| {
+            v.as_value()
+                .and_then(|lv| lv.as_string())
+                .map(|s| s.as_str().to_string())
+        });
+    if current_id.as_deref() != Some(tab_id) {
+        tab_map.insert("id", tab_id)?;
+    }
+    let nodes_map = tab_map.ensure_mergeable_map("nodes")?;
+    write_node_delta_to_map(&nodes_map, added, updated, removed_ids)
+}
+
+fn delete_tab_from_doc(doc: &LoroDoc, tab_id: &str) -> anyhow::Result<()> {
+    doc.get_map("tabs").delete(tab_id)?;
+    Ok(())
+}
+
+fn read_tabs_from_doc(doc: &LoroDoc) -> Vec<RoomTabState> {
+    let tabs_deep = doc.get_map("tabs").get_deep_value();
+    let mut tabs = Vec::new();
+    if let Ok(JsonValue::Object(map)) = serde_json::to_value(tabs_deep) {
+        for (key_id, val) in map {
+            let Some(obj) = val.as_object() else {
+                continue;
+            };
+            let id = obj
+                .get("id")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or(key_id);
+            let title = obj
+                .get("title")
+                .and_then(|v| v.as_str())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "Trang".to_string());
+            let order = obj
+                .get("order")
+                .and_then(|v| v.as_u64().or_else(|| v.as_f64().map(|f| f.max(0.0) as u64)))
+                .unwrap_or(0) as u32;
+            let mut nodes = Vec::new();
+            if let Some(JsonValue::Object(nodes_obj)) = obj.get("nodes") {
+                for (_node_id, node_val) in nodes_obj {
+                    if node_val.is_object() {
+                        nodes.push(node_val.clone());
+                    }
+                }
+            }
+            sort_nodes_json(&mut nodes);
+            tabs.push(RoomTabState {
+                id,
+                title,
+                order,
+                nodes,
+            });
+        }
+    }
+    tabs.sort_by(|a, b| a.order.cmp(&b.order).then_with(|| a.id.cmp(&b.id)));
+    tabs
+}
+
+fn read_document_state_from_doc(doc: &LoroDoc) -> RoomDocumentState {
+    let meta_map = doc.get_map("meta");
+    let title = meta_map
+        .get("title")
+        .and_then(|v| {
+            v.as_value()
+                .and_then(|lv| lv.as_string())
+                .map(|s| s.as_str().trim().to_string())
+        })
         .filter(|s| !s.is_empty());
+    let primary_tab_title = meta_map
+        .get("primaryTabTitle")
+        .and_then(|v| {
+            v.as_value()
+                .and_then(|lv| lv.as_string())
+                .map(|s| s.as_str().trim().to_string())
+        })
+        .filter(|s| !s.is_empty());
+    let primary_tab_order = meta_map
+        .get("primaryTabOrder")
+        .and_then(|v| v.as_value().and_then(|lv| lv.as_i64()).copied())
+        .map(|o| o.max(0) as u32);
+    let tabs = read_tabs_from_doc(doc);
 
     let nodes_deep = doc.get_map("nodes").get_deep_value();
     let mut nodes: Vec<JsonValue> = Vec::new();
@@ -1333,20 +1714,18 @@ fn read_document_state_from_doc(doc: &LoroDoc) -> (Option<String>, JsonValue) {
         let doc_deep = doc.get_map("document").get_deep_value();
         if let Ok(val) = serde_json::to_value(doc_deep) {
             if let Some(payload) = val.get("payload") {
-                return (title, payload.clone());
+                return RoomDocumentState {
+                    title,
+                    primary_tab_title,
+                    primary_tab_order,
+                    document: payload.clone(),
+                    tabs,
+                };
             }
         }
     }
 
-    nodes.sort_by(|a, b| {
-        let za = a.get("zIndex").and_then(|v| v.as_i64()).unwrap_or(0);
-        let zb = b.get("zIndex").and_then(|v| v.as_i64()).unwrap_or(0);
-        za.cmp(&zb).then_with(|| {
-            let ia = a.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            let ib = b.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            ia.cmp(ib)
-        })
-    });
+    sort_nodes_json(&mut nodes);
 
     let snaps_deep = doc.get_map("snapshots").get_deep_value();
     let mut snapshots: Vec<JsonValue> = Vec::new();
@@ -1358,13 +1737,16 @@ fn read_document_state_from_doc(doc: &LoroDoc) -> (Option<String>, JsonValue) {
         }
     }
 
-    (
+    RoomDocumentState {
         title,
-        serde_json::json!({
+        primary_tab_title,
+        primary_tab_order,
+        document: serde_json::json!({
             "nodes": nodes,
             "snapshots": snapshots,
         }),
-    )
+        tabs,
+    }
 }
 
 #[cfg(test)]
@@ -1407,9 +1789,11 @@ mod crdt_sync_tests {
         owner.commit();
 
         let guest = LoroDoc::new();
-        guest.import(&owner.export(ExportMode::snapshot()).unwrap()).unwrap();
-        let (guest_title, _) = read_document_state_from_doc(&guest);
-        assert_eq!(guest_title.as_deref(), Some("Untitled"));
+        guest
+            .import(&owner.export(ExportMode::snapshot()).unwrap())
+            .unwrap();
+        let guest_state = read_document_state_from_doc(&guest);
+        assert_eq!(guest_state.title.as_deref(), Some("Untitled"));
 
         // Owner di chuyển rect-1 và thêm btn-1 đồng thời với Guest sửa text của rect-1 và thêm frame-1
         let owner_vv = owner.oplog_vv();
@@ -1430,9 +1814,9 @@ mod crdt_sync_tests {
         guest.import(&owner_delta).unwrap();
 
         for doc in [&owner, &guest] {
-            let (title, state) = read_document_state_from_doc(doc);
-            assert_eq!(title.as_deref(), Some("Untitled"));
-            let nodes = state["nodes"].as_array().unwrap();
+            let room_state = read_document_state_from_doc(doc);
+            assert_eq!(room_state.title.as_deref(), Some("Untitled"));
+            let nodes = room_state.document["nodes"].as_array().unwrap();
             assert_eq!(nodes.len(), 3);
             let rect = nodes.iter().find(|n| n["id"] == "rect-1").unwrap();
             assert_eq!(rect["x"].as_f64(), Some(220.0));
@@ -1445,8 +1829,79 @@ mod crdt_sync_tests {
         let del_vv = guest.oplog_vv();
         write_document_delta_to_doc(&guest, &[], &[], &["btn-1".to_string()]).unwrap();
         guest.commit();
-        owner.import(&guest.export(ExportMode::updates(&del_vv)).unwrap()).unwrap();
-        let (_, after_del) = read_document_state_from_doc(&owner);
-        assert_eq!(after_del["nodes"].as_array().unwrap().len(), 2);
+        owner
+            .import(&guest.export(ExportMode::updates(&del_vv)).unwrap())
+            .unwrap();
+        let after_del = read_document_state_from_doc(&owner);
+        assert_eq!(after_del.document["nodes"].as_array().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn crdt_concurrent_tab_create_rename_edit_and_delete_converge() {
+        let owner = LoroDoc::new();
+        owner.get_map("meta").insert("title", "TeamDoc").unwrap();
+        write_primary_tab_meta_to_doc(&owner, "Trang 1", 0).unwrap();
+        write_tab_meta_to_doc(&owner, "tab-a", "Trang 2", 1).unwrap();
+        write_tab_delta_to_doc(
+            &owner,
+            "tab-a",
+            &[node_json("n-1", "rect", 10.0, Some("old"), 0)],
+            &[],
+            &[],
+        )
+        .unwrap();
+        owner.commit();
+
+        let guest = LoroDoc::new();
+        guest
+            .import(&owner.export(ExportMode::snapshot()).unwrap())
+            .unwrap();
+
+        // Owner đổi tên tab gốc và tab-a đồng thời với Guest tạo tab-b và sửa node trong tab-a
+        let owner_vv = owner.oplog_vv();
+        write_primary_tab_meta_to_doc(&owner, "Tổng quan", 0).unwrap();
+        write_tab_meta_to_doc(&owner, "tab-a", "Sơ đồ luồng", 1).unwrap();
+        owner.commit();
+        let owner_delta = owner.export(ExportMode::updates(&owner_vv)).unwrap();
+
+        let guest_vv = guest.oplog_vv();
+        write_tab_meta_to_doc(&guest, "tab-b", "Trang 3", 2).unwrap();
+        write_tab_delta_to_doc(
+            &guest,
+            "tab-a",
+            &[],
+            &[node_json("n-1", "rect", 99.0, Some("updated"), 0)],
+            &[],
+        )
+        .unwrap();
+        guest.commit();
+        let guest_delta = guest.export(ExportMode::updates(&guest_vv)).unwrap();
+
+        owner.import(&guest_delta).unwrap();
+        guest.import(&owner_delta).unwrap();
+
+        for doc in [&owner, &guest] {
+            let state = read_document_state_from_doc(doc);
+            assert_eq!(state.primary_tab_title.as_deref(), Some("Tổng quan"));
+            assert_eq!(state.tabs.len(), 2);
+            assert_eq!(state.tabs[0].id, "tab-a");
+            assert_eq!(state.tabs[0].title, "Sơ đồ luồng");
+            assert_eq!(state.tabs[0].nodes.len(), 1);
+            assert_eq!(state.tabs[0].nodes[0]["x"].as_f64(), Some(99.0));
+            assert_eq!(state.tabs[0].nodes[0]["text"].as_str(), Some("updated"));
+            assert_eq!(state.tabs[1].id, "tab-b");
+            assert_eq!(state.tabs[1].title, "Trang 3");
+        }
+
+        // Xóa tab-a trên Owner đồng bộ sang Guest, giữ nguyên tab-b
+        let del_vv = owner.oplog_vv();
+        delete_tab_from_doc(&owner, "tab-a").unwrap();
+        owner.commit();
+        guest
+            .import(&owner.export(ExportMode::updates(&del_vv)).unwrap())
+            .unwrap();
+        let after_del = read_document_state_from_doc(&guest);
+        assert_eq!(after_del.tabs.len(), 1);
+        assert_eq!(after_del.tabs[0].id, "tab-b");
     }
 }

@@ -8,6 +8,7 @@ import {
   getBoardTabs,
   getChildTabIds,
   removeBoardTab,
+  setBoardTabs,
   type BoardTabEntry,
 } from "../lib/workspace/boardTabs";
 
@@ -229,12 +230,17 @@ export function useBoards(adapter: BackendAdapter) {
       }
       const onlineCount = state.peers.filter((peer) => peer.online).length;
       const baseName = item.name.replace(/\.fsd$/i, "").trim() || item.id;
+      const nextTabs =
+        Array.isArray(state.tabs) && state.tabs.length > 0
+          ? setBoardTabs(item.id, state.tabs)
+          : item.tabs;
       return {
         ...item,
         space: "team",
         spaceLabel: baseName,
         role: formatPeerRole(state.role),
         peersOnline: Math.max(1, onlineCount),
+        tabs: nextTabs,
       };
     } catch {
       return item;
@@ -265,7 +271,8 @@ export function useBoards(adapter: BackendAdapter) {
             return enriched;
           })
       );
-      items.value = mappedRemote;
+      const updatedChildTabIds = getChildTabIds();
+      items.value = mappedRemote.filter((item) => !updatedChildTabIds.has(item.id));
     } catch (err: unknown) {
       error.value = err instanceof Error ? err.message : "Không thể tải danh sách trang.";
     } finally {
@@ -517,6 +524,9 @@ export function useBoards(adapter: BackendAdapter) {
       });
     }
     items.value = items.value.map((item) => (item.id === boardId ? { ...item, tabs } : item));
+    if (target.space === "team" && adapter.syncRoomTabs) {
+      await adapter.syncRoomTabs(boardId, tabs);
+    }
     return tab;
   }
 
@@ -530,6 +540,9 @@ export function useBoards(adapter: BackendAdapter) {
     items.value = items.value.map((item) =>
       item.id === boardId ? { ...item, tabs: nextTabs } : item
     );
+    if (target.space === "team" && adapter.syncRoomTabs) {
+      await adapter.syncRoomTabs(boardId, nextTabs);
+    }
   }
 
   function markBoardShared(boardId: string, spaceLabel?: string, peersOnline = 1): void {
