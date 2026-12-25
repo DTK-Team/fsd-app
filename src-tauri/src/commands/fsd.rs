@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use fsd_contract::{
     BoardAccessRole, BoardDocument, BoardMeta, BoardSnapshot, ContractError, OpenFsdResult,
@@ -12,10 +13,11 @@ use fsd_core::utils::fsd_archive::{
     ImportError,
 };
 use fsd_core::utils::save_doc_to_disk;
+use fsd_core::utils::{log_error, log_warn};
 use loro::{LoroDoc, LoroValue};
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tokio::sync::RwLock;
 
 #[derive(Debug, Clone, Serialize, Type)]
@@ -26,23 +28,149 @@ pub struct FsdSyncEvent {
     pub ok: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renamed_from_finder: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FileIdentity {
+    pub dev: u64,
+    pub ino: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LinkedFsdEntry {
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_id: Option<FileIdentity>,
+}
+
+impl LinkedFsdEntry {
+    fn from_path(path: PathBuf) -> Self {
+        let file_id = read_file_identity(&path);
+        Self { path, file_id }
+    }
+}
+
+#[cfg(unix)]
+fn read_file_identity(path: &Path) -> Option<FileIdentity> {
+    use std::os::unix::fs::MetadataExt;
+    let meta = fs::metadata(path).ok()?;
+    Some(FileIdentity {
+        dev: meta.dev(),
+        ino: meta.ino(),
+    })
+}
+
+#[cfg(not(unix))]
+fn read_file_identity(_path: &Path) -> Option<FileIdentity> {
+    None
+}
+
+fn is_same_target_file(
+    old_path: &Path,
+    new_path: &Path,
+    old_id: Option<FileIdentity>,
+    target_id: Option<FileIdentity>,
+) -> bool {
+    match (old_id, target_id) {
+        (Some(a), Some(b)) => a == b,
+        _ => {
+            if old_path.parent() != new_path.parent() {
+                return false;
+            }
+            match (
+                old_path.file_name().and_then(|n| n.to_str()),
+                new_path.file_name().and_then(|n| n.to_str()),
+            ) {
+                (Some(old_name), Some(new_name)) => {
+                    old_name != new_name && old_name.eq_ignore_ascii_case(new_name)
+                }
+                _ => false,
+            }
+        }
+    }
+}
+
+fn title_from_fsd_path(path: &Path) -> Option<String> {
+    let raw = path.file_name()?.to_str()?.trim();
+    let base = raw
+        .strip_suffix(".fsd")
+        .or_else(|| raw.strip_suffix(".FSD"))
+        .unwrap_or(raw)
+        .trim();
+    if base.is_empty() {
+        None
+    } else {
+        Some(base.to_string())
+    }
+}
+
+fn find_renamed_fsd_in_parent(old_path: &Path, target_id: FileIdentity) -> Option<PathBuf> {
+    let parent = old_path.parent()?;
+    let entries = fs::read_dir(parent).ok()?;
+    for entry in entries.flatten() {
+        let candidate = entry.path();
+        if candidate == old_path {
+            continue;
+        }
+        let is_fsd = candidate
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("fsd"));
+        if !is_fsd || !candidate.is_file() {
+            continue;
+        }
+        if read_file_identity(&candidate) == Some(target_id) {
+            return Some(candidate);
+        }
+    }
+    None
 }
 
 const LINKED_PATHS_FILE: &str = "linked-fsd-paths.json";
 const LINKED_SYNC_DEBOUNCE_MS: u64 = 1200;
+const LINKED_WATCH_INTERVAL_MS: u64 = 1500;
 
-fn load_linked_paths(data_root: &Path) -> HashMap<String, PathBuf> {
+fn load_linked_paths(data_root: &Path) -> HashMap<String, LinkedFsdEntry> {
     let path = data_root.join(LINKED_PATHS_FILE);
     let Ok(raw) = fs::read_to_string(&path) else {
         return HashMap::new();
     };
-    match serde_json::from_str::<HashMap<String, PathBuf>>(&raw) {
+    let parsed: HashMap<String, serde_json::Value> = match serde_json::from_str(&raw) {
         Ok(map) => map,
         Err(err) => {
-            eprintln!("[fsd] không đọc được {LINKED_PATHS_FILE}: {err}");
-            HashMap::new()
+            log_error(&format!("[fsd] không đọc được {LINKED_PATHS_FILE}: {err}"));
+            return HashMap::new();
+        }
+    };
+    let mut result = HashMap::with_capacity(parsed.len());
+    for (board_id, value) in parsed {
+        if let Some(path_str) = value.as_str() {
+            let trimmed = path_str.trim();
+            if !trimmed.is_empty() {
+                result.insert(board_id, LinkedFsdEntry::from_path(PathBuf::from(trimmed)));
+            }
+            continue;
+        }
+        match serde_json::from_value::<LinkedFsdEntry>(value) {
+            Ok(mut entry) => {
+                if entry.file_id.is_none() {
+                    entry.file_id = read_file_identity(&entry.path);
+                }
+                result.insert(board_id, entry);
+            }
+            Err(err) => {
+                log_warn(&format!(
+                    "[fsd] bỏ qua mục linked path không hợp lệ ({board_id}): {err}"
+                ));
+            }
         }
     }
+    result
 }
 
 #[derive(Debug, Clone)]
@@ -77,7 +205,7 @@ pub struct AppState {
     pub data_root: PathBuf,
     pub boards: Arc<RwLock<HashMap<String, StoredBoardRecord>>>,
     pub persist_versions: Arc<std::sync::Mutex<HashMap<String, u64>>>,
-    pub linked_paths: Arc<RwLock<HashMap<String, PathBuf>>>,
+    pub linked_paths: Arc<RwLock<HashMap<String, LinkedFsdEntry>>>,
     pub sync_versions: Arc<std::sync::Mutex<HashMap<String, u64>>>,
 }
 
@@ -129,7 +257,7 @@ impl AppState {
         self.data_root.join("boards").join(board_id).join("assets")
     }
 
-    fn persist_linked_paths(&self, map: &HashMap<String, PathBuf>) -> Result<(), String> {
+    fn persist_linked_paths(&self, map: &HashMap<String, LinkedFsdEntry>) -> Result<(), String> {
         let json = serde_json::to_string_pretty(map).map_err(|err| err.to_string())?;
         write_file_atomic(&self.data_root.join(LINKED_PATHS_FILE), &json)
     }
@@ -137,7 +265,7 @@ impl AppState {
     pub async fn get_linked_fsd_path(&self, board_id: &str) -> Result<Option<PathBuf>, String> {
         validate_board_id(board_id)?;
         let guard = self.linked_paths.read().await;
-        Ok(guard.get(board_id).cloned())
+        Ok(guard.get(board_id).map(|entry| entry.path.clone()))
     }
 
     pub async fn set_linked_fsd_path(
@@ -147,8 +275,230 @@ impl AppState {
     ) -> Result<(), String> {
         validate_board_id(board_id)?;
         let mut guard = self.linked_paths.write().await;
-        guard.insert(board_id.to_string(), dest_path);
+        guard.insert(board_id.to_string(), LinkedFsdEntry::from_path(dest_path));
         self.persist_linked_paths(&guard)
+    }
+
+    pub async fn refresh_linked_file_identity(&self, board_id: &str, written_path: &Path) {
+        let next_id = read_file_identity(written_path);
+        let mut guard = self.linked_paths.write().await;
+        let Some(entry) = guard.get_mut(board_id) else {
+            return;
+        };
+        if entry.path != written_path || entry.file_id == next_id {
+            return;
+        }
+        entry.file_id = next_id;
+        if let Err(err) = self.persist_linked_paths(&guard) {
+            log_error(&format!("[fsd] không cập nhật file_id trong {LINKED_PATHS_FILE}: {err}"));
+        }
+    }
+
+    /// Nếu tệp `.fsd` đã bị đổi tên trong Finder (cùng thư mục, giữ nguyên dev/ino),
+    /// cập nhật liên kết + tiêu đề board và trả về `(new_path, new_title)`.
+    pub async fn reconcile_linked_fsd_path(
+        &self,
+        board_id: &str,
+    ) -> Option<(PathBuf, Option<String>)> {
+        let entry = self.linked_paths.read().await.get(board_id)?.clone();
+        if entry.path.exists() {
+            if entry.file_id.is_none() {
+                self.refresh_linked_file_identity(board_id, &entry.path).await;
+            }
+            return None;
+        }
+        let target_id = entry.file_id?;
+        let old_path = entry.path.clone();
+        let renamed_path = tokio::task::spawn_blocking(move || {
+            find_renamed_fsd_in_parent(&old_path, target_id)
+        })
+        .await
+        .ok()??;
+
+        let new_title = title_from_fsd_path(&renamed_path);
+        {
+            let mut guard = self.linked_paths.write().await;
+            let current = guard.get_mut(board_id)?;
+            // Bỏ qua nếu board đã được Save As sang đường dẫn khác trong lúc quét.
+            if current.path != entry.path {
+                return None;
+            }
+            current.path = renamed_path.clone();
+            current.file_id = Some(target_id);
+            if let Err(err) = self.persist_linked_paths(&guard) {
+                log_error(&format!(
+                    "[fsd] không lưu được đường dẫn mới sau khi đổi tên trong Finder ({board_id}): {err}"
+                ));
+            }
+        }
+
+        if let Some(ref title) = new_title {
+            if let Err(err) = self.rename_board_if_changed_async(board_id, title).await {
+                log_error(&format!(
+                    "[fsd] không cập nhật được tiêu đề sau khi đổi tên trong Finder ({board_id}): {err}"
+                ));
+            }
+        }
+        Some((renamed_path, new_title))
+    }
+
+    pub fn spawn_linked_fsd_watcher(&self, app: tauri::AppHandle) {
+        let state = self.clone();
+        tauri::async_runtime::spawn(async move {
+            const MAX_MISSING_SCANS: u8 = 5;
+            let mut missing_counts: HashMap<(String, PathBuf), u8> = HashMap::new();
+            loop {
+                let entries: Vec<(String, PathBuf)> = {
+                    let guard = state.linked_paths.read().await;
+                    guard
+                        .iter()
+                        .map(|(board_id, entry)| (board_id.clone(), entry.path.clone()))
+                        .collect()
+                };
+                let active_keys: std::collections::HashSet<(String, PathBuf)> =
+                    entries.iter().cloned().collect();
+                missing_counts.retain(|key, _| active_keys.contains(key));
+
+                let mut updates = Vec::new();
+                for (board_id, path) in entries {
+                    let key = (board_id.clone(), path.clone());
+                    if path.exists() {
+                        missing_counts.remove(&key);
+                        // Bảo đảm file_id được làm mới nếu trước đó còn None.
+                        let _ = state.reconcile_linked_fsd_path(&board_id).await;
+                        continue;
+                    }
+                    let count = missing_counts.entry(key.clone()).or_insert(0);
+                    if *count >= MAX_MISSING_SCANS {
+                        continue;
+                    }
+                    if let Some((new_path, new_title)) =
+                        state.reconcile_linked_fsd_path(&board_id).await
+                    {
+                        missing_counts.remove(&key);
+                        updates.push((board_id, new_path, new_title));
+                    } else {
+                        *count = count.saturating_add(1);
+                    }
+                }
+                for (board_id, new_path, new_title) in updates {
+                    let event = FsdSyncEvent {
+                        board_id: board_id.clone(),
+                        path: new_path.to_string_lossy().into_owned(),
+                        ok: true,
+                        error: None,
+                        title: new_title.clone(),
+                        renamed_from_finder: Some(true),
+                    };
+                    let _ = app.emit(&format!("fsd://board/{board_id}/fsd-sync"), event);
+                    if let Some(title) = new_title {
+                        if let Some(room_state) = app.try_state::<crate::commands::p2p::P2pRoomState>() {
+                            let room_state = room_state.inner().clone();
+                            tauri::async_runtime::spawn(async move {
+                                crate::commands::p2p::broadcast_board_title(room_state, board_id, title).await;
+                            });
+                        }
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(LINKED_WATCH_INTERVAL_MS)).await;
+            }
+        });
+    }
+
+    pub async fn rename_board_and_linked_file(
+        &self,
+        board_id: &str,
+        title: &str,
+    ) -> Result<(BoardMeta, Option<PathBuf>), String> {
+        validate_board_id(board_id)?;
+        let base_title = normalize_board_title(title)?;
+
+        // Đồng bộ trước nếu người dùng vừa đổi tên file trong Finder.
+        let _ = self.reconcile_linked_fsd_path(board_id).await;
+
+        let prev_entry = self.linked_paths.read().await.get(board_id).cloned();
+        let renamed_file: Option<(PathBuf, PathBuf, Option<FileIdentity>)> =
+            if let Some(ref entry) = prev_entry {
+                if entry.path.is_file() {
+                    let parent = entry.path.parent().map(Path::to_path_buf);
+                    if let Some(parent_dir) = parent {
+                        let new_path = parent_dir.join(sanitize_default_fsd_filename(&base_title));
+                        if new_path != entry.path {
+                            let old_id = read_file_identity(&entry.path);
+                            if new_path.exists() {
+                                let target_id = read_file_identity(&new_path);
+                                if !is_same_target_file(&entry.path, &new_path, old_id, target_id) {
+                                    return Err(format!(
+                                        "Tệp \"{}\" đã tồn tại trong cùng thư mục.",
+                                        sanitize_default_fsd_filename(&base_title)
+                                    ));
+                                }
+                            }
+                            let old_path = entry.path.clone();
+                            let new_path_clone = new_path.clone();
+                            tokio::task::spawn_blocking(move || fs::rename(&old_path, &new_path_clone))
+                                .await
+                                .map_err(|err| err.to_string())?
+                                .map_err(|err| format!("Không thể đổi tên tệp .fsd: {err}"))?;
+                            let updated_id = read_file_identity(&new_path);
+                            {
+                                let mut guard = self.linked_paths.write().await;
+                                guard.insert(
+                                    board_id.to_string(),
+                                    LinkedFsdEntry {
+                                        path: new_path.clone(),
+                                        file_id: updated_id,
+                                    },
+                                );
+                                self.persist_linked_paths(&guard)?;
+                            }
+                            Some((entry.path.clone(), new_path, entry.file_id))
+                        } else {
+                            None
+                        }
+                    } else {
+                        None
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+
+        let meta_res = match self.rename_board_if_changed_async(board_id, &base_title).await {
+            Ok(Some(meta)) => Ok(meta),
+            Ok(None) => self
+                .open_board_async(board_id)
+                .await
+                .map(|snap| snap.meta),
+            Err(err) => Err(err),
+        };
+
+        let meta = match meta_res {
+            Ok(meta) => meta,
+            Err(err) => {
+                // Hoàn tác tên tệp nếu cập nhật metadata board thất bại.
+                if let Some((old_path, new_path, old_id)) = renamed_file {
+                    let _ = fs::rename(&new_path, &old_path);
+                    let mut guard = self.linked_paths.write().await;
+                    guard.insert(
+                        board_id.to_string(),
+                        LinkedFsdEntry {
+                            path: old_path,
+                            file_id: old_id,
+                        },
+                    );
+                    let _ = self.persist_linked_paths(&guard);
+                }
+                return Err(err);
+            }
+        };
+
+        let active_path = renamed_file
+            .map(|(_, new_path, _)| new_path)
+            .or_else(|| prev_entry.map(|e| e.path));
+        Ok((meta, active_path))
     }
 
     pub fn remove_linked_fsd_path_sync(&self, board_id: &str) {
@@ -157,12 +507,14 @@ impl AppState {
             Ok(mut guard) => {
                 if guard.remove(board_id).is_some() {
                     if let Err(err) = self.persist_linked_paths(&guard) {
-                        eprintln!("[fsd] không cập nhật được {LINKED_PATHS_FILE}: {err}");
+                        log_error(&format!("[fsd] không cập nhật được {LINKED_PATHS_FILE}: {err}"));
                     }
                 }
             }
             Err(_) => {
-                eprintln!("[fsd] bỏ qua xóa liên kết .fsd cho {board_id}: linked_paths đang bận");
+                log_warn(&format!(
+                    "[fsd] bỏ qua xóa liên kết .fsd cho {board_id}: linked_paths đang bận"
+                ));
             }
         }
     }
@@ -196,7 +548,14 @@ impl AppState {
             if !is_latest {
                 return;
             }
-            let Some(dest_path) = state.linked_paths.read().await.get(&board_id).cloned() else {
+            let renamed_info = state.reconcile_linked_fsd_path(&board_id).await;
+            let Some(dest_path) = state
+                .linked_paths
+                .read()
+                .await
+                .get(&board_id)
+                .map(|entry| entry.path.clone())
+            else {
                 return;
             };
             let path_display = dest_path.to_string_lossy().into_owned();
@@ -209,15 +568,24 @@ impl AppState {
                 guard.get(&board_id).copied() == Some(version)
             };
             let event = match result {
-                Ok(_) => FsdSyncEvent {
-                    board_id: board_id.clone(),
-                    path: path_display,
-                    ok: true,
-                    error: None,
-                },
+                Ok(written_path) => {
+                    state
+                        .refresh_linked_file_identity(&board_id, &written_path)
+                        .await;
+                    FsdSyncEvent {
+                        board_id: board_id.clone(),
+                        path: path_display,
+                        ok: true,
+                        error: None,
+                        title: renamed_info.as_ref().and_then(|(_, t)| t.clone()),
+                        renamed_from_finder: renamed_info.as_ref().map(|_| true),
+                    }
+                }
                 Err(err) => {
                     let message = export_error_message(&err);
-                    eprintln!("[fsd] đồng bộ tự động .fsd thất bại ({board_id}): {message}");
+                    log_error(&format!(
+                        "[fsd] đồng bộ tự động .fsd thất bại ({board_id}): {message}"
+                    ));
                     if !is_still_latest {
                         return;
                     }
@@ -226,6 +594,8 @@ impl AppState {
                         path: path_display,
                         ok: false,
                         error: Some(message),
+                        title: None,
+                        renamed_from_finder: None,
                     }
                 }
             };
@@ -273,17 +643,21 @@ impl AppState {
             .await;
             match json_res {
                 Ok(Err(err)) => {
-                    eprintln!("[fsd] lưu JSON/Loro thất bại ({board_id_for_json}): {err}");
+                    log_error(&format!(
+                        "[fsd] lưu JSON/Loro thất bại ({board_id_for_json}): {err}"
+                    ));
                     return;
                 }
                 Err(err) => {
-                    eprintln!("[fsd] task lưu board lỗi ({board_id_for_json}): {err}");
+                    log_error(&format!(
+                        "[fsd] task lưu board lỗi ({board_id_for_json}): {err}"
+                    ));
                     return;
                 }
                 Ok(Ok(())) => {}
             }
             if let Err(err) = save_doc_to_disk(&doc, &loro_path).await {
-                eprintln!("[fsd] lưu Loro thất bại ({board_id}): {err}");
+                log_error(&format!("[fsd] lưu Loro thất bại ({board_id}): {err}"));
             }
         });
     }
@@ -330,6 +704,7 @@ impl AppState {
                 return Ok(None);
             };
             record.document = document.clone();
+            record.meta.updated_at = now_iso_utc();
             (
                 delta,
                 record.board_dir.clone(),
@@ -360,7 +735,8 @@ impl AppState {
                 let manifest_path = path.join("manifest.json");
                 if manifest_path.is_file() {
                     if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-                        if let Ok(meta) = serde_json::from_str::<BoardMeta>(&raw) {
+                        if let Ok(mut meta) = serde_json::from_str::<BoardMeta>(&raw) {
+                            resolve_legacy_meta_timestamps(&path, &mut meta);
                             if !metas.iter().any(|existing| existing.id == meta.id) {
                                 metas.push(meta);
                             }
@@ -375,7 +751,11 @@ impl AppState {
                             && !metas.iter().any(|existing| existing.id == board_id)
                         {
                             if let Some((_doc, document)) = try_load_document_from_loro(&loro_path) {
-                                let meta = build_default_board_record(&self.data_root, board_id).meta;
+                                let mut meta = build_default_board_record(&self.data_root, board_id).meta;
+                                if let Some(mtime) = latest_board_mtime_iso(&path) {
+                                    meta.created_at = mtime.clone();
+                                    meta.updated_at = mtime;
+                                }
                                 let _ = persist_board_files(&path, &meta, &document);
                                 metas.push(meta);
                             }
@@ -471,22 +851,17 @@ impl AppState {
         title: &str,
     ) -> Result<Option<BoardMeta>, String> {
         validate_board_id(board_id)?;
-        let trimmed = title.trim();
-        let base_title = trimmed
-            .strip_suffix(".fsd")
-            .or_else(|| trimmed.strip_suffix(".FSD"))
-            .unwrap_or(trimmed)
-            .trim();
-        if base_title.is_empty() {
+        let Ok(base_title) = normalize_board_title(title) else {
             return Ok(None);
-        }
+        };
         let (board_dir, meta) = {
             let mut guard = self.boards.write().await;
             let record = self.ensure_board_record_mut(&mut guard, board_id)?;
             if record.meta.title == base_title {
                 return Ok(None);
             }
-            record.meta.title = base_title.to_string();
+            record.meta.title = base_title;
+            record.meta.updated_at = now_iso_utc();
             (record.board_dir.clone(), record.meta.clone())
         };
         let meta_ret = meta.clone();
@@ -498,15 +873,7 @@ impl AppState {
 
     pub fn rename_board_sync(&self, board_id: &str, title: &str) -> Result<BoardMeta, String> {
         validate_board_id(board_id)?;
-        let trimmed = title.trim();
-        let base_title = trimmed
-            .strip_suffix(".fsd")
-            .or_else(|| trimmed.strip_suffix(".FSD"))
-            .unwrap_or(trimmed)
-            .trim();
-        if base_title.is_empty() {
-            return Err("Tên board không được để trống".to_string());
-        }
+        let base_title = normalize_board_title(title)?;
 
         let mut guard = self
             .boards
@@ -516,7 +883,8 @@ impl AppState {
         if record.meta.title == base_title {
             return Ok(record.meta.clone());
         }
-        record.meta.title = base_title.to_string();
+        record.meta.title = base_title;
+        record.meta.updated_at = now_iso_utc();
         persist_manifest(&record.board_dir, &record.meta)?;
 
         Ok(record.meta.clone())
@@ -540,6 +908,16 @@ impl AppState {
         }
         self.remove_linked_fsd_path_sync(board_id);
         Ok(())
+    }
+
+    pub async fn board_exists(&self, board_id: &str) -> bool {
+        if validate_board_id(board_id).is_err() {
+            return false;
+        }
+        if self.boards.read().await.contains_key(board_id) {
+            return true;
+        }
+        self.data_root.join("boards").join(board_id).is_dir()
     }
 
     pub fn dispatch_command_sync(
@@ -566,9 +944,13 @@ impl AppState {
         validate_board_id(board_id)?;
         let mut guard = self.boards.write().await;
         let record = self.ensure_board_record_mut(&mut guard, board_id)?;
-        let (snapshot, delta) = apply_command_to_record(record, command);
+        let (mut snapshot, delta) = apply_command_to_record(record, command);
         let has_changes =
             !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
+        if has_changes {
+            record.meta.updated_at = now_iso_utc();
+            snapshot.meta.updated_at = record.meta.updated_at.clone();
+        }
         let persist_args = has_changes.then(|| {
             (
                 record.board_dir.clone(),
@@ -593,11 +975,13 @@ impl AppState {
             .map_err(|_| "Board state đang bận".to_string())?;
 
         let record = self.ensure_board_record_mut(&mut guard, board_id)?;
-        let (snapshot, delta) = apply_command_to_record(record, command);
+        let (mut snapshot, delta) = apply_command_to_record(record, command);
 
         let has_changes =
             !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
         if has_changes {
+            record.meta.updated_at = now_iso_utc();
+            snapshot.meta.updated_at = record.meta.updated_at.clone();
             let _ = sync_loro_from_document(&record.doc, &record.document);
         }
 
@@ -814,12 +1198,76 @@ impl AppState {
     }
 }
 
+const LEGACY_PLACEHOLDER_TIMESTAMP: &str = "2026-12-24T00:00:00Z";
+
+fn format_system_time_iso_utc(time: SystemTime) -> String {
+    let secs = time
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let secs_of_day = secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant's civil_from_days (proleptic Gregorian calendar, UTC).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn now_iso_utc() -> String {
+    format_system_time_iso_utc(SystemTime::now())
+}
+
+fn latest_board_mtime_iso(board_dir: &Path) -> Option<String> {
+    let candidates = ["document.json", "document.loro", "manifest.json"];
+    candidates
+        .iter()
+        .filter_map(|name| fs::metadata(board_dir.join(name)).ok()?.modified().ok())
+        .max()
+        .map(format_system_time_iso_utc)
+}
+
+fn resolve_legacy_meta_timestamps(board_dir: &Path, meta: &mut BoardMeta) {
+    let is_legacy_created = meta.created_at.trim() == LEGACY_PLACEHOLDER_TIMESTAMP;
+    let is_legacy_updated = meta.updated_at.trim() == LEGACY_PLACEHOLDER_TIMESTAMP;
+    if !is_legacy_created && !is_legacy_updated {
+        return;
+    }
+    let Some(fallback) = latest_board_mtime_iso(board_dir) else {
+        return;
+    };
+    if is_legacy_updated {
+        meta.updated_at = fallback.clone();
+    }
+    if is_legacy_created {
+        meta.created_at = if is_legacy_updated {
+            fallback
+        } else {
+            meta.updated_at.clone()
+        };
+    }
+}
+
 fn build_default_board_record(data_root: &Path, board_id: &str) -> StoredBoardRecord {
     let board_dir = data_root.join("boards").join(board_id);
-    let now = "2026-12-24T00:00:00Z".to_string();
+    let now = now_iso_utc();
     let meta = BoardMeta {
         id: board_id.to_string(),
-        title: format!("Board {board_id}"),
+        title: "Untitled".to_string(),
         schema_version: CURRENT_SCHEMA_VERSION,
         app_version: env!("CARGO_PKG_VERSION").to_string(),
         created_at: now.clone(),
@@ -851,17 +1299,41 @@ fn validate_board_id(board_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn normalize_board_title(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let base_title = trimmed
+        .strip_suffix(".fsd")
+        .or_else(|| trimmed.strip_suffix(".FSD"))
+        .unwrap_or(trimmed)
+        .trim();
+    if base_title.is_empty() {
+        return Err("Tên board không được để trống".to_string());
+    }
+    Ok(base_title.to_string())
+}
+
+static ATOMIC_WRITE_TMP_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
 fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    let pid = std::process::id();
+    let seq = ATOMIC_WRITE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp_name = path
         .file_name()
-        .map(|name| format!("{}.tmp", name.to_string_lossy()))
-        .unwrap_or_else(|| "file.tmp".to_string());
+        .map(|name| format!("{}.{pid}.{seq}.tmp", name.to_string_lossy()))
+        .unwrap_or_else(|| format!("file.{pid}.{seq}.tmp"));
     let tmp_path = path.with_file_name(tmp_name);
-    fs::write(&tmp_path, content).map_err(|e| e.to_string())?;
-    fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
+    if let Err(err) = fs::write(&tmp_path, content) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.to_string());
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.to_string());
+    }
     Ok(())
 }
 
@@ -902,9 +1374,10 @@ fn load_board_record_from_disk(
     let loro_path = board_dir.join("document.loro");
 
     if manifest_path.is_file() && document_path.is_file() {
-        let meta: BoardMeta =
+        let mut meta: BoardMeta =
             serde_json::from_str(&fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
+        resolve_legacy_meta_timestamps(&board_dir, &mut meta);
         let document: BoardDocument =
             serde_json::from_str(&fs::read_to_string(&document_path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
@@ -921,14 +1394,20 @@ fn load_board_record_from_disk(
 
     if loro_path.is_file() {
         if let Some((doc, document)) = try_load_document_from_loro(&loro_path) {
-            let meta: BoardMeta = if manifest_path.is_file() {
+            let mut meta: BoardMeta = if manifest_path.is_file() {
                 serde_json::from_str(
                     &fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?,
                 )
                 .unwrap_or_else(|_| build_default_board_record(data_root, board_id).meta)
             } else {
-                build_default_board_record(data_root, board_id).meta
+                let mut fallback = build_default_board_record(data_root, board_id).meta;
+                if let Some(mtime) = latest_board_mtime_iso(&board_dir) {
+                    fallback.created_at = mtime.clone();
+                    fallback.updated_at = mtime;
+                }
+                fallback
             };
+            resolve_legacy_meta_timestamps(&board_dir, &mut meta);
             let _ = persist_board_files(&board_dir, &meta, &document);
             return Ok(Some(StoredBoardRecord {
                 meta,
@@ -948,13 +1427,14 @@ impl Default for AppState {
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(".fsd-data");
         let state = Self::new(fallback_root);
+        let now = now_iso_utc();
         let default_meta = BoardMeta {
             id: "default".to_string(),
             title: "Untitled Board".to_string(),
             schema_version: CURRENT_SCHEMA_VERSION,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
-            created_at: "2026-12-24T00:00:00Z".to_string(),
-            updated_at: "2026-12-24T00:00:00Z".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
         };
         let default_doc = BoardDocument {
             nodes: Vec::new(),
@@ -1042,20 +1522,57 @@ fn ensure_fsd_extension(mut path: PathBuf) -> PathBuf {
 #[tauri::command]
 pub async fn pick_save_fsd_path(
     app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
     default_name: String,
+    board_id: Option<String>,
 ) -> Result<Option<String>, String> {
     use tauri_plugin_dialog::DialogExt;
 
-    let file_name = sanitize_default_fsd_filename(&default_name);
+    let linked_path = if let Some(ref id) = board_id {
+        if let Some((renamed, new_title)) = state.reconcile_linked_fsd_path(id).await {
+            let event = FsdSyncEvent {
+                board_id: id.clone(),
+                path: renamed.to_string_lossy().into_owned(),
+                ok: true,
+                error: None,
+                title: new_title,
+                renamed_from_finder: Some(true),
+            };
+            let _ = app.emit(&format!("fsd://board/{id}/fsd-sync"), event);
+            Some(renamed)
+        } else {
+            state.get_linked_fsd_path(id).await.ok().flatten()
+        }
+    } else {
+        None
+    };
+
+    let effective_default = if default_name.trim().is_empty() {
+        linked_path
+            .as_deref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled.fsd")
+            .to_string()
+    } else {
+        default_name
+    };
+    let file_name = sanitize_default_fsd_filename(&effective_default);
     let (tx, rx) = tokio::sync::oneshot::channel();
-    app.dialog()
+    let mut dialog = app
+        .dialog()
         .file()
         .set_title("Lưu tệp .fsd")
         .add_filter("DrawTeam FSD", &["fsd"])
-        .set_file_name(&file_name)
-        .save_file(move |picked| {
-            let _ = tx.send(picked);
-        });
+        .set_file_name(&file_name);
+    if let Some(parent) = linked_path.as_deref().and_then(Path::parent) {
+        if parent.is_dir() {
+            dialog = dialog.set_directory(parent);
+        }
+    }
+    dialog.save_file(move |picked| {
+        let _ = tx.send(picked);
+    });
 
     let picked = rx.await.map_err(|err| err.to_string())?;
     let Some(file_path) = picked else {
@@ -1134,32 +1651,84 @@ async fn write_board_fsd_archive(
     Ok(dest_path)
 }
 
-// Lấy đường dẫn file `.fsd` đang liên kết với board (nếu có).
+// Lấy đường dẫn file `.fsd` đang liên kết với board (tự cập nhật nếu người dùng vừa đổi tên trong Finder).
 #[tauri::command]
 pub async fn get_linked_fsd_path(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     board_id: String,
 ) -> Result<Option<String>, String> {
+    if let Some((renamed, new_title)) = state.reconcile_linked_fsd_path(&board_id).await {
+        let path_str = renamed.to_string_lossy().into_owned();
+        let event = FsdSyncEvent {
+            board_id: board_id.clone(),
+            path: path_str.clone(),
+            ok: true,
+            error: None,
+            title: new_title.clone(),
+            renamed_from_finder: Some(true),
+        };
+        let _ = app.emit(&format!("fsd://board/{board_id}/fsd-sync"), event);
+        if let Some(title) = new_title {
+            if let Some(room_state) = app.try_state::<crate::commands::p2p::P2pRoomState>() {
+                let room_state = room_state.inner().clone();
+                tauri::async_runtime::spawn(async move {
+                    crate::commands::p2p::broadcast_board_title(room_state, board_id, title).await;
+                });
+            }
+        }
+        return Ok(Some(path_str));
+    }
     state
         .get_linked_fsd_path(&board_id)
         .await
         .map(|opt| opt.map(|path| path.to_string_lossy().into_owned()))
 }
 
-// Xuất board hiện tại ra tệp `.fsd` (ZIP) trên luồng blocking và liên kết đường dẫn đích cho auto-sync.
+// Xuất board hiện tại ra tệp `.fsd` (ZIP) trên luồng blocking, đồng bộ tên board theo tên file và liên kết auto-sync.
 #[tauri::command]
 pub async fn export_fsd_archive(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     board_id: String,
     dest_path: PathBuf,
 ) -> Result<(), ExportFsdError> {
     // Hủy mọi tác vụ auto-sync đang debounce để tránh ghi đè dữ liệu cũ.
     let _gen = state.next_sync_generation(&board_id);
-    let written_path = write_board_fsd_archive(&state, &board_id, dest_path).await?;
+    let normalized_dest = ensure_fsd_extension(dest_path);
+    let next_title = title_from_fsd_path(&normalized_dest);
+    let renamed_meta = if let Some(ref title) = next_title {
+        state
+            .rename_board_if_changed_async(&board_id, title)
+            .await
+            .map_err(|message| ExportFsdError::Io { message })?
+    } else {
+        None
+    };
+    let written_path = write_board_fsd_archive(&state, &board_id, normalized_dest).await?;
+    let path_str = written_path.to_string_lossy().into_owned();
     state
         .set_linked_fsd_path(&board_id, written_path)
         .await
         .map_err(|message| ExportFsdError::Io { message })?;
+
+    let event = FsdSyncEvent {
+        board_id: board_id.clone(),
+        path: path_str,
+        ok: true,
+        error: None,
+        title: renamed_meta.as_ref().map(|m| m.title.clone()).or(next_title),
+        renamed_from_finder: None,
+    };
+    let _ = app.emit(&format!("fsd://board/{board_id}/fsd-sync"), event);
+    if let Some(meta) = renamed_meta {
+        if let Some(room_state) = app.try_state::<crate::commands::p2p::P2pRoomState>() {
+            let room_state = room_state.inner().clone();
+            tauri::async_runtime::spawn(async move {
+                crate::commands::p2p::broadcast_board_title(room_state, board_id, meta.title).await;
+            });
+        }
+    }
     Ok(())
 }
 
@@ -1205,15 +1774,23 @@ pub async fn open_fsd_archive(
         return Err(OpenFsdError::Security { message });
     }
 
+    // Đồng bộ tên board theo tên tệp `.fsd` thực tế trên đĩa (nếu người dùng đã đổi tên ngoài Finder).
+    let mut meta = package.meta.clone();
+    if let Some(file_title) = title_from_fsd_path(&linked_path) {
+        if meta.title != file_title {
+            meta.title = file_title;
+        }
+    }
+
     // Commit asset + lưu board record vào AppState.
-    let board_assets_dir = state.boards_assets_dir(&package.meta.id);
+    let board_assets_dir = state.boards_assets_dir(&meta.id);
     fsd_core::core::FSDCore::commit_staged_assets_atomic(&package, &board_assets_dir)
         .map_err(|err| OpenFsdError::Io {
             message: err.to_string(),
         })?;
 
     let snapshot = BoardSnapshot {
-        meta: package.meta.clone(),
+        meta: meta.clone(),
         nodes: package.document.nodes.clone(),
         snapshots: package.document.snapshots.clone(),
         tabs: package.document.tabs.clone(),
@@ -1221,12 +1798,12 @@ pub async fn open_fsd_archive(
     };
 
     state
-        .upsert_board(package.meta.clone(), package.document.clone())
+        .upsert_board(meta.clone(), package.document.clone())
         .await
         .map_err(|message| OpenFsdError::Io { message })?;
 
     state
-        .set_linked_fsd_path(&package.meta.id, linked_path)
+        .set_linked_fsd_path(&meta.id, linked_path)
         .await
         .map_err(|message| OpenFsdError::Io { message })?;
 
@@ -1244,25 +1821,6 @@ fn sync_loro_from_document(doc: &LoroDoc, document: &BoardDocument) -> Result<()
     root.insert("payload", loro_val).map_err(|e| e.to_string())?;
     doc.commit();
     Ok(())
-}
-
-// Ghi snapshot ra đĩa ngoài RwLock để tránh giữ lock xuyên suốt I/O.
-pub fn schedule_persist_board(
-    board_id: String,
-    board_dir: PathBuf,
-    meta: BoardMeta,
-    document: BoardDocument,
-    doc: LoroDoc,
-) {
-    let loro_path = board_dir.join("document.loro");
-    tauri::async_runtime::spawn(async move {
-        if let Err(err) = persist_board_files(&board_dir, &meta, &document) {
-            eprintln!("[fsd] lưu JSON thất bại ({board_id}): {err}");
-        }
-        if let Err(err) = save_doc_to_disk(&doc, &loro_path).await {
-            eprintln!("[fsd] lưu Loro thất bại ({board_id}): {err}");
-        }
-    });
 }
 
 #[cfg(test)]
@@ -1632,6 +2190,215 @@ mod tests {
         });
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn timestamps_use_real_utc_resolve_legacy_and_update_on_mutation() {
+        assert_eq!(format_system_time_iso_utc(UNIX_EPOCH), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            format_system_time_iso_utc(UNIX_EPOCH + std::time::Duration::from_secs(1_709_164_800)),
+            "2024-02-29T00:00:00Z"
+        );
+        assert_eq!(
+            format_system_time_iso_utc(UNIX_EPOCH + std::time::Duration::from_secs(1_798_070_400)),
+            LEGACY_PLACEHOLDER_TIMESTAMP
+        );
+
+        let root = std::env::temp_dir().join("fsd-test-timestamps");
+        let _ = fs::remove_dir_all(&root);
+        let board_dir = root.join("boards").join("legacy-ts");
+        fs::create_dir_all(&board_dir).expect("create board dir");
+
+        let default_rec = build_default_board_record(&root, "fresh");
+        assert_ne!(default_rec.meta.created_at, LEGACY_PLACEHOLDER_TIMESTAMP);
+        assert_ne!(default_rec.meta.updated_at, LEGACY_PLACEHOLDER_TIMESTAMP);
+        assert!(default_rec.meta.updated_at.ends_with('Z'));
+
+        let mut legacy_meta = BoardMeta {
+            id: "legacy-ts".to_string(),
+            title: "Legacy".to_string(),
+            schema_version: CURRENT_SCHEMA_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            created_at: LEGACY_PLACEHOLDER_TIMESTAMP.to_string(),
+            updated_at: LEGACY_PLACEHOLDER_TIMESTAMP.to_string(),
+        };
+        fs::write(
+            board_dir.join("manifest.json"),
+            serde_json::to_string(&legacy_meta).expect("serialize legacy meta"),
+        )
+        .expect("write manifest");
+
+        resolve_legacy_meta_timestamps(&board_dir, &mut legacy_meta);
+        assert_ne!(legacy_meta.created_at, LEGACY_PLACEHOLDER_TIMESTAMP);
+        assert_ne!(legacy_meta.updated_at, LEGACY_PLACEHOLDER_TIMESTAMP);
+
+        let mut custom_meta = legacy_meta.clone();
+        custom_meta.created_at = "2026-01-02T03:04:05Z".to_string();
+        custom_meta.updated_at = "2026-02-03T04:05:06Z".to_string();
+        resolve_legacy_meta_timestamps(&board_dir, &mut custom_meta);
+        assert_eq!(custom_meta.created_at, "2026-01-02T03:04:05Z");
+        assert_eq!(custom_meta.updated_at, "2026-02-03T04:05:06Z");
+
+        // Verify rename and dispatch update snapshot/meta updated_at from an old timestamp.
+        let state = AppState::new(root.clone());
+        let old_ts = "2026-01-01T00:00:00Z".to_string();
+        {
+            let mut guard = state.boards.try_write().expect("write lock");
+            let mut rec = build_default_board_record(&root, "mut-ts");
+            rec.meta.created_at = old_ts.clone();
+            rec.meta.updated_at = old_ts.clone();
+            guard.insert("mut-ts".to_string(), rec);
+        }
+
+        let (snap, _) = state
+            .dispatch_command_with_delta(
+                "mut-ts",
+                BoardCommand::CreateShape {
+                    node: sample_node("t1", 0.0, 0.0),
+                },
+            )
+            .expect("dispatch create shape");
+        assert_ne!(snap.meta.updated_at, old_ts);
+
+        {
+            let mut guard = state.boards.try_write().expect("write lock");
+            let rec = guard.get_mut("mut-ts").expect("record exists");
+            rec.meta.updated_at = old_ts.clone();
+        }
+        let renamed = state
+            .rename_board_sync("mut-ts", "Renamed Board")
+            .expect("rename");
+        assert_ne!(renamed.updated_at, old_ts);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn finder_rename_and_in_app_rename_keep_linked_fsd_in_sync() {
+        let root = std::env::temp_dir().join("fsd-test-finder-rename");
+        let _ = fs::remove_dir_all(&root);
+        let docs_dir = root.join("docs");
+        fs::create_dir_all(&docs_dir).expect("create docs dir");
+
+        let original_file = docs_dir.join("BanDau.fsd");
+        fs::write(&original_file, b"payload").expect("write original file");
+        let other_file = docs_dir.join("TrungTen.fsd");
+        fs::write(&other_file, b"other").expect("write conflicting file");
+
+        // Backward-compat: legacy plain-string linked-fsd-paths.json
+        let legacy_json = serde_json::json!({
+            "b-sync": original_file.to_string_lossy()
+        });
+        fs::write(
+            root.join(LINKED_PATHS_FILE),
+            serde_json::to_string(&legacy_json).expect("serialize legacy map"),
+        )
+        .expect("write legacy linked paths");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build tokio runtime");
+
+        rt.block_on(async {
+            let state = AppState::new(root.clone());
+            let _ = state.open_board_sync("b-sync").expect("seed board");
+            state
+                .rename_board_sync("b-sync", "BanDau")
+                .expect("initial title");
+
+            assert_eq!(
+                state.get_linked_fsd_path("b-sync").await.expect("get path"),
+                Some(original_file.clone())
+            );
+
+            // Simulate Finder rename in the same directory
+            #[cfg(unix)]
+            {
+                let finder_renamed = docs_dir.join("SauKhiDoiTen.fsd");
+                fs::rename(&original_file, &finder_renamed).expect("simulate finder rename");
+
+                let reconciled = state
+                    .reconcile_linked_fsd_path("b-sync")
+                    .await
+                    .expect("should detect finder rename");
+                assert_eq!(reconciled.0, finder_renamed);
+                assert_eq!(reconciled.1.as_deref(), Some("SauKhiDoiTen"));
+
+                let snap = state.open_board_async("b-sync").await.expect("reopen board");
+                assert_eq!(snap.meta.title, "SauKhiDoiTen");
+                assert_eq!(
+                    state.get_linked_fsd_path("b-sync").await.expect("linked path"),
+                    Some(finder_renamed.clone())
+                );
+
+                // In-app rename should reject overwriting a different file
+                assert!(state
+                    .rename_board_and_linked_file("b-sync", "TrungTen")
+                    .await
+                    .is_err());
+
+                // In-app rename should rename the linked file on disk cleanly
+                let (renamed_meta, active_path) = state
+                    .rename_board_and_linked_file("b-sync", "TenMoiTrongApp")
+                    .await
+                    .expect("in-app rename should succeed");
+                let expected = docs_dir.join("TenMoiTrongApp.fsd");
+                assert_eq!(renamed_meta.title, "TenMoiTrongApp");
+                assert_eq!(active_path, Some(expected.clone()));
+                assert!(expected.is_file());
+                assert!(!finder_renamed.exists());
+            }
+        });
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn is_same_target_file_blocks_unrelated_collision_when_identity_is_none() {
+        let dir = PathBuf::from("/tmp/example");
+        let old_path = dir.join("BoardA.fsd");
+        let other_path = dir.join("BoardB.fsd");
+        let case_only_path = dir.join("boarda.fsd");
+
+        // Windows / unknown identity: must NOT treat different filenames as same file
+        assert!(!is_same_target_file(&old_path, &other_path, None, None));
+        // Case-only rename in same directory is allowed when identity is unavailable
+        assert!(is_same_target_file(&old_path, &case_only_path, None, None));
+        // Unix identities: matching dev/ino is same file, mismatching is collision
+        let id_a = Some(FileIdentity { dev: 1, ino: 100 });
+        let id_b = Some(FileIdentity { dev: 1, ino: 200 });
+        assert!(is_same_target_file(&old_path, &case_only_path, id_a, id_a));
+        assert!(!is_same_target_file(&old_path, &other_path, id_a, id_b));
+    }
+
+    #[test]
+    fn concurrent_write_file_atomic_never_races_or_corrupts() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("fsd-atomic-race-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let target = std::sync::Arc::new(dir.join("manifest.json"));
+
+        let mut handles = Vec::new();
+        for t in 0..12 {
+            let p = target.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..30 {
+                    let payload = format!("{{\"thread\":{t},\"iter\":{i}}}");
+                    write_file_atomic(&p, &payload).expect("write_file_atomic must not race");
+                    let raw = fs::read_to_string(&*p).expect("target must exist");
+                    let _: serde_json::Value =
+                        serde_json::from_str(&raw).expect("target JSON must stay valid");
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

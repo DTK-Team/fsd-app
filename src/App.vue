@@ -1,12 +1,13 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
+import { FileUp } from "lucide-vue-next";
 import { Toaster, toast } from "vue-sonner";
 import { CURRENT_SCHEMA_VERSION, type BoardMeta } from "@drawteam/contract";
 import HomeView from "./views/HomeView.vue";
 import EditorView from "./views/EditorView.vue";
 import { PersistedMockAdapter } from "./lib/canvas/persistedMockAdapter";
 import { TauriAdapter } from "./adapters/tauriAdapter";
-import type { BackendAdapter, Unsubscribe } from "./adapters/backendAdapter";
+import type { BackendAdapter, FileDropEvent, Unsubscribe } from "./adapters/backendAdapter";
 import {
   extractFsdFileName,
   formatFsdErrorMessage,
@@ -52,7 +53,7 @@ function persistSharedSpace(
     entries[boardId] = {
       spaceLabel,
       role: "Can edit",
-      peersOnline: Math.max(1, peersOnline),
+      peersOnline: Math.max(0, peersOnline),
     };
     localStorage.setItem(SHARED_SPACE_STORAGE_KEY, JSON.stringify(entries));
   } catch {
@@ -78,11 +79,22 @@ const activeBoard = ref<BoardMeta | null>(null);
 const activeInitialTabId = ref<string | null>(null);
 const editorRef = ref<InstanceType<typeof EditorView> | null>(null);
 const archiveInputRef = ref<HTMLInputElement | null>(null);
+const isDraggingFsd = ref(false);
 let unsubscribeMenu: Unsubscribe | null = null;
+let unsubscribeFileDrop: Unsubscribe | null = null;
 
 function openBoardWithTab(board: BoardMeta, tabId?: string): void {
   activeInitialTabId.value = tabId ?? null;
   activeBoard.value = board;
+}
+
+function handleBoardRenamed(payload: { boardId: string; title: string }): void {
+  if (activeBoard.value?.id === payload.boardId && activeBoard.value.title !== payload.title) {
+    activeBoard.value = {
+      ...activeBoard.value,
+      title: payload.title,
+    };
+  }
 }
 
 async function createUntitledBoard(): Promise<void> {
@@ -147,25 +159,57 @@ async function handleArchiveFileChange(event: Event): Promise<void> {
   await openFsdAtPath(filePath, file.name);
 }
 
+function handleFileDropEvent(event: FileDropEvent): void {
+  if (event.kind === "leave") {
+    isDraggingFsd.value = false;
+    return;
+  }
+  const fsdPaths = event.paths.filter((p) => /\.fsd$/i.test(p));
+  if (event.kind === "enter") {
+    isDraggingFsd.value = fsdPaths.length > 0;
+    return;
+  }
+  isDraggingFsd.value = false;
+  if (fsdPaths.length === 0) {
+    if (event.paths.length > 0) {
+      toast.warning("Chỉ hỗ trợ mở tệp .fsd.");
+    }
+    return;
+  }
+  if (fsdPaths.length > 1) {
+    toast.info(`Đang mở tệp đầu tiên: ${extractFsdFileName(fsdPaths[0])}`);
+  }
+  void openFsdAtPath(fsdPaths[0]);
+}
+
 onMounted(async () => {
-  if (!adapter.subscribeFileMenu) return;
-  unsubscribeMenu = await adapter
-    .subscribeFileMenu((action) => {
-      if (action === "new") void createUntitledBoard();
-      else if (action === "open") void handleOpenArchive();
-      else if (action === "save") void editorRef.value?.save();
-      else if (action === "save_as") void editorRef.value?.saveAs();
-      else if (action === "close") {
-        activeInitialTabId.value = null;
-        activeBoard.value = null;
-      }
-    })
-    .catch(() => null);
+  if (adapter.subscribeFileMenu) {
+    unsubscribeMenu = await adapter
+      .subscribeFileMenu((action) => {
+        if (action === "new") void createUntitledBoard();
+        else if (action === "open") void handleOpenArchive();
+        else if (action === "save") void editorRef.value?.save();
+        else if (action === "save_as") void editorRef.value?.saveAs();
+        else if (action === "close") {
+          activeInitialTabId.value = null;
+          activeBoard.value = null;
+        }
+      })
+      .catch(() => null);
+  }
+  if (adapter.subscribeFileDrop) {
+    unsubscribeFileDrop = await adapter.subscribeFileDrop(handleFileDropEvent).catch((err) => {
+      console.error("[drag-drop] không đăng ký được fsd://file-drop:", err);
+      return null;
+    });
+  }
 });
 
 onBeforeUnmount(() => {
   unsubscribeMenu?.();
   unsubscribeMenu = null;
+  unsubscribeFileDrop?.();
+  unsubscribeFileDrop = null;
 });
 </script>
 
@@ -189,10 +233,24 @@ onBeforeUnmount(() => {
       activeInitialTabId = null;
       activeBoard = null;
     "
+    @board-renamed="handleBoardRenamed"
     @board-shared="
       persistSharedSpace($event.boardId, $event.joinCode, $event.peersOnline, $event.title)
     "
     @board-unshared="clearSharedSpace($event)"
   />
+  <div
+    v-if="isDraggingFsd"
+    class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-app)]/80 p-6 backdrop-blur-sm"
+    aria-hidden="true"
+  >
+    <div
+      class="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-[var(--accent-primary)] bg-[var(--bg-surface)] px-10 py-8 text-center shadow-lg"
+    >
+      <FileUp class="h-8 w-8 text-[var(--accent-primary)]" />
+      <p class="text-base font-semibold text-[var(--text-primary)]">Thả tệp .fsd để mở</p>
+      <p class="text-xs text-[var(--text-secondary)]">Tệp sẽ được mở và liên kết tự động lưu</p>
+    </div>
+  </div>
   <Toaster position="bottom-right" rich-colors />
 </template>

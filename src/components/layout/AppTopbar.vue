@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
 import { ArrowLeft, Download, PanelLeft, PanelRight, Redo2, Share2, Undo2 } from "lucide-vue-next";
 
 export interface CollaboratorAvatar {
@@ -8,13 +9,14 @@ export interface CollaboratorAvatar {
   color: string;
 }
 
-withDefaults(
+const props = withDefaults(
   defineProps<{
     title: string;
     dirty?: boolean;
     leftCollapsed: boolean;
     rightCollapsed: boolean;
     canEdit?: boolean;
+    renamable?: boolean;
     canUndo?: boolean;
     canRedo?: boolean;
     isShared?: boolean;
@@ -23,6 +25,7 @@ withDefaults(
   {
     dirty: false,
     canEdit: true,
+    renamable: true,
     canUndo: false,
     canRedo: false,
     isShared: false,
@@ -38,7 +41,136 @@ const emit = defineEmits<{
   (e: "redo"): void;
   (e: "share"): void;
   (e: "export"): void;
+  (e: "rename", nextTitle: string): void;
 }>();
+
+const editingTitle = ref(false);
+const draftTitle = ref("");
+const titleInputRef = ref<HTMLInputElement | null>(null);
+const isComposing = ref(false);
+let cancelRenameRequested = false;
+let pendingEnterCommit = false;
+let pendingCommitTimer: ReturnType<typeof setTimeout> | null = null;
+
+const hasFsdSuffix = computed(() => /\.fsd$/i.test(props.title));
+const baseTitle = computed(() =>
+  props.title
+    .trim()
+    .replace(/\.fsd$/i, "")
+    .trim()
+);
+const canRenameNow = computed(() => props.canEdit && props.renamable);
+
+function clearPendingCommitTimer(): void {
+  if (pendingCommitTimer) {
+    clearTimeout(pendingCommitTimer);
+    pendingCommitTimer = null;
+  }
+}
+
+onBeforeUnmount(clearPendingCommitTimer);
+
+watch(
+  () => props.canEdit,
+  (editable) => {
+    if (!editable && editingTitle.value) {
+      cancelEditingTitle();
+    }
+  }
+);
+
+async function startEditingTitle(): Promise<void> {
+  if (!canRenameNow.value) return;
+  clearPendingCommitTimer();
+  cancelRenameRequested = false;
+  pendingEnterCommit = false;
+  isComposing.value = false;
+  draftTitle.value = baseTitle.value;
+  editingTitle.value = true;
+  await nextTick();
+  titleInputRef.value?.focus();
+  titleInputRef.value?.select();
+}
+
+function cancelEditingTitle(): void {
+  clearPendingCommitTimer();
+  pendingEnterCommit = false;
+  isComposing.value = false;
+  cancelRenameRequested = true;
+  editingTitle.value = false;
+}
+
+function commitEditingTitle(): void {
+  clearPendingCommitTimer();
+  pendingEnterCommit = false;
+  if (!editingTitle.value) return;
+  if (cancelRenameRequested) {
+    cancelRenameRequested = false;
+    return;
+  }
+  // Đọc trực tiếp DOM value để không mất âm tiết tiếng Việt vừa gõ khi v-model chưa flush.
+  const rawValue = titleInputRef.value?.value ?? draftTitle.value;
+  const next = rawValue
+    .trim()
+    .replace(/\.fsd$/i, "")
+    .trim();
+  isComposing.value = false;
+  editingTitle.value = false;
+  if (!next || next === baseTitle.value) return;
+  emit("rename", next);
+}
+
+function onCompositionStart(): void {
+  isComposing.value = true;
+}
+
+function onCompositionEnd(): void {
+  isComposing.value = false;
+  if (pendingEnterCommit) {
+    clearPendingCommitTimer();
+    pendingEnterCommit = false;
+    void nextTick(() => commitEditingTitle());
+  }
+}
+
+function onRenameKeydown(e: KeyboardEvent): void {
+  if (e.key === "Escape") {
+    e.preventDefault();
+    cancelEditingTitle();
+    return;
+  }
+  const isEnter = e.key === "Enter" || e.code === "Enter" || e.code === "NumpadEnter";
+  if (!isEnter) return;
+
+  if (e.isComposing || isComposing.value || e.keyCode === 229) {
+    // Để bộ gõ IME chốt chữ xong rồi mới commit ở compositionend (hoặc fallback ngắn).
+    pendingEnterCommit = true;
+    clearPendingCommitTimer();
+    pendingCommitTimer = setTimeout(() => {
+      if (pendingEnterCommit) {
+        commitEditingTitle();
+      }
+    }, 60);
+    return;
+  }
+
+  e.preventDefault();
+  commitEditingTitle();
+}
+
+function onSubmitRename(): void {
+  if (isComposing.value) {
+    pendingEnterCommit = true;
+    clearPendingCommitTimer();
+    pendingCommitTimer = setTimeout(() => {
+      if (pendingEnterCommit) {
+        commitEditingTitle();
+      }
+    }, 60);
+    return;
+  }
+  commitEditingTitle();
+}
 </script>
 
 <template>
@@ -94,9 +226,43 @@ const emit = defineEmits<{
       </button>
     </div>
 
-    <!-- Giữa: tên tệp đang mở -->
+    <!-- Giữa: tên tệp đang mở (nhấn để sửa trực tiếp) -->
     <div class="flex min-w-0 flex-1 items-center gap-1.5">
-      <h1 class="truncate text-sm font-semibold" :title="title">{{ title }}</h1>
+      <form
+        v-if="editingTitle"
+        class="inline-flex min-w-0 max-w-[360px] flex-1 items-center rounded-md border border-[var(--accent-primary)] bg-[var(--bg-surface)] px-2 py-0.5"
+        @submit.prevent="onSubmitRename"
+      >
+        <input
+          ref="titleInputRef"
+          v-model="draftTitle"
+          type="text"
+          aria-label="Đổi tên tệp"
+          class="min-w-0 flex-1 bg-transparent text-sm font-semibold text-[var(--text-primary)] outline-none"
+          @compositionstart="onCompositionStart"
+          @compositionend="onCompositionEnd"
+          @keydown.stop="onRenameKeydown"
+          @blur="commitEditingTitle"
+        />
+        <span
+          v-if="hasFsdSuffix"
+          class="shrink-0 select-none text-sm font-medium text-[var(--text-secondary)]"
+          >.fsd</span
+        >
+      </form>
+      <button
+        v-else-if="canRenameNow"
+        type="button"
+        :title="`${title} — Nhấn để đổi tên`"
+        aria-label="Nhấn để đổi tên tệp"
+        class="max-w-full cursor-text truncate rounded-md px-1.5 py-0.5 text-left text-sm font-semibold transition hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        @click="startEditingTitle"
+      >
+        {{ title }}
+      </button>
+      <h1 v-else class="truncate px-1.5 py-0.5 text-sm font-semibold" :title="title">
+        {{ title }}
+      </h1>
       <span
         v-if="dirty"
         role="img"

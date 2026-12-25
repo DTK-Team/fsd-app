@@ -20,6 +20,7 @@ const props = defineProps<{
   isShared: boolean;
   joinCode: string;
   localRole: BoardAccessRole;
+  localIsOwner?: boolean;
   peers: readonly RoomPeerPresence[];
   creating?: boolean;
   closing?: boolean;
@@ -43,7 +44,7 @@ const nameError = ref<string | null>(null);
 const copied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
-const canManageRoles = computed(() => props.localRole === "can_edit");
+const canManageRoles = computed(() => Boolean(props.localIsOwner));
 
 const sortedPeers = computed(() =>
   [...props.peers].sort((a, b) => {
@@ -348,7 +349,10 @@ onBeforeUnmount(() => {
 
                 <div class="shrink-0">
                   <span v-if="peer.peerId === 'local'" class="text-xs text-[var(--text-secondary)]">
-                    {{ localRole === "can_edit" ? "Chủ phòng" : "Chỉ xem" }}
+                    {{ localIsOwner ? "Chủ phòng" : roleLabel(localRole) }}
+                  </span>
+                  <span v-else-if="peer.isOwner" class="text-xs text-[var(--text-secondary)]">
+                    Chủ phòng
                   </span>
                   <div v-else-if="canManageRoles" class="w-[100px]">
                     <FlatSelect

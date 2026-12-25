@@ -168,7 +168,7 @@ function onRenameKeydown(event: KeyboardEvent, item: WorkspaceBoardItem): void {
           </button>
           <span v-if="editingBoardId !== item.id" class="space-meta-inline">
             {{ item.tabs.length }} tab ·
-            {{ item.peersOnline > 0 ? `${item.peersOnline} online` : "Chưa mở phòng" }}
+            {{ item.peersOnline > 0 ? `${item.peersOnline} online` : "Offline" }}
           </span>
         </div>
         <div class="space-header-actions">

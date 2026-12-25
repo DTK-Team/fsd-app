@@ -24,7 +24,6 @@ import LeftSidebar from "../components/layout/LeftSidebar.vue";
 import LayersPanel from "../components/layout/LayersPanel.vue";
 import RightSidebar from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
-import CreateBoardDialog from "../components/dialogs/CreateBoardDialog.vue";
 import ShareBoardModal from "../components/dialogs/ShareBoardModal.vue";
 
 const props = defineProps<{
@@ -36,6 +35,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "go-home"): void;
+  (e: "board-renamed", payload: { boardId: string; title: string }): void;
   (
     e: "board-shared",
     payload: { boardId: string; joinCode: string; peersOnline: number; title?: string }
@@ -77,6 +77,7 @@ function peerInitials(displayName: string, peerId: string): string {
 const roomIsShared = ref(false);
 const roomJoinCode = ref("");
 const roomLocalRole = ref<BoardAccessRole>("can_edit");
+const roomLocalIsOwner = ref(false);
 const roomPeers = ref<RoomPeerPresence[]>([]);
 const remoteCursors = ref<Record<string, EphemeralPayload>>({});
 const canvasViewportRef = ref<HTMLDivElement | null>(null);
@@ -271,11 +272,12 @@ watch(activeBoardId, (boardId) => (activeSheetId.value = loadActiveSheet(boardId
 function handleSelectSheet(sheetId: string) {
   if (sheetId === activeSheetId.value) return;
   selectedIds.value = [];
+  clearCursorExpiryTimers();
+  remoteCursors.value = {};
   activeSheetId.value = sheetId;
   saveActiveSheet(activeBoardId.value, sheetId);
 }
 
-const showCreateModal = ref(false);
 const gridVisible = computed(() => canvas.value?.gridVisible ?? false);
 
 watch(
@@ -307,6 +309,66 @@ function handleToggleGrid() {
   canvas.value.gridVisible = !canvas.value.gridVisible;
 }
 
+function stripFsdExtension(title: string): string {
+  return title
+    .trim()
+    .replace(/\.fsd$/i, "")
+    .trim();
+}
+
+function applyBoardTitle(boardId: string, rawTitle: string): void {
+  const cleanTitle = stripFsdExtension(rawTitle);
+  if (!cleanTitle) return;
+  const formatted = formatDocTitle(cleanTitle);
+  const targetTab = tabs.value.find((t) => t.id === boardId);
+  if (targetTab && targetTab.title !== formatted) {
+    targetTab.title = formatted;
+  }
+  emit("board-renamed", { boardId, title: cleanTitle });
+}
+
+async function handleRenameBoard(nextTitle: string): Promise<void> {
+  if (!canEdit.value) {
+    toast.warning("Bạn chỉ có quyền xem trong phòng này.");
+    return;
+  }
+  const cleanTitle = stripFsdExtension(nextTitle);
+  if (!cleanTitle) return;
+  const boardId = activeBoardId.value;
+  if (stripFsdExtension(activeBoardTitle.value) === cleanTitle) return;
+
+  if (!props.adapter.renameBoard) {
+    applyBoardTitle(boardId, cleanTitle);
+    return;
+  }
+
+  try {
+    const updated = await props.adapter.renameBoard(boardId, cleanTitle);
+    applyBoardTitle(boardId, updated.title);
+    if (roomIsShared.value) {
+      emit("board-shared", {
+        boardId,
+        joinCode: roomJoinCode.value,
+        peersOnline: roomPeers.value.filter((p) => p.peerId !== "local" && p.online).length,
+        title: updated.title,
+      });
+    }
+  } catch (err: unknown) {
+    toast.error(formatFsdErrorMessage(err, "Không thể đổi tên tệp."));
+  }
+}
+
+watch(
+  () => props.board.title,
+  (nextTitle) => {
+    const targetTab = tabs.value.find((t) => t.id === props.board.id);
+    const formatted = formatDocTitle(nextTitle);
+    if (targetTab && targetTab.title !== formatted) {
+      targetTab.title = formatted;
+    }
+  }
+);
+
 async function exportBoardToPath(boardId: string, destPath: string): Promise<void> {
   if (!props.adapter.exportFsdArchive || exportingArchive.value) return;
   exportingArchive.value = true;
@@ -317,7 +379,9 @@ async function exportBoardToPath(boardId: string, destPath: string): Promise<voi
     }
     const targetTab = tabs.value.find((t) => t.id === boardId);
     if (targetTab) targetTab.dirty = false;
-    toast.success(`Đã lưu ${extractFsdFileName(destPath)}`);
+    const savedName = extractFsdFileName(destPath);
+    applyBoardTitle(boardId, savedName);
+    toast.success(`Đã lưu ${savedName}`);
   } catch (err: unknown) {
     toast.error(formatFsdErrorMessage(err, "Không thể lưu tệp .fsd."));
   } finally {
@@ -341,7 +405,7 @@ async function handleSaveAs(): Promise<void> {
   let destPath = defaultName;
   if (props.adapter.pickSaveFsdPath) {
     try {
-      const picked = await props.adapter.pickSaveFsdPath(defaultName);
+      const picked = await props.adapter.pickSaveFsdPath(defaultName, boardId);
       if (!picked) return;
       destPath = picked;
     } catch (err: unknown) {
@@ -403,17 +467,12 @@ async function syncBoardAccessOnOpen(boardId: string): Promise<void> {
   }
 }
 
-function handleCreateNewBoard() {
-  // TODO(DRA-10): kết nối Tauri IPC tạo tệp .fsd thật khi DRA-10 hoàn tất.
-  showCreateModal.value = false;
-  toast.info("Tính năng tạo tệp .fsd mới đang được tích hợp (DRA-10).");
-}
-
 function applyRoomState(state: {
   joinCode: string;
   role: BoardAccessRole;
   peers: RoomPeerPresence[];
   isShared?: boolean;
+  isOwner?: boolean;
   boardTitle?: string;
 }): void {
   const shared =
@@ -421,6 +480,7 @@ function applyRoomState(state: {
   roomIsShared.value = shared;
   roomJoinCode.value = shared ? state.joinCode : "";
   roomLocalRole.value = state.role;
+  roomLocalIsOwner.value = shared ? Boolean(state.isOwner) : true;
   roomPeers.value = shared ? state.peers : [];
   if (shared) {
     canEdit.value = state.role !== "can_view";
@@ -436,7 +496,7 @@ function applyRoomState(state: {
         emit("board-shared", {
           boardId: target.id,
           joinCode: roomJoinCode.value,
-          peersOnline: Math.max(1, roomPeers.value.filter((p) => p.online).length),
+          peersOnline: roomPeers.value.filter((p) => p.peerId !== "local" && p.online).length,
           title: remoteTitle,
         });
       }
@@ -448,6 +508,7 @@ function resetRoomState(): void {
   roomIsShared.value = false;
   roomJoinCode.value = "";
   roomLocalRole.value = "can_edit";
+  roomLocalIsOwner.value = false;
   roomPeers.value = [];
 }
 
@@ -473,13 +534,16 @@ async function handleCreateInvite(displayName: string): Promise<void> {
       roomIsShared.value = true;
       roomJoinCode.value = joinCode;
       roomLocalRole.value = "can_edit";
-      roomPeers.value = [{ peerId: "local", displayName, role: "can_edit", online: true }];
+      roomLocalIsOwner.value = true;
+      roomPeers.value = [
+        { peerId: "local", displayName, role: "can_edit", online: true, isOwner: true },
+      ];
     }
     await navigator.clipboard?.writeText(joinCode).catch(() => undefined);
     emit("board-shared", {
       boardId,
       joinCode,
-      peersOnline: Math.max(1, roomPeers.value.filter((p) => p.online).length),
+      peersOnline: roomPeers.value.filter((p) => p.peerId !== "local" && p.online).length,
       title: activeBoardTitle.value.replace(/\.fsd$/i, "").trim(),
     });
     toast.success("Đã tạo mã mời P2P và sao chép vào clipboard.");
@@ -574,6 +638,21 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
   const unsubEphemeral = await props.adapter.subscribeEphemeral(boardId, (payload) => {
     if (!payload.cursor || activeBoardId.value !== boardId) return;
     if (payload.peerId === "local") return;
+    const cursorSheetId = payload.sheetId?.trim() || MAIN_SHEET_ID;
+    if (cursorSheetId !== activeSheetId.value) {
+      cursorMotion.delete(payload.peerId);
+      const timer = cursorExpiryTimers.get(payload.peerId);
+      if (timer) {
+        clearTimeout(timer);
+        cursorExpiryTimers.delete(payload.peerId);
+      }
+      if (payload.peerId in remoteCursors.value) {
+        const next = { ...remoteCursors.value };
+        delete next[payload.peerId];
+        remoteCursors.value = next;
+      }
+      return;
+    }
     const { x, y } = payload.cursor;
     const existingMotion = cursorMotion.get(payload.peerId);
     if (existingMotion) {
@@ -607,12 +686,13 @@ function sendCursorPosition(x: number, y: number): void {
   lastCursorSentX = x;
   lastCursorSentY = y;
   const localPeer = roomPeers.value.find((p) => p.peerId === "local");
-  const payload: EphemeralPayload = {
+  const payload: EphemeralPayload & { sheetId?: string | null } = {
     peerId: "local",
     peerName: localPeer?.displayName || "You",
     cursor: { x, y },
     selectedIds: selectedIds.value,
     draggingGhost: null,
+    sheetId: activeSheetId.value,
   };
   void props.adapter.publishCursor(activeBoardId.value, payload);
 }
@@ -674,9 +754,17 @@ async function bindFsdSync(boardId: string): Promise<void> {
     const unsub = await props.adapter.subscribeFsdSync(boardId, (event) => {
       if (event.ok) {
         const targetTab = tabs.value.find((t) => t.id === event.boardId);
-        if (targetTab) targetTab.dirty = false;
+        if (targetTab && !event.renamedFromFinder) {
+          targetTab.dirty = false;
+        }
         if (props.adapter.mode === "tauri") {
           setSavedFsdPath(event.boardId, event.path);
+        }
+        if (event.title) {
+          applyBoardTitle(event.boardId, event.title);
+          if (event.renamedFromFinder) {
+            toast.info(`Đã cập nhật tên tệp: ${formatDocTitle(event.title)}`);
+          }
         }
         return;
       }
@@ -699,6 +787,18 @@ watch(activeBoardId, (nextId) => {
   void bindFsdSync(nextId);
 });
 
+watch(
+  () => props.board.id,
+  (nextId, prevId) => {
+    if (prevId && prevId !== nextId) {
+      void props.adapter.setRoomActive?.(prevId, false).catch(() => undefined);
+    }
+    if (nextId) {
+      void props.adapter.setRoomActive?.(nextId, true).catch(() => undefined);
+    }
+  }
+);
+
 onMounted(() => {
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("resize", invalidateViewportRect);
@@ -706,6 +806,7 @@ onMounted(() => {
     viewportResizeObserver = new ResizeObserver(invalidateViewportRect);
     viewportResizeObserver.observe(canvasViewportRef.value);
   }
+  void props.adapter.setRoomActive?.(props.board.id, true).catch(() => undefined);
   void syncBoardAccessOnOpen(props.board.id);
   void bindEphemeralCursors(activeBoardId.value);
   void bindFsdSync(activeBoardId.value);
@@ -713,6 +814,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   fsdSyncBindToken += 1;
+  void props.adapter.setRoomActive?.(props.board.id, false).catch(() => undefined);
   window.removeEventListener("keydown", onKeyDown);
   window.removeEventListener("resize", invalidateViewportRect);
   viewportResizeObserver?.disconnect();
@@ -739,6 +841,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       :left-collapsed="leftCollapsed"
       :right-collapsed="rightCollapsed"
       :can-edit="canEdit"
+      :renamable="canEdit"
       :is-shared="roomIsShared"
       :collaborators="collaborators"
       @go-home="emit('go-home')"
@@ -746,6 +849,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       @toggle-right="rightCollapsed = !rightCollapsed"
       @share="handleShare"
       @export="handleExport"
+      @rename="handleRenameBoard"
     />
 
     <div class="flex min-h-0 flex-1 overflow-hidden">
@@ -840,19 +944,13 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       </RightSidebar>
     </div>
 
-    <CreateBoardDialog
-      :open="showCreateModal"
-      placeholder="Ví dụ: Màn hình thanh toán"
-      @close="showCreateModal = false"
-      @submit="handleCreateNewBoard"
-    />
-
     <ShareBoardModal
       :open="showShareModal"
       :file-name="activeBoardTitle"
       :is-shared="roomIsShared"
       :join-code="roomJoinCode"
       :local-role="roomLocalRole"
+      :local-is-owner="roomLocalIsOwner"
       :peers="roomPeers"
       :creating="shareCreating"
       :closing="shareClosing"
