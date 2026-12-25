@@ -1,8 +1,13 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from "vue";
 import { toast } from "vue-sonner";
-import type { BoardMeta } from "@drawteam/contract";
-import type { BackendAdapter } from "../adapters/backendAdapter";
+import type { BoardAccessRole, BoardMeta } from "@drawteam/contract";
+import type {
+  BackendAdapter,
+  RoomPeerPresence,
+  RoomShareState,
+  Unsubscribe,
+} from "../adapters/backendAdapter";
 import {
   useBoards,
   type SpaceKind,
@@ -15,6 +20,8 @@ import SpaceAccessModal from "../components/workspace/SpaceAccessModal.vue";
 import WorkspaceHeader from "../components/workspace/WorkspaceHeader.vue";
 
 import { BOARD_TABS_STORAGE_KEY } from "../lib/workspace/boardTabs";
+
+const DISPLAY_NAME_KEY = "fsd.profile.displayName";
 
 const WORKSPACE_TITLES: Record<WorkspaceFilter, string> = {
   all: "Tất cả trang",
@@ -30,7 +37,6 @@ const {
   filteredItems,
   groupedTeamItems,
   livePeersCount,
-  roomMembers,
   loading,
   error,
   activeFilter,
@@ -43,8 +49,8 @@ const {
   createTabInBoard,
   deleteTabInBoard,
   joinRoomWithBackend,
-  updateMemberRole,
-  kickMember,
+  markBoardShared,
+  markBoardUnshared,
 } = useBoards(props.adapter);
 
 const headerRef = ref<{ focusSearch: () => void } | null>(null);
@@ -55,7 +61,21 @@ const joinError = ref<string | null>(null);
 const pendingDelete = ref<WorkspaceBoardItem | null>(null);
 const modalJoinOpen = ref(false);
 const modalAccessOpen = ref(false);
-const activeAccessSpace = ref("Team Space");
+const activeAccessItem = ref<WorkspaceBoardItem | null>(null);
+const accessIsShared = ref(false);
+const accessJoinCode = ref("");
+const accessLocalRole = ref<BoardAccessRole>("can_edit");
+const accessPeers = ref<RoomPeerPresence[]>([]);
+const accessLoading = ref(false);
+const accessCreating = ref(false);
+const accessClosing = ref(false);
+const accessUpdatingPeerId = ref<string | null>(null);
+const accessError = ref<string | null>(null);
+let unsubscribeAccessRoom: Unsubscribe | null = null;
+
+const activeAccessSpace = computed(
+  () => activeAccessItem.value?.name.replace(/\.fsd$/i, "") || "Team Space"
+);
 
 const workspaceTitle = computed(() => WORKSPACE_TITLES[activeFilter.value]);
 
@@ -182,22 +202,143 @@ async function handleJoinSubmit(payload: {
   }
 }
 
-function openAccessModal(spaceName: string): void {
-  activeAccessSpace.value = spaceName;
-  modalAccessOpen.value = true;
+function applyAccessState(state: RoomShareState): void {
+  const shared =
+    state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
+  accessIsShared.value = shared;
+  accessJoinCode.value = shared ? state.joinCode : "";
+  accessLocalRole.value = state.role;
+  accessPeers.value = shared ? state.peers : [];
 }
 
-function handleRoleChange(memberId: string, role: "edit" | "view"): void {
-  const updated = updateMemberRole(memberId, role);
-  if (updated) {
-    toast.success(`Đã đổi quyền ${updated.name} → ${role === "edit" ? "Edit" : "View"}`);
+function closeAccessModal(): void {
+  modalAccessOpen.value = false;
+  activeAccessItem.value = null;
+  accessError.value = null;
+  accessLoading.value = false;
+  unsubscribeAccessRoom?.();
+  unsubscribeAccessRoom = null;
+}
+
+async function openAccessModal(item: WorkspaceBoardItem): Promise<void> {
+  unsubscribeAccessRoom?.();
+  unsubscribeAccessRoom = null;
+  activeAccessItem.value = item;
+  accessIsShared.value = false;
+  accessJoinCode.value = "";
+  accessLocalRole.value = "can_edit";
+  accessPeers.value = [];
+  accessError.value = null;
+  accessLoading.value = true;
+  modalAccessOpen.value = true;
+
+  const boardId = item.id;
+  try {
+    if (props.adapter.getRoomShareState) {
+      const state = await props.adapter.getRoomShareState(boardId);
+      if (activeAccessItem.value?.id === boardId) {
+        applyAccessState(state);
+      }
+    }
+    if (props.adapter.subscribeRoomState) {
+      const unsub = await props.adapter
+        .subscribeRoomState(boardId, (state) => {
+          if (activeAccessItem.value?.id === boardId) {
+            applyAccessState(state);
+          }
+        })
+        .catch(() => null);
+      if (activeAccessItem.value?.id !== boardId) {
+        unsub?.();
+      } else {
+        unsubscribeAccessRoom = unsub;
+      }
+    }
+  } catch (err: unknown) {
+    if (activeAccessItem.value?.id === boardId) {
+      accessError.value =
+        err instanceof Error ? err.message : "Không thể tải trạng thái phòng P2P.";
+    }
+  } finally {
+    if (activeAccessItem.value?.id === boardId) {
+      accessLoading.value = false;
+    }
   }
 }
 
-function handleKickMember(memberId: string): void {
-  const removed = kickMember(memberId);
-  if (removed) {
-    toast.success(`Đã mời ${removed.name} ra khỏi phòng`);
+async function handleCreateAccessRoom(): Promise<void> {
+  const target = activeAccessItem.value;
+  if (!target || accessCreating.value) return;
+  if (!props.adapter.createRoomInvite) {
+    accessError.value = "Adapter hiện tại chưa hỗ trợ tạo mã mời P2P.";
+    return;
+  }
+  accessCreating.value = true;
+  accessError.value = null;
+  let displayName = "";
+  try {
+    displayName = localStorage.getItem(DISPLAY_NAME_KEY)?.trim() || "";
+  } catch {
+    displayName = "";
+  }
+  try {
+    const joinCode = await props.adapter.createRoomInvite(target.id, displayName || undefined);
+    if (props.adapter.getRoomShareState) {
+      const state = await props.adapter.getRoomShareState(target.id);
+      if (activeAccessItem.value?.id === target.id) {
+        applyAccessState(state);
+      }
+    } else if (activeAccessItem.value?.id === target.id) {
+      accessIsShared.value = true;
+      accessJoinCode.value = joinCode;
+    }
+    markBoardShared(
+      target.id,
+      target.name.replace(/\.fsd$/i, "").trim(),
+      Math.max(1, accessPeers.value.filter((p) => p.online).length)
+    );
+    await navigator.clipboard?.writeText(joinCode).catch(() => undefined);
+    toast.success("Đã mở lại phòng P2P và sao chép mã mời.");
+  } catch (err: unknown) {
+    accessError.value =
+      typeof err === "string"
+        ? err
+        : err instanceof Error
+          ? err.message
+          : "Không thể mở lại phòng P2P.";
+  } finally {
+    accessCreating.value = false;
+  }
+}
+
+function handleMoveToSolo(): void {
+  const target = activeAccessItem.value;
+  if (!target) return;
+  markBoardUnshared(target.id);
+  closeAccessModal();
+  toast.info(`Đã chuyển ${target.name.replace(/\.fsd$/i, "")} về Solo (Local).`);
+}
+
+async function handleRoleChange(peerId: string, role: BoardAccessRole): Promise<void> {
+  const target = activeAccessItem.value;
+  if (!target || !props.adapter.setPeerRole) return;
+  accessUpdatingPeerId.value = peerId;
+  accessError.value = null;
+  try {
+    const nextState = await props.adapter.setPeerRole(target.id, peerId, role);
+    if (activeAccessItem.value?.id === target.id) {
+      applyAccessState(nextState);
+    }
+    toast.success(`Đã cập nhật quyền thành ${role === "can_edit" ? "Chỉnh sửa" : "Chỉ xem"}.`);
+  } catch (err: unknown) {
+    accessError.value =
+      typeof err === "string"
+        ? err
+        : err instanceof Error
+          ? err.message
+          : "Không thể cập nhật quyền thành viên.";
+  } finally {
+    accessUpdatingPeerId.value = null;
   }
 }
 
@@ -220,9 +361,29 @@ async function confirmDeleteBoard(): Promise<void> {
   }
 }
 
-function handleCloseRoom(): void {
-  modalAccessOpen.value = false;
-  toast.info(`Đã đóng phòng P2P của ${activeAccessSpace.value}`);
+async function handleCloseRoom(): Promise<void> {
+  const target = activeAccessItem.value;
+  if (!target || accessClosing.value) return;
+  accessClosing.value = true;
+  accessError.value = null;
+  try {
+    if (props.adapter.closeRoom) {
+      await props.adapter.closeRoom(target.id);
+    }
+    markBoardUnshared(target.id);
+    const label = target.name.replace(/\.fsd$/i, "");
+    closeAccessModal();
+    toast.success(`Đã đóng phòng P2P của ${label}`);
+  } catch (err: unknown) {
+    accessError.value =
+      typeof err === "string"
+        ? err
+        : err instanceof Error
+          ? err.message
+          : "Không thể đóng phòng P2P.";
+  } finally {
+    accessClosing.value = false;
+  }
 }
 
 function handleKeydown(event: KeyboardEvent): void {
@@ -233,7 +394,7 @@ function handleKeydown(event: KeyboardEvent): void {
   }
   if (event.key === "Escape") {
     if (pendingDelete.value) pendingDelete.value = null;
-    else if (modalAccessOpen.value) modalAccessOpen.value = false;
+    else if (modalAccessOpen.value) closeAccessModal();
     else if (modalJoinOpen.value) modalJoinOpen.value = false;
   }
 }
@@ -253,6 +414,8 @@ onMounted(() => {
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", handleKeydown);
   window.removeEventListener("storage", handleStorageSync);
+  unsubscribeAccessRoom?.();
+  unsubscribeAccessRoom = null;
 });
 </script>
 
@@ -341,10 +504,19 @@ onBeforeUnmount(() => {
     <SpaceAccessModal
       :open="modalAccessOpen"
       :space-name="activeAccessSpace"
-      :members="roomMembers"
-      @close="modalAccessOpen = false"
+      :is-shared="accessIsShared"
+      :join-code="accessJoinCode"
+      :local-role="accessLocalRole"
+      :peers="accessPeers"
+      :loading="accessLoading"
+      :creating="accessCreating"
+      :closing="accessClosing"
+      :updating-peer-id="accessUpdatingPeerId"
+      :error="accessError"
+      @close="closeAccessModal"
+      @create-room="handleCreateAccessRoom"
+      @move-to-solo="handleMoveToSolo"
       @role-change="handleRoleChange"
-      @kick="handleKickMember"
       @close-room="handleCloseRoom"
     />
   </div>

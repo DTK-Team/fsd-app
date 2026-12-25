@@ -25,7 +25,7 @@ const emit = defineEmits<{
   (e: "delete-board", item: WorkspaceBoardItem): void;
   (e: "create-team-tab", item: WorkspaceBoardItem): void;
   (e: "delete-team-tab", item: WorkspaceBoardItem, tabId: string): void;
-  (e: "open-access", spaceName: string): void;
+  (e: "open-access", item: WorkspaceBoardItem): void;
 }>();
 
 const collapsedSpaces = ref<Record<string, boolean>>({});
@@ -167,7 +167,8 @@ function onRenameKeydown(event: KeyboardEvent, item: WorkspaceBoardItem): void {
             {{ displayName(item.name) }}
           </button>
           <span v-if="editingBoardId !== item.id" class="space-meta-inline">
-            {{ item.tabs.length }} tab · {{ item.peersOnline }} online
+            {{ item.tabs.length }} tab ·
+            {{ item.peersOnline > 0 ? `${item.peersOnline} online` : "Chưa mở phòng" }}
           </span>
         </div>
         <div class="space-header-actions">
@@ -197,7 +198,7 @@ function onRenameKeydown(event: KeyboardEvent, item: WorkspaceBoardItem): void {
             class="space-gear"
             :aria-label="`Tùy chọn ${displayName(item.name)}`"
             :title="`Quản lý quyền ${displayName(item.name)}`"
-            @click.stop="emit('open-access', displayName(item.name))"
+            @click.stop="emit('open-access', item)"
           >
             <MoreHorizontal class="h-4 w-4" />
           </button>
@@ -254,9 +255,9 @@ function onRenameKeydown(event: KeyboardEvent, item: WorkspaceBoardItem): void {
             </div>
             <div class="board-foot">
               <span class="tabular-nums">Tab {{ idx + 1 }}</span>
-              <span class="peer live">
+              <span class="peer" :class="{ live: item.peersOnline > 0 }">
                 <span class="peer-dot" />
-                {{ item.peersOnline }} online
+                {{ item.peersOnline > 0 ? `${item.peersOnline} online` : "Offline" }}
               </span>
             </div>
           </div>
@@ -342,9 +343,9 @@ function onRenameKeydown(event: KeyboardEvent, item: WorkspaceBoardItem): void {
               <span class="peer-dot" />
               Local
             </span>
-            <span v-else class="peer live">
+            <span v-else class="peer" :class="{ live: item.peersOnline > 0 }">
               <span class="peer-dot" />
-              {{ item.peersOnline }} online
+              {{ item.peersOnline > 0 ? `${item.peersOnline} online` : "Offline" }}
             </span>
           </td>
           <td class="updated-cell">{{ formatDateTime(item.updatedAt) }}</td>

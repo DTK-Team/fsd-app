@@ -14,7 +14,6 @@ import {
 export type WorkspaceFilter = "all" | "solo" | "team";
 export type WorkspaceViewMode = "list" | "grid";
 export type SpaceKind = "solo" | "team";
-export type MemberRole = "owner" | "edit" | "view";
 
 export interface WorkspaceBoardItem {
   id: string;
@@ -27,54 +26,6 @@ export interface WorkspaceBoardItem {
   meta: BoardMeta;
   tabs: BoardTabEntry[];
 }
-
-export interface RoomMember {
-  id: string;
-  initials: string;
-  name: string;
-  sub: string;
-  role: MemberRole;
-  badge?: string;
-  tag?: string;
-  color: string;
-}
-
-const INITIAL_ROOM_MEMBERS: RoomMember[] = [
-  {
-    id: "u1",
-    initials: "LT",
-    name: "Lâm Thư (Bạn)",
-    sub: "Toàn quyền quản lý phòng",
-    role: "owner",
-    badge: "Chủ phòng",
-    color: "#18181b",
-  },
-  {
-    id: "u2",
-    initials: "M",
-    name: "Minh",
-    sub: "Đã cấp quyền chỉnh sửa",
-    role: "edit",
-    color: "#10b981",
-  },
-  {
-    id: "u3",
-    initials: "A",
-    name: "An",
-    sub: "Đang xem · Mặc định",
-    role: "view",
-    color: "#7c3aed",
-  },
-  {
-    id: "u4",
-    initials: "H",
-    name: "Huy",
-    sub: "Vừa vào bằng link · Chỉ xem",
-    role: "view",
-    tag: "Mới vào",
-    color: "#d97706",
-  },
-];
 
 export interface ParsedJoinCode {
   boardId: string;
@@ -213,7 +164,7 @@ function mapBoardMetaToItem(
       space: "team",
       spaceLabel: baseName,
       role: shared.role,
-      peersOnline: Math.max(1, shared.peersOnline),
+      peersOnline: 0,
       updatedAt: board.updatedAt || "Vừa xong",
       meta: board,
       tabs,
@@ -239,7 +190,6 @@ export function useBoards(adapter: BackendAdapter) {
   const activeFilter = ref<WorkspaceFilter>("all");
   const activeView = ref<WorkspaceViewMode>("list");
   const searchQuery = ref("");
-  const roomMembers = ref<RoomMember[]>(INITIAL_ROOM_MEMBERS.map((m) => ({ ...m })));
 
   const soloBoards = computed<BoardMeta[]>(() =>
     items.value.filter((i) => i.space === "solo").map((i) => i.meta)
@@ -274,7 +224,9 @@ export function useBoards(adapter: BackendAdapter) {
       const state = await adapter.getRoomShareState(item.id);
       const isShared =
         state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
-      if (!isShared) return item;
+      if (!isShared) {
+        return item.space === "team" ? { ...item, peersOnline: 0 } : item;
+      }
       const onlineCount = state.peers.filter((peer) => peer.online).length;
       const baseName = item.name.replace(/\.fsd$/i, "").trim() || item.id;
       return {
@@ -302,11 +254,11 @@ export function useBoards(adapter: BackendAdapter) {
           .map(async (board) => {
             const base = mapBoardMetaToItem(board, sharedEntries);
             const enriched = await enrichWithRoomState(base);
-            if (enriched.space === "team") {
+            if (enriched.space === "team" && enriched.peersOnline > 0) {
               sharedEntries[board.id] = {
                 spaceLabel: enriched.name.replace(/\.fsd$/i, "").trim() || board.id,
                 role: enriched.role === "Can view" ? "Can view" : "Can edit",
-                peersOnline: Math.max(1, enriched.peersOnline),
+                peersOnline: enriched.peersOnline,
               };
               writeSharedSpaces(sharedEntries);
             }
@@ -626,28 +578,12 @@ export function useBoards(adapter: BackendAdapter) {
     );
   }
 
-  function updateMemberRole(memberId: string, role: "edit" | "view"): RoomMember | null {
-    const target = roomMembers.value.find((m) => m.id === memberId);
-    if (!target || target.role === "owner") return null;
-    target.role = role;
-    target.sub = role === "edit" ? "Đã cấp quyền chỉnh sửa" : "Đang xem · Mặc định";
-    return target;
-  }
-
-  function kickMember(memberId: string): RoomMember | null {
-    const idx = roomMembers.value.findIndex((m) => m.id === memberId && m.role !== "owner");
-    if (idx === -1) return null;
-    const [removed] = roomMembers.value.splice(idx, 1);
-    return removed ?? null;
-  }
-
   return {
     items,
     soloBoards,
     filteredItems,
     groupedTeamItems,
     livePeersCount,
-    roomMembers,
     loading,
     error,
     activeFilter,
@@ -662,7 +598,5 @@ export function useBoards(adapter: BackendAdapter) {
     joinRoomWithBackend,
     markBoardShared,
     markBoardUnshared,
-    updateMemberRole,
-    kickMember,
   };
 }
