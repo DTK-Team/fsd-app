@@ -1,8 +1,16 @@
 import type { ShapeNode } from "@drawteam/contract";
+import {
+  indexByRef,
+  isConnector,
+  refOf,
+  resolveGeometry,
+  writeConnector,
+  type ConnectorEnd,
+} from "../connector";
 import { createNode } from "../defaults";
 import { makeId } from "../id";
 import { ICON_FONT_FAMILY } from "./icons";
-import type { BlockPart, BlockPreset } from "./parts";
+import type { BlockPart, BlockPreset, ConnectorPart } from "./parts";
 
 function partName(block: BlockPreset, part: BlockPart): string {
   const isIcon = part.style?.fontFamily === ICON_FONT_FAMILY;
@@ -29,7 +37,7 @@ export function blockSize(block: BlockPreset) {
   };
 }
 
-/** Dựng các ShapeNode của element; element nhiều phần dùng chung một groupId. */
+/** Dựng các ShapeNode của element; các phần dính liền dùng chung một groupId. */
 export function buildBlockNodes(
   block: BlockPreset,
   origin: { x: number; y: number },
@@ -38,9 +46,14 @@ export function buildBlockNodes(
   const others = [...existing];
   const x = Math.round(origin.x);
   const y = Math.round(origin.y);
-  const isGroup = block.parts.length > 1;
-  const groupId = isGroup ? makeId() : null;
-  return block.parts.map((part, index) => {
+  const units = new Map<string, { size: number; groupId: string }>();
+  for (const { unit = "", connector } of block.parts) {
+    if (connector) continue; // dây nối luôn là khối riêng
+    const known = units.get(unit);
+    units.set(unit, { size: (known?.size ?? 0) + 1, groupId: known?.groupId ?? makeId() });
+  }
+  const nodes = block.parts.map((part, index): ShapeNode => {
+    const owner = part.connector ? undefined : units.get(part.unit ?? "");
     const base = createNode(part.kind, { x, y }, others);
     return {
       ...base,
@@ -51,9 +64,39 @@ export function buildBlockNodes(
       rotation: part.rotation ?? 0,
       zIndex: base.zIndex + index,
       style: { ...base.style, ...part.style },
-      groupId,
-      name: isGroup ? partName(block, part) : base.name,
+      groupId: owner && owner.size > 1 ? owner.groupId : null,
+      name: part.connector
+        ? `Dây nối · ${block.label}`
+        : block.parts.length > 1
+          ? partName(block, part)
+          : base.name,
       text: part.text ?? base.text,
     };
+  });
+  return attachConnectors(block, nodes);
+}
+
+/** Điền khối được nối vào các dây của mẫu và đặt dây đúng vị trí ngay khi tạo. */
+function attachConnectors(block: BlockPreset, nodes: ShapeNode[]): ShapeNode[] {
+  const refByUnit = new Map<string, string>();
+  block.parts.forEach((part, i) => {
+    if (part.unit && !part.connector) refByUnit.set(part.unit, refOf(nodes[i]));
+  });
+  const toEnd = ({ unit, cap = "none", label = "" }: ConnectorPart["from"]): ConnectorEnd => ({
+    ref: (unit && refByUnit.get(unit)) || null,
+    cap,
+    label,
+  });
+  const linked = nodes.map((node, i) => {
+    const { connector } = block.parts[i];
+    if (!connector) return node;
+    const { from, to, label } = connector;
+    return { ...node, text: writeConnector({ from: toEnd(from), to: toEnd(to), label }) };
+  });
+  const index = indexByRef(linked);
+  return linked.map((node) => {
+    if (!isConnector(node)) return node;
+    const { x, y, length, rotation } = resolveGeometry(node, index);
+    return { ...node, x, y, width: length, rotation };
   });
 }

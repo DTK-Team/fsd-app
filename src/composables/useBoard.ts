@@ -36,6 +36,16 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
     nodes.value = next;
   }
 
+  /** Optimistic: đổi vài trường của khối ngay trên màn hình trước khi lệnh về tới backend. */
+  function patchNodes(changes: Map<string, Partial<ShapeNode>>) {
+    const next = new Map(nodes.value);
+    for (const [id, change] of changes) {
+      const node = next.get(id);
+      if (node) next.set(id, { ...node, ...change });
+    }
+    nodes.value = next;
+  }
+
   async function open() {
     close();
     applySnapshot(await adapter.openBoard(boardId));
@@ -51,7 +61,7 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
     await adapter.dispatchCommand(boardId, command);
   }
 
-  return { nodes, sorted, open, close, dispatch, patchZIndex };
+  return { nodes, sorted, open, close, dispatch, patchZIndex, patchNodes };
 }
 
 export type Board = ReturnType<typeof useBoard>;

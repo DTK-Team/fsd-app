@@ -5,11 +5,24 @@ import type { Context } from "konva/lib/Context";
 import type { Shape } from "konva/lib/Shape";
 import type { VueKonvaRef } from "vue-konva";
 import type { ShadowDirection, ShapeNode } from "@drawteam/contract";
-import { CANVAS_COLORS, NODE_COLORS } from "../../lib/canvas/tokens";
-import { DEFAULT_TEXT } from "../../lib/canvas/defaults";
+import {
+  CANVAS_COLORS,
+  ELLIPSE_RADIUS,
+  MAX_LINE_THICKNESS,
+  NODE_COLORS,
+} from "../../lib/canvas/tokens";
 import { measureTextBounds } from "../../lib/canvas/measureText";
+import { parseNavbarText } from "../../lib/canvas/navbar";
+import { nodeText, TEXT_FIELD_NAME } from "../../lib/canvas/textEdit";
 
-const props = defineProps<{ node: ShapeNode; draggable: boolean }>();
+const props = defineProps<{
+  node: ShapeNode;
+  draggable: boolean;
+  /** Chữ đang sửa bằng ô nhập DOM: ẩn trên canvas để không vẽ chồng hai lần. */
+  editingField?: number | null;
+  /** Cắt phần tràn ra ngoài khối cha. */
+  clipFunc?: (ctx: Context, group: Konva.Container) => void;
+}>();
 
 const FRAME_LABEL_FONT_SIZE = 12;
 const FRAME_LABEL_OFFSET_Y = -18;
@@ -28,23 +41,21 @@ const SHADOW_OFFSETS: Record<ShadowDirection, readonly [number, number]> = {
   "top-left": [-4, -4],
 };
 
-// Bố cục navbar cố định (contract chỉ có một `text`, dùng làm tên thương hiệu).
-// TODO(DRA-4): link và nút của navbar chưa sửa được vì contract chưa có trường riêng.
 const NAV = {
   padding: 20,
   logoSize: 32,
   brandGap: 12,
   linksX: 280,
   linkGap: 34,
-  linkWidths: [55, 50, 35, 40],
+  linkMinWidth: 24, // chữ bị xoá trống vẫn còn chỗ để bấm sửa lại
   linksMinWidth: 720,
-  buttonWidth: 100,
+  buttonMinWidth: 100,
+  buttonPaddingX: 20,
   buttonHeight: 40,
   buttonRadius: 8,
   logoRadius: 6,
 } as const;
-const NAV_LINKS = ["Product", "Pricing", "Docs", "About"] as const;
-const NAV_BUTTON_LABEL = "Sign up";
+const NAV_MEASURE_WIDTH = 4000;
 const NAV_BRAND_FONT_BOOST = 4;
 
 const groupRef = ref<VueKonvaRef<Konva.Group> | null>(null);
@@ -67,11 +78,19 @@ const groupConfig = computed(() => ({
   visible: props.node.visible,
   opacity: props.node.style.opacity,
   draggable: props.draggable && !props.node.locked,
+  clipFunc: props.clipFunc,
 }));
 
 const isTextKind = computed(() => props.node.kind === "text");
 const isButton = computed(() => props.node.kind === "button");
-const label = computed(() => props.node.text ?? DEFAULT_TEXT[props.node.kind] ?? "");
+const label = computed(() => nodeText(props.node));
+
+/** Thuộc tính chung của chữ sửa được: trình sửa chữ tìm Konva.Text theo tên và fieldIndex. */
+const textField = (fieldIndex: number) => ({
+  name: TEXT_FIELD_NAME,
+  fieldIndex,
+  visible: props.editingField !== fieldIndex,
+});
 
 const flipGroupConfig = computed(() => {
   const { width, height, style } = props.node;
@@ -92,6 +111,29 @@ function drawThinHitArea(ctx: Context, shape: Shape) {
   ctx.rect((shape.width() - width) / 2, (shape.height() - height) / 2, width, height);
   ctx.closePath();
   ctx.fillStrokeShape(shape);
+}
+
+function drawEllipse(ctx: Context, shape: Shape) {
+  const rx = shape.width() / 2;
+  const ry = shape.height() / 2;
+  ctx.beginPath();
+  ctx.ellipse(rx, ry, rx, ry, 0, 0, Math.PI * 2);
+  ctx.closePath();
+  ctx.fillStrokeShape(shape);
+}
+
+/** Khối mảnh có nét đứt: vẽ một nét ở giữa, vì hai cạnh của rect sẽ lấp kín khoảng hở. */
+function drawDashedLine(ctx: Context, shape: Shape) {
+  const horizontal = shape.width() >= shape.height();
+  ctx.beginPath();
+  if (horizontal) {
+    ctx.moveTo(0, shape.height() / 2);
+    ctx.lineTo(shape.width(), shape.height() / 2);
+  } else {
+    ctx.moveTo(shape.width() / 2, 0);
+    ctx.lineTo(shape.width() / 2, shape.height());
+  }
+  ctx.strokeShape(shape);
 }
 
 const boxConfig = computed(() => {
@@ -116,9 +158,13 @@ const boxConfig = computed(() => {
           ? [10, 3, 2, 3]
           : undefined;
 
+  const isEllipse = style.borderRadius >= ELLIPSE_RADIUS;
+  const isDashedLine = Boolean(dash) && Math.min(width, height) <= MAX_LINE_THICKNESS;
+
   return {
     width,
     height,
+    sceneFunc: isEllipse ? drawEllipse : isDashedLine ? drawDashedLine : undefined,
     // Màu nằm trong style của node (đã ghi lúc tạo). "transparent" giữ vùng bắt chuột cho khối text.
     fill: useGradient ? undefined : (style.fill ?? "transparent"),
     fillLinearGradientStartPoint: useGradient ? gradientPoints.start : undefined,
@@ -165,6 +211,7 @@ const textConfig = computed(() => {
   const shouldWrap = style.wordWrap ?? isTextKind.value;
 
   return {
+    ...textField(0),
     text: label.value,
     x: full ? 0 : TEXT_PADDING,
     width: full ? width : Math.max(0, width - TEXT_PADDING * 2),
@@ -182,6 +229,11 @@ const textConfig = computed(() => {
     perfectDrawEnabled: false,
   };
 });
+// Khối chữ/nút/ô nhập luôn có Konva.Text, kể cả khi rỗng, để double-click gõ lại được.
+const hasTextField = computed(
+  () => Boolean(label.value) || ["text", "button", "input"].includes(props.node.kind)
+);
+
 // Đo kích thước thực tế của vùng chữ bằng helper dùng chung (có cache)
 const textBoxConfig = computed(() => {
   const { width, height, style } = props.node;
@@ -235,7 +287,26 @@ const navbarParts = computed(() => {
   const { width, height, style } = props.node;
   const textColor = style.color ?? NODE_COLORS.text;
   const logoY = (height - NAV.logoSize) / 2;
-  const buttonX = width - NAV.padding - NAV.buttonWidth;
+  const fields = parseNavbarText(label.value);
+  const buttonIndex = fields.length - 1;
+  const measureWidth = (text: string, fontStyle: string) =>
+    text
+      ? measureTextBounds({
+          text,
+          width: NAV_MEASURE_WIDTH,
+          height,
+          fontFamily: typographyStyle.value.fontFamily,
+          fontSize: style.fontSize,
+          fontStyle,
+          wrap: "none",
+          ellipsis: false,
+        }).width
+      : 0;
+  const buttonWidth = Math.max(
+    NAV.buttonMinWidth,
+    measureWidth(fields[buttonIndex], "bold") + NAV.buttonPaddingX * 2
+  );
+  const buttonX = width - NAV.padding - buttonWidth;
   const brandFontStyle =
     style.fontBold === false
       ? style.fontItalic
@@ -255,9 +326,22 @@ const navbarParts = computed(() => {
     perfectDrawEnabled: false,
   };
   let linkX = NAV.linksX;
-  const links = NAV_LINKS.map((text, i) => {
-    const config = { ...textBox, text, x: linkX, fontSize: style.fontSize, fill: textColor };
-    linkX += NAV.linkWidths[i] + NAV.linkGap;
+  const links = fields.slice(1, buttonIndex).map((text, i) => {
+    const linkWidth = Math.max(
+      NAV.linkMinWidth,
+      Math.ceil(measureWidth(text, typographyStyle.value.fontStyle)) + 1
+    );
+    const config = {
+      ...textBox,
+      ...textField(i + 1),
+      text,
+      x: linkX,
+      width: linkWidth,
+      wrap: "none",
+      fontSize: style.fontSize,
+      fill: textColor,
+    };
+    linkX += linkWidth + NAV.linkGap;
     return config;
   });
   return {
@@ -273,17 +357,19 @@ const navbarParts = computed(() => {
     },
     brand: {
       ...textBox,
-      text: label.value,
+      ...textField(0),
+      text: fields[0],
       x: NAV.padding + NAV.logoSize + NAV.brandGap,
       fontSize: style.fontSize + NAV_BRAND_FONT_BOOST,
       fontStyle: brandFontStyle,
       fill: textColor,
     },
-    links: width >= NAV.linksMinWidth ? links : [],
+    // Liên kết không đủ chỗ thì ẩn, để không đè lên nút.
+    links: width >= NAV.linksMinWidth ? links.filter((link) => link.x + link.width <= buttonX) : [],
     button: {
       x: buttonX,
       y: (height - NAV.buttonHeight) / 2,
-      width: NAV.buttonWidth,
+      width: buttonWidth,
       height: NAV.buttonHeight,
       cornerRadius: NAV.buttonRadius,
       fill: NODE_COLORS.primary,
@@ -291,10 +377,11 @@ const navbarParts = computed(() => {
       perfectDrawEnabled: false,
     },
     buttonLabel: {
-      text: NAV_BUTTON_LABEL,
+      ...textField(buttonIndex),
+      text: fields[buttonIndex],
       x: buttonX,
       y: (height - NAV.buttonHeight) / 2,
-      width: NAV.buttonWidth,
+      width: buttonWidth,
       height: NAV.buttonHeight,
       align: "center",
       verticalAlign: "middle",
@@ -356,7 +443,7 @@ const imageDiagonalConfigs = computed(() => {
       <template v-else-if="node.kind === 'navbar'">
         <v-rect :config="navbarParts.logo" />
         <v-text :config="navbarParts.brand" />
-        <v-text v-for="link in navbarParts.links" :key="link.text" :config="link" />
+        <v-text v-for="link in navbarParts.links" :key="link.fieldIndex" :config="link" />
         <v-rect :config="navbarParts.button" />
         <v-text :config="navbarParts.buttonLabel" />
         <v-line v-if="node.style.strokeWidth > 0" :config="navbarParts.divider" />
@@ -365,8 +452,8 @@ const imageDiagonalConfigs = computed(() => {
         <v-line v-for="(line, index) in imageDiagonalConfigs" :key="index" :config="line" />
       </template>
       <template v-else>
-        <v-rect v-if="textBoxConfig" :config="textBoxConfig" />
-        <v-text v-if="label" :config="textConfig" />
+        <v-rect v-if="textBoxConfig && editingField == null" :config="textBoxConfig" />
+        <v-text v-if="hasTextField" :config="textConfig" />
       </template>
     </v-group>
   </v-group>

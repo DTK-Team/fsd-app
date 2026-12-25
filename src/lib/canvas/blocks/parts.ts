@@ -1,5 +1,6 @@
 import type { ShapeKind, ShapeStyle } from "@drawteam/contract";
-import { NODE_COLORS } from "../tokens";
+import type { ConnectorCap } from "../connector";
+import { ELLIPSE_RADIUS, NODE_COLORS } from "../tokens";
 import { ICON_FONT_FAMILY, ICONS, type IconName } from "./icons";
 
 /** Một khối v1 trong element ghép; toạ độ tính từ góc trên-trái của element. */
@@ -12,6 +13,22 @@ export interface BlockPart {
   rotation?: number;
   text?: string;
   style?: Partial<ShapeStyle>;
+  /** Mẫu gồm nhiều component: các phần cùng `unit` dính liền, khác `unit` kéo riêng được. */
+  unit?: string;
+  connector?: ConnectorPart;
+}
+
+/** Dây nối trong thư viện; `unit` là component cùng mẫu mà đầu dây nối vào. */
+interface ConnectorPartEnd {
+  unit?: string;
+  cap?: ConnectorCap;
+  label?: string;
+}
+
+export interface ConnectorPart {
+  from: ConnectorPartEnd;
+  to: ConnectorPartEnd;
+  label: string;
 }
 
 export interface BlockPreset {
@@ -83,6 +100,28 @@ export function segment(
     rotation: (angle * 180) / Math.PI,
   };
 }
+
+interface LinkOptions {
+  from?: ConnectorPartEnd;
+  to?: ConnectorPartEnd;
+  label?: string;
+  dashed?: boolean;
+}
+
+const LINK_LENGTH = 180;
+
+/** Dây nối: kéo hai đầu vào component để nối, dây tự chạy theo khi component di chuyển. */
+export const link = ({ from = {}, to = {}, label = "", dashed }: LinkOptions = {}): BlockPart => ({
+  ...box(0, 0, LINK_LENGTH, 1, { fill: null, ...(dashed && { strokeStyle: "dashed" }) }),
+  connector: { from, to, label },
+});
+
+/** Dời một cụm phần tử đến vị trí mới. */
+export const place = (parts: readonly BlockPart[], x: number, y: number): BlockPart[] =>
+  parts.map((part) => ({ ...part, x: part.x + x, y: part.y + y }));
+
+export const unit = (name: string, parts: readonly BlockPart[]): BlockPart[] =>
+  parts.map((part) => ({ ...part, unit: name }));
 
 export const polyline = (points: [number, number][], thickness = 2) =>
   points.slice(1).map(([x, y], i) => segment(points[i][0], points[i][1], x, y, C.text, thickness));
@@ -174,6 +213,20 @@ export const field = (
   text: string,
   style: Partial<ShapeStyle> = {}
 ): BlockPart => ({ kind: "input", x, y, width, height, text, style });
+
+export const ellipse = (
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  text: string,
+  style: Partial<ShapeStyle> = {}
+) =>
+  outlineButton(x, y, width, height, text, {
+    borderRadius: ELLIPSE_RADIUS,
+    wordWrap: true,
+    ...style,
+  });
 
 export const picture = (x: number, y: number, width: number, height: number): BlockPart => ({
   kind: "image",

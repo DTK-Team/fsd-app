@@ -1,16 +1,20 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { ShapeKind, ShapeStyle } from "@drawteam/contract";
-import { blockSize } from "../../lib/canvas/blocks/build";
+import { blockSize, buildBlockNodes } from "../../lib/canvas/blocks/build";
 import type { BlockPart, BlockPreset } from "../../lib/canvas/blocks/parts";
+import { capPaths, isConnector, readConnector } from "../../lib/canvas/connector";
 import { DEFAULT_TEXT, KIND_STYLE } from "../../lib/canvas/defaults";
-import { NODE_COLORS } from "../../lib/canvas/tokens";
+import { ELLIPSE_RADIUS, MAX_LINE_THICKNESS, NODE_COLORS } from "../../lib/canvas/tokens";
 
-const props = defineProps<{ block: BlockPreset }>();
+const props = defineProps<{
+  block: BlockPreset;
+  /** Ô nhỏ trên thanh khối nhanh. */ compact?: boolean;
+}>();
 
 // Khung nhỏ nhất: element bé (icon, nhãn) không bị phóng quá to.
-const MIN_VIEW_WIDTH = 110;
-const MIN_VIEW_HEIGHT = 65;
+const MIN_VIEW = { width: 110, height: 65 };
+const MIN_VIEW_COMPACT = { width: 48, height: 36 };
 const VIEW_MARGIN = 2;
 const INPUT_PADDING = 12;
 const LINE_HEIGHT = 1.1;
@@ -36,8 +40,9 @@ const customKind = computed<ShapeKind | null>(() => {
 
 const viewBox = computed(() => {
   const size = blockSize(props.block);
-  const width = Math.max(size.width + VIEW_MARGIN * 2, MIN_VIEW_WIDTH);
-  const height = Math.max(size.height + VIEW_MARGIN * 2, MIN_VIEW_HEIGHT);
+  const min = props.compact ? MIN_VIEW_COMPACT : MIN_VIEW;
+  const width = Math.max(size.width + VIEW_MARGIN * 2, min.width);
+  const height = Math.max(size.height + VIEW_MARGIN * 2, min.height);
   return `${(size.width - width) / 2} ${(size.height - height) / 2} ${width} ${height}`;
 });
 
@@ -56,19 +61,54 @@ function textLines(part: BlockPart, style: ShapeStyle) {
   return lines.map((text, i) => ({ text, x, y: top + step * (i + 0.5), anchor }));
 }
 
+function cornerRadius(part: BlockPart, style: ShapeStyle) {
+  const rx = part.width / 2;
+  const ry = part.height / 2;
+  if (style.borderRadius >= ELLIPSE_RADIUS) return { rx, ry };
+  const radius = Math.min(style.borderRadius, rx, ry);
+  return { rx: radius, ry: radius };
+}
+
+const CONNECTOR_LABEL_SIZE = 12;
+
+/** Dây nối: dựng thử element để lấy đúng vị trí hai đầu. */
+const connectors = computed(() => {
+  if (!props.block.parts.some((part) => part.connector)) return [];
+  return buildBlockNodes(props.block, { x: 0, y: 0 }, [])
+    .filter(isConnector)
+    .map((node) => {
+      const connector = readConnector(node);
+      const angle = (node.rotation * Math.PI) / 180;
+      return {
+        transform: `translate(${node.x} ${node.y}) rotate(${node.rotation})`,
+        length: node.width,
+        dash: node.style.strokeStyle === "dashed" ? "4 2" : undefined,
+        caps: capPaths(connector, node.width),
+        label: connector.label,
+        labelX: node.x + (Math.cos(angle) * node.width) / 2,
+        labelY: node.y + (Math.sin(angle) * node.width) / 2 - CONNECTOR_LABEL_SIZE,
+      };
+    });
+});
+
 const shapes = computed(() =>
-  props.block.parts.map((part) => {
-    const style: ShapeStyle = { ...KIND_STYLE[part.kind], ...part.style };
-    return {
-      part,
-      style,
-      fill: themed(style.fill),
-      stroke: style.strokeWidth > 0 ? themed(style.stroke) : "none",
-      radius: Math.min(style.borderRadius, part.width / 2, part.height / 2),
-      transform: `translate(${part.x} ${part.y}) rotate(${part.rotation ?? 0})`,
-      lines: textLines(part, style),
-    };
-  })
+  props.block.parts
+    .filter((part) => !part.connector)
+    .map((part) => {
+      const style: ShapeStyle = { ...KIND_STYLE[part.kind], ...part.style };
+      return {
+        part,
+        style,
+        fill: themed(style.fill),
+        stroke: style.strokeWidth > 0 ? themed(style.stroke) : "none",
+        radius: cornerRadius(part, style),
+        dash: style.strokeStyle === "dashed" ? "4 2" : undefined,
+        // Đường nét đứt: chỉ vẽ một cạnh, hai cạnh chồng nhau sẽ thành nét liền.
+        isDashedLine: style.strokeStyle === "dashed" && part.height <= MAX_LINE_THICKNESS,
+        transform: `translate(${part.x} ${part.y}) rotate(${part.rotation ?? 0})`,
+        lines: textLines(part, style),
+      };
+    })
 );
 </script>
 
@@ -76,7 +116,7 @@ const shapes = computed(() =>
   <svg
     v-if="customKind === 'frame'"
     viewBox="0 0 88 52"
-    class="h-[52px] w-[88px]"
+    :class="compact ? 'h-6 w-8' : 'h-[52px] w-[88px]'"
     aria-hidden="true"
   >
     <text x="8" y="9" fill="var(--text-secondary)" font-size="8">Frame</text>
@@ -86,7 +126,7 @@ const shapes = computed(() =>
   <svg
     v-else-if="customKind === 'navbar'"
     viewBox="0 0 88 52"
-    class="h-[52px] w-[88px]"
+    :class="compact ? 'h-6 w-8' : 'h-[52px] w-[88px]'"
     aria-hidden="true"
   >
     <path d="M4 36.5h80" stroke="var(--border-strong)" />
@@ -94,20 +134,55 @@ const shapes = computed(() =>
     <text x="18" y="28.5" fill="var(--text-primary)" font-size="8" font-weight="600">Brand</text>
     <rect x="62" y="19" width="21" height="12" rx="3" fill="var(--primary)" />
   </svg>
-  <svg v-else :viewBox="viewBox" class="h-[56px] w-[96px]" aria-hidden="true">
+  <svg
+    v-else
+    :viewBox="viewBox"
+    :class="compact ? 'h-6 w-8' : 'h-[56px] w-[96px]'"
+    aria-hidden="true"
+  >
+    <g v-for="(item, index) in connectors" :key="`link-${index}`" stroke="var(--primary)">
+      <g :transform="item.transform">
+        <path
+          :d="`M0 0H${item.length}`"
+          :stroke-dasharray="item.dash"
+          vector-effect="non-scaling-stroke"
+        />
+        <path :d="item.caps.closed" fill="var(--bg-app)" vector-effect="non-scaling-stroke" />
+        <path :d="item.caps.open" fill="none" vector-effect="non-scaling-stroke" />
+      </g>
+      <text
+        :x="item.labelX"
+        :y="item.labelY"
+        text-anchor="middle"
+        stroke="none"
+        fill="var(--text-primary)"
+        :font-size="CONNECTOR_LABEL_SIZE"
+      >
+        {{ item.label }}
+      </text>
+    </g>
     <g
       v-for="(shape, index) in shapes"
       :key="index"
       :transform="shape.transform"
       :opacity="shape.style.opacity"
     >
+      <path
+        v-if="shape.isDashedLine"
+        :d="`M0 0H${shape.part.width}`"
+        :stroke="shape.stroke"
+        :stroke-dasharray="shape.dash"
+        vector-effect="non-scaling-stroke"
+      />
       <rect
-        v-if="shape.part.kind !== 'text'"
+        v-else-if="shape.part.kind !== 'text'"
         :width="shape.part.width"
         :height="shape.part.height"
-        :rx="shape.radius"
+        :rx="shape.radius.rx"
+        :ry="shape.radius.ry"
         :fill="shape.fill"
         :stroke="shape.stroke"
+        :stroke-dasharray="shape.dash"
         vector-effect="non-scaling-stroke"
       />
       <path

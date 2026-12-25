@@ -1,5 +1,7 @@
 import { onBeforeUnmount, onMounted } from "vue";
 import { isEditableTarget } from "../lib/canvas/dom";
+import { slotForKey } from "../lib/canvas/quickBar";
+import { toolForKey, type ToolId } from "../lib/canvas/tools";
 
 export interface ShortcutActions {
   copy(): void;
@@ -9,17 +11,38 @@ export interface ShortcutActions {
   forward(): void;
   backward(): void;
   escape(): void;
+  selectTool(tool: ToolId): void;
+  /** Phím 1…9, 0: khối ở ô tương ứng trên thanh khối nhanh. */
+  selectSlot(index: number): void;
+  /** Backspace do bộ gõ tự gửi, không phải người dùng muốn xóa. */
+  isImeBackspace(): boolean;
 }
+
+const IME_REPLACE_DELAY = 40; // ms
+const VK_PACKET = 231; // Windows: chữ Unicode do phần mềm gửi, không phải phím thật
+const isInjectedChar = (e: KeyboardEvent) =>
+  e.keyCode === VK_PACKET || (e.key.length === 1 && e.key > "\u007f");
 
 /** Mod = Ctrl (Windows) hoặc Cmd (macOS). Bỏ qua khi đang gõ hoặc đang compose IME. */
 export function useShortcuts(actions: ShortcutActions) {
+  let removeTimer: ReturnType<typeof setTimeout> | undefined;
+
   function onKeyDown(e: KeyboardEvent) {
+    if (isInjectedChar(e)) clearTimeout(removeTimer);
     if (e.isComposing || e.keyCode === 229 || isEditableTarget(e.target)) return;
     const mod = e.ctrlKey || e.metaKey;
 
     if (!mod) {
-      if (e.key === "Delete" || e.key === "Backspace") run(e, actions.remove);
+      if (e.key === "Backspace") {
+        if (!actions.isImeBackspace()) run(e, removeUnlessIme);
+      } else if (e.key === "Delete") run(e, actions.remove);
       else if (e.key === "Escape") actions.escape();
+      else if (!e.shiftKey && !e.altKey && !e.repeat) {
+        const tool = toolForKey(e.code);
+        const slot = slotForKey(e.code);
+        if (tool) run(e, () => actions.selectTool(tool));
+        else if (slot !== null) run(e, () => actions.selectSlot(slot));
+      }
       return;
     }
     // Bring to Front / Send to Back chưa có phím tắt (chỉ ở menu).
@@ -31,11 +54,20 @@ export function useShortcuts(actions: ShortcutActions) {
     else if (e.code === "KeyD") run(e, actions.duplicate); // chặn "bookmark" của trình duyệt
   }
 
+  /** Bộ gõ thay "a1" bằng Backspace + "á": chờ xem có chữ đi liền sau Backspace không rồi mới xóa. */
+  function removeUnlessIme() {
+    clearTimeout(removeTimer);
+    removeTimer = setTimeout(actions.remove, IME_REPLACE_DELAY);
+  }
+
   function run(e: KeyboardEvent, action: () => void) {
     e.preventDefault();
     action();
   }
 
   onMounted(() => window.addEventListener("keydown", onKeyDown));
-  onBeforeUnmount(() => window.removeEventListener("keydown", onKeyDown));
+  onBeforeUnmount(() => {
+    window.removeEventListener("keydown", onKeyDown);
+    clearTimeout(removeTimer);
+  });
 }

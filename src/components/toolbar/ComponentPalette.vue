@@ -4,15 +4,23 @@ import {
   Blocks,
   ChartColumn,
   ChevronDown,
+  CircleDashed,
+  Hash,
   Image,
   LayoutGrid,
   LayoutTemplate,
+  ListTree,
   PanelTop,
+  PersonStanding,
   Search,
   Shapes,
+  Spline,
   Star,
+  StickyNote,
+  Table2,
   TextCursorInput,
   Type,
+  Workflow,
 } from "lucide-vue-next";
 import { toast } from "vue-sonner";
 import { DRAG_DATA_TYPE, READ_ONLY_MESSAGE } from "../../lib/canvas/tokens";
@@ -25,7 +33,7 @@ import {
 } from "../../lib/canvas/library";
 import BlockThumbnail from "./BlockThumbnail.vue";
 
-const props = defineProps<{ canEdit: boolean }>();
+const props = defineProps<{ canEdit: boolean; hint?: string }>();
 const emit = defineEmits<{ (e: "add-block", blockId: string): void }>();
 
 const CATEGORY_ICONS: Record<CategoryId, Component> = {
@@ -39,6 +47,14 @@ const CATEGORY_ICONS: Record<CategoryId, Component> = {
   data: ChartColumn,
   blocks: Blocks,
   icons: Star,
+  actors: PersonStanding,
+  "use-cases": CircleDashed,
+  entities: Table2,
+  attributes: ListTree,
+  relations: Spline,
+  cardinality: Hash,
+  notes: StickyNote,
+  samples: Workflow,
 };
 
 const libraryId = ref<LibraryId>("wireframe");
@@ -60,6 +76,15 @@ const visibleCategories = computed(() =>
 const visibleBlocks = computed(() =>
   findBlocks(library.value.categories, categoryId.value, blockQuery.value, searchAll.value)
 );
+
+function selectLibrary(id: LibraryId) {
+  if (id === libraryId.value) return;
+  libraryId.value = id;
+  categoryId.value = "common"; // thư viện nào cũng có danh mục Phổ biến
+  pickerOpen.value = false;
+  blockQuery.value = "";
+  categoryQuery.value = "";
+}
 
 function togglePicker() {
   pickerOpen.value = !pickerOpen.value;
@@ -113,25 +138,14 @@ function handleDragStart(e: DragEvent, blockId: string) {
               ? 'bg-[var(--bg-app)] font-semibold text-[var(--text-primary)] shadow-2xs ring-1 ring-black/5'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
           "
-          @click="libraryId = item.id"
+          @click="selectLibrary(item.id)"
         >
           {{ item.label }}
         </button>
       </div>
     </div>
 
-    <div
-      v-if="!category"
-      class="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center"
-    >
-      <Shapes class="h-6 w-6 text-[var(--text-secondary)]" aria-hidden="true" />
-      <p class="text-xs font-semibold">Chưa có khối {{ library.label }}</p>
-      <p class="text-[11px] text-[var(--text-secondary)]">
-        Phiên bản hiện tại chỉ hỗ trợ các khối Wireframe.
-      </p>
-    </div>
-
-    <template v-else>
+    <template v-if="category">
       <div class="shrink-0 space-y-2 px-3 pt-3 pb-2">
         <button
           type="button"
@@ -252,7 +266,7 @@ function handleDragStart(e: DragEvent, blockId: string) {
       <p
         class="shrink-0 border-t border-[var(--border-default)] px-3 py-2 text-[11px] text-[var(--text-secondary)]"
       >
-        Kéo thả lên Canvas · nhấn để thêm vào giữa
+        {{ hint ?? "Kéo thả lên Canvas · nhấn để thêm vào giữa" }}
       </p>
     </template>
   </div>

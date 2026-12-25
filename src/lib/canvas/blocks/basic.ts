@@ -5,6 +5,7 @@ import {
   box,
   button,
   circle,
+  ellipse,
   fill,
   hline,
   icon,
@@ -77,6 +78,7 @@ const starPoints = outer.flatMap((point, i): [number, number][] => {
 
 export const SHAPE_BLOCKS = [
   preset("circle", "Hình tròn", "Circle", [circle(0, 0, 120)]),
+  preset("ellipse", "Hình elip", "Ellipse", [ellipse(0, 0, 180, 110, "")]),
   preset(
     "triangle",
     "Tam giác",

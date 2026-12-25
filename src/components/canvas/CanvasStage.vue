@@ -1,36 +1,85 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import type Konva from "konva";
 import type { Context } from "konva/lib/Context";
-import type { Shape } from "konva/lib/Shape";
 import type { VueKonvaRef } from "vue-konva";
 import type { ShapeNode } from "@drawteam/contract";
 import type { BackendAdapter } from "../../adapters/backendAdapter";
 import { useBoard } from "../../composables/useBoard";
+import { useTextEditor } from "../../composables/useTextEditor";
 import { useSelection } from "../../composables/useSelection";
 import { useViewport } from "../../composables/useViewport";
+import { useConnectors } from "../../composables/useConnectors";
 import { useClipboard } from "../../composables/useClipboard";
+import { useKeyPan } from "../../composables/useKeyPan";
+import { useLayers } from "../../composables/useLayers";
+import { useQuickBar } from "../../composables/useQuickBar";
+import { useStampTool } from "../../composables/useStampTool";
 import { useShortcuts } from "../../composables/useShortcuts";
+import { useDrawTool } from "../../composables/useDrawTool";
 import { useEditGuard } from "../../composables/useEditGuard";
 import { useLayerOrder } from "../../composables/useLayerOrder";
 import { useMarquee } from "../../composables/useMarquee";
 import { useNodeTransform } from "../../composables/useNodeTransform";
 import { blockSize, buildBlockNodes } from "../../lib/canvas/blocks/build";
-import { findContainedNodes } from "../../lib/canvas/frame";
+import {
+  endPoints,
+  findTargetAt,
+  indexByRef,
+  isConnector,
+  readConnector,
+  refOf,
+  resolveGeometry,
+  writeConnector,
+  targetBounds,
+  type ConnectorSide,
+  type Point,
+} from "../../lib/canvas/connector";
+import { findContainedNodes, nodeBounds, type Bounds } from "../../lib/canvas/frame";
 import { withGroupMembers } from "../../lib/canvas/group";
+import { canEditText } from "../../lib/canvas/textEdit";
 import { getBlock } from "../../lib/canvas/library";
 import {
+  buildDrawnNode,
+  isDrawTool,
+  isLineTool,
+  type DrawToolId,
+  type ToolId,
+} from "../../lib/canvas/tools";
+import {
+  adoptIntoFrames,
+  buildHierarchy,
+  clipAreas,
+  visibleArea,
+  withFollowers,
+} from "../../lib/canvas/hierarchy";
+import { freedomOf, groupOf } from "../../lib/canvas/membership";
+import { gridPositions, nextGridOffset, type GridView } from "../../lib/canvas/grid";
+import {
   CANVAS_COLORS,
+  CONNECTOR_HANDLE_NAME,
   DRAG_DATA_TYPE,
-  GRID_MIN_SCREEN_SPACING,
+  GRID_DOT_RADIUS,
   GRID_SIZE,
 } from "../../lib/canvas/tokens";
+import ConnectorView from "./ConnectorView.vue";
 import NodeView from "./NodeView.vue";
+import StampGhost from "./StampGhost.vue";
 import SelectionLayer from "./SelectionLayer.vue";
+import TextEditorOverlay from "./TextEditorOverlay.vue";
+import CanvasScrollbar from "./CanvasScrollbar.vue";
+import CanvasToolbar from "./CanvasToolbar.vue";
+import QuickBar from "./QuickBar.vue";
 import CanvasContextMenu, { type MenuItem } from "./CanvasContextMenu.vue";
 
 const props = withDefaults(
-  defineProps<{ adapter: BackendAdapter; boardId: string; canEdit?: boolean }>(),
+  defineProps<{
+    adapter: BackendAdapter;
+    boardId: string;
+    /** Tên để nhớ góc nhìn; mỗi sheet một góc nhìn riêng. */
+    viewKey?: string;
+    canEdit?: boolean;
+  }>(),
   // TODO(DRA-4): nối cờ quyền thật từ nhóm (Chí Trọng/adapter); hiện chỉ đọc cờ.
   { canEdit: true }
 );
@@ -56,48 +105,150 @@ const nodeById = (id: string) =>
 
 const board = useBoard(props.adapter, props.boardId);
 const selection = useSelection(board.nodes);
-const viewport = useViewport(getStage, `fsd.viewport.${props.boardId}`);
+const contentBounds = computed<Bounds | null>(() => {
+  const bounds = board.sorted.value.filter((node) => node.visible).map(nodeBounds);
+  if (bounds.length === 0) return null;
+  return {
+    left: Math.min(...bounds.map((b) => b.left)),
+    top: Math.min(...bounds.map((b) => b.top)),
+    right: Math.max(...bounds.map((b) => b.right)),
+    bottom: Math.max(...bounds.map((b) => b.bottom)),
+  };
+});
+const hierarchy = computed(() => buildHierarchy(board.nodes.value.values()));
+const viewport = useViewport(
+  getStage,
+  `fsd.viewport.${props.viewKey ?? props.boardId}`,
+  () => contentBounds.value
+);
 const guard = useEditGuard(() => props.canEdit);
 const clipboard = useClipboard(board, selection, guard.ensureCanEdit);
 const layerOrder = useLayerOrder(board, selection, guard.ensureCanEdit);
 const withGroup = (ids: string[]) => withGroupMembers(ids, board.nodes.value);
 const marqueeTool = useMarquee(getContentLayer, selection, withGroup);
+const connectors = useConnectors({
+  board,
+  selectedIds: selection.ids,
+  ensureCanEdit: guard.ensureCanEdit,
+  notify: guard.notify,
+});
 const transform = useNodeTransform({
   board,
   selection,
+  connectors,
   getStage,
   nodeById,
   ensureCanEdit: guard.ensureCanEdit,
   notify: guard.notify,
 });
 
-// ---------- Lưới đường kẻ (chỉ vẽ phần nhìn thấy, không tạo node) ----------
+const textEditor = useTextEditor({
+  board,
+  selection,
+  getStage,
+  nodeById,
+  canEdit: () => props.canEdit,
+  ensureCanEdit: guard.ensureCanEdit,
+  notify: guard.notify,
+});
+
+const drawTool = useDrawTool({
+  getStage,
+  ensureCanEdit: guard.ensureCanEdit,
+  create: (tool, start, end) => void createDrawn(tool, start, end),
+});
+const quickBar = useQuickBar(guard.notify);
+const stamp = useStampTool({
+  getStage,
+  view: computed(() => [viewport.scale.value, viewport.position.value]),
+  ensureCanEdit: guard.ensureCanEdit,
+  create: (blockId, point) => void createBlockAt(blockId, point),
+});
+function selectTool(tool: ToolId) {
+  stamp.cancel();
+  drawTool.setTool(tool);
+}
+function selectSlot(index: number) {
+  const block = quickBar.blocks.value[index];
+  if (!block) return;
+  drawTool.setTool("select");
+  stamp.toggle(block);
+}
+/** Hàm cắt cho từng khối nằm trong khối khác. Đọc quãng đang kéo lúc vẽ nên không phải dựng lại. */
+const clipFuncs = computed(() => {
+  const funcs = new Map<string, (ctx: Context, group: Konva.Container) => void>();
+  for (const [id, areas] of clipAreas(hierarchy.value)) {
+    funcs.set(id, (ctx, group) => {
+      const area = visibleArea(areas, connectors.shift.value);
+      if (!area) return ctx.rect(0, 0, 0, 0);
+      // Vùng cắt tính theo canvas, còn ctx đang theo hệ toạ độ (có xoay, co giãn) của khối.
+      const toLocal = group.getTransform().copy().invert();
+      const { left, top, right, bottom } = area;
+      const corners = [
+        { x: left, y: top },
+        { x: right, y: top },
+        { x: right, y: bottom },
+        { x: left, y: bottom },
+      ].map((corner) => toLocal.point(corner));
+      ctx.moveTo(corners[0].x, corners[0].y);
+      for (const corner of corners.slice(1)) ctx.lineTo(corner.x, corner.y);
+      ctx.closePath();
+    });
+  }
+  return funcs;
+});
+const isSelecting = computed(() => drawTool.tool.value === "select" && !stamp.block.value);
+watch(drawTool.tool, (tool) => {
+  viewport.handActive.value = tool === "hand";
+});
+watch(
+  () => props.canEdit,
+  (canEdit) => {
+    if (canEdit) return;
+    stamp.cancel();
+    if (isDrawTool(drawTool.tool.value)) drawTool.setTool("select");
+  }
+);
+
+function editingFieldOf(nodeId: string): number | null {
+  const state = textEditor.editing.value;
+  return state?.nodeId === nodeId ? state.fieldIndex : null;
+}
+
+function onDoubleClick(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
+  const nodeId = isSelecting.value ? nodeIdOf(e.target) : null;
+  if (nodeId) textEditor.open(nodeId);
+}
+
+// ---------- Lưới chấm (chỉ vẽ phần nhìn thấy, không tạo node) ----------
+let gridView: GridView | null = null;
+let gridOffset = { x: 0, y: 0 };
+// Vẽ theo điểm ảnh màn hình nên khoảng cách và cỡ chấm không đổi theo mức zoom.
 const gridConfig = computed(() => ({
   listening: false,
-  stroke: CANVAS_COLORS.gridLine,
-  strokeWidth: 1,
-  strokeScaleEnabled: false, // nét luôn 1px màn hình
   visible: viewport.gridVisible.value,
-  sceneFunc(ctx: Context, shape: Shape) {
+  sceneFunc(ctx: Context) {
     const stage = getStage();
     if (!stage) return;
-    const s = stage.scaleX();
-    const x0 = -stage.x() / s;
-    const y0 = -stage.y() / s;
-    const x1 = x0 + stage.width() / s;
-    const y1 = y0 + stage.height() / s;
-    // Thưa dần khi thu nhỏ để các đường không dày đặc.
-    const step = GRID_SIZE * Math.max(1, Math.ceil(GRID_MIN_SCREEN_SPACING / (GRID_SIZE * s)));
+    const view = { x: stage.x(), y: stage.y(), scale: stage.scaleX() };
+    gridOffset = gridView ? nextGridOffset(gridOffset, gridView, view) : { x: view.x, y: view.y };
+    gridView = view;
+    const ratio = ctx.getCanvas().getPixelRatio();
+    const radius = GRID_DOT_RADIUS * ratio;
+    const xs = gridPositions(gridOffset.x, stage.width(), GRID_SIZE, ratio);
+    const ys = gridPositions(gridOffset.y, stage.height(), GRID_SIZE, ratio);
+    ctx.save();
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.beginPath();
-    for (let x = Math.floor(x0 / step) * step; x < x1; x += step) {
-      ctx.moveTo(x, y0);
-      ctx.lineTo(x, y1);
+    for (const y of ys) {
+      for (const x of xs) {
+        ctx.moveTo(x + radius, y);
+        ctx.arc(x, y, radius, 0, Math.PI * 2);
+      }
     }
-    for (let y = Math.floor(y0 / step) * step; y < y1; y += step) {
-      ctx.moveTo(x0, y);
-      ctx.lineTo(x1, y);
-    }
-    ctx.strokeShape(shape);
+    ctx.fillStyle = CANVAS_COLORS.gridDot;
+    ctx.fill();
+    ctx.restore();
   },
 }));
 
@@ -148,8 +299,13 @@ function onMouseDown(e: Konva.KonvaEventObject<MouseEvent>) {
     stage.startDrag(); // pan bằng chuột giữa
     return;
   }
-  if (viewport.spaceHeld.value) return;
+  if (viewport.panning.value) return;
+  if (e.evt.button === 0 && (stamp.place() || drawTool.begin())) {
+    selection.clear();
+    return;
+  }
   if (e.target.findAncestor("Transformer", true)) return;
+  if (e.target.name() === CONNECTOR_HANDLE_NAME) return;
   const nodeId = nodeIdOf(e.target);
   const additive = e.evt.shiftKey || e.evt.ctrlKey || e.evt.metaKey;
   if (e.evt.button === 2) {
@@ -159,15 +315,30 @@ function onMouseDown(e: Konva.KonvaEventObject<MouseEvent>) {
   if (nodeId) {
     if (additive) toggleGroup(nodeId);
     else if (!selection.has(nodeId)) selection.select(withGroup([nodeId]));
-    else narrowOnClickId = nodeId; // click không kéo trong nhóm đang chọn => chọn riêng khối đó
+    else narrowOnClickId = nodeId;
     return;
   }
   if (!additive) selection.clear();
   marqueeTool.start(additive);
 }
 
+function onMouseMove(e: Konva.KonvaEventObject<MouseEvent>) {
+  stamp.track();
+  drawTool.update(e.evt.shiftKey);
+  marqueeTool.update();
+}
+
 function onMouseUp() {
-  if (narrowOnClickId && !transform.wasDragged()) selection.select([narrowOnClickId]);
+  // Click không kéo vào khối đang chọn: thu hẹp về khối đó. Component ghép không tách rời được,
+  // chỉ phần chữ chọn riêng được để sửa nội dung.
+  if (narrowOnClickId && !transform.wasDragged()) {
+    const node = board.nodes.value.get(narrowOnClickId);
+    selection.select(
+      canEditText(node) || !node || !groupOf(node) || freedomOf(node)
+        ? [narrowOnClickId]
+        : withGroup([narrowOnClickId])
+    );
+  }
   narrowOnClickId = null;
 }
 
@@ -191,7 +362,7 @@ function onNodeDragMove(e: Konva.KonvaEventObject<DragEvent>) {
   selectionLayerRef.value?.redraw(); // khung cụm đi theo khối đang kéo
 }
 
-function onWheel(e: Konva.KonvaEventObject<WheelEvent>) {
+function onWheel(e: WheelEvent) {
   menuPosition.value = null;
   viewport.onWheel(e);
 }
@@ -236,15 +407,66 @@ function pointInsideFrame(frame: ShapeNode, size: { width: number; height: numbe
  * Frame khóa bị bỏ qua; frame mới thì không lồng vào frame.
  */
 function activeFrame(): ShapeNode | null {
-  const frames = board.sorted.value.filter((n) => n.kind === "frame" && !n.locked).reverse();
   for (const id of selection.ids.value) {
     const node = board.nodes.value.get(id);
     if (!node) continue;
-    if (node.kind === "frame") return node.locked ? null : node;
-    const host = frames.find((f) => findContainedNodes(f, [node]).length > 0);
-    if (host) return host;
+    let unit = hierarchy.value.get(refOf(node)) ?? null;
+    while (unit && (!unit.isFrame || unit.nodes.some((part) => part.locked))) unit = unit.parent;
+    const frame = unit?.nodes.find((part) => part.kind === "frame");
+    if (frame) return frame;
   }
   return null;
+}
+
+/** Hai component đang chọn (theo thứ tự chọn) để bấm dây trong thư viện là nối luôn. */
+function selectedPair(): [string, string] | null {
+  const refs = new Set<string>();
+  for (const id of selection.ids.value) {
+    const node = board.nodes.value.get(id);
+    if (!node || isConnector(node)) return null;
+    refs.add(refOf(node));
+  }
+  const [from, to] = [...refs];
+  return refs.size === 2 ? [from, to] : null;
+}
+
+/** Dây vừa tạo: thả trúng khối thì dính vào khối, bấm khi đang chọn hai khối thì nối hai khối đó. */
+function connectOnCreate(nodes: ShapeNode[], dropped: boolean): ShapeNode[] {
+  if (nodes.length !== 1 || !isConnector(nodes[0])) return nodes;
+  const node = nodes[0];
+  const { from, to, ...rest } = readConnector(node);
+  const all = [...board.nodes.value.values()];
+  let refs = dropped ? null : selectedPair();
+  if (dropped) {
+    const { x, y, width, rotation } = node;
+    const points = endPoints({ x, y, length: width, rotation });
+    const fromRef = findTargetAt(points.from, all);
+    // Hai đầu cùng nằm trong một khối: đường kẻ trang trí bên trong khối, không phải dây nối.
+    const isInside = fromRef !== null && fromRef === findTargetAt(points.to, all);
+    refs = isInside ? ["", ""] : [fromRef ?? "", findTargetAt(points.to, all, fromRef) ?? ""];
+  }
+  if (!refs) return nodes;
+  const text = writeConnector({
+    ...rest,
+    from: { ...from, ref: refs[0] || null },
+    to: { ...to, ref: refs[1] || null },
+  });
+  const geometry = resolveGeometry({ ...node, text }, indexByRef(all));
+  return [
+    {
+      ...node,
+      text,
+      x: geometry.x,
+      y: geometry.y,
+      width: geometry.length,
+      rotation: geometry.rotation,
+    },
+  ];
+}
+
+function onEndpointMove(id: string, side: ConnectorSide) {
+  const point = getStage()?.getRelativePointerPosition();
+  if (point) connectors.dragEndpoint(id, side, point);
 }
 
 async function createBlockAt(blockId: string, point?: { x: number; y: number }) {
@@ -253,10 +475,79 @@ async function createBlockAt(blockId: string, point?: { x: number; y: number }) 
   const isFrame = block.parts.some((part) => part.kind === "frame");
   const frame = !point && !isFrame ? activeFrame() : null;
   const target = point ?? (frame ? pointInsideFrame(frame, blockSize(block)) : viewCenterWorld());
-  const nodes = buildBlockNodes(block, target, board.nodes.value.values());
+  const nodes = connectOnCreate(
+    buildBlockNodes(block, target, board.nodes.value.values()),
+    Boolean(point)
+  );
+  await insertNodes(nodes);
+}
+
+async function insertNodes(nodes: ShapeNode[]) {
   // TODO(DRA-4): contract chưa có lệnh batch; mỗi phần của element là một CreateShape.
-  for (const node of nodes) await board.dispatch({ type: "CreateShape", node });
-  selection.select(nodes.map((node) => node.id));
+  const adopted = adoptIntoFrames(nodes, board.nodes.value.values());
+  for (const node of adopted) await board.dispatch({ type: "CreateShape", node });
+  selection.select(adopted.map((node) => node.id));
+}
+
+/** Vẽ xong bằng thanh công cụ: tạo khối, rồi mở ô gõ chữ nếu là Văn bản. */
+async function createDrawn(tool: DrawToolId, start: Point, end: Point | null) {
+  if (!guard.ensureCanEdit()) return;
+  const existing = [...board.nodes.value.values()];
+  const drawn = buildDrawnNode(tool, start, end, existing);
+  if (!drawn) return;
+  const [node] = connectOnCreate([drawn], true);
+  await insertNodes([node]);
+  if (tool === "text") {
+    await nextTick();
+    textEditor.open(node.id);
+  }
+  // Khung vẽ bao quanh khối có sẵn: đưa xuống dưới để không che mất chúng.
+  const below = { ...node, zIndex: Number.NEGATIVE_INFINITY };
+  const isNested = existing.some(
+    (other) => other.kind === "frame" && findContainedNodes(other, [node]).length > 0
+  );
+  if (tool === "frame" && !isNested && findContainedNodes(below, existing).length > 0) {
+    await layerOrder.reorder("back");
+  }
+}
+
+// ---------- Hình xem trước khi đang vẽ ----------
+const previewStyle = {
+  stroke: CANVAS_COLORS.accent,
+  strokeWidth: 1.5,
+  strokeScaleEnabled: false,
+  listening: false,
+};
+const previewShape = computed(() => {
+  const preview = drawTool.preview.value;
+  if (!preview) return null;
+  if (preview.type === "line") {
+    return { is: "v-line", config: { ...previewStyle, points: preview.points } };
+  }
+  const { x, y, width, height } = preview;
+  const style = { ...previewStyle, fill: CANVAS_COLORS.accentFill };
+  if (preview.type === "ellipse") {
+    const radius = { radiusX: width / 2, radiusY: height / 2 };
+    return {
+      is: "v-ellipse",
+      config: { ...style, ...radius, x: x + width / 2, y: y + height / 2 },
+    };
+  }
+  return { is: "v-rect", config: { ...style, x, y, width, height } };
+});
+/** Khối sẽ dính vào đầu đường đang vẽ. */
+const drawSnapBounds = computed(() => {
+  const draft = drawTool.draft.value;
+  if (!draft || !isLineTool(draft.tool)) return null;
+  const nodes = [...board.nodes.value.values()];
+  const ref = findTargetAt(draft.end, nodes);
+  if (!ref || ref === findTargetAt(draft.start, nodes)) return null;
+  return targetBounds(ref, nodes);
+});
+
+function zoomToFit() {
+  if (contentBounds.value) viewport.fitTo(contentBounds.value);
+  else viewport.resetView();
 }
 
 function toWorld(clientX: number, clientY: number) {
@@ -281,30 +572,71 @@ function onDrop(e: DragEvent) {
 // ---------- Hành động (menu + phím tắt) ----------
 async function removeSelected() {
   if (!guard.ensureCanEdit()) return;
+  selectWhole();
   const ids = selection.ids.value.filter((id) => board.nodes.value.get(id)?.locked === false);
   if (ids.length === 0) return;
   await board.dispatch({ type: "DeleteShapes", ids });
   selection.clear();
 }
 
+/**
+ * Sao chép, xóa, đổi lớp áp dụng cho cả component, kể cả khi đang chọn riêng phần chữ, kèm những khối
+ * nằm trong nó. Xóa hay chép Frame thì không kèm (giữ như trước), trừ khi đổi lớp.
+ */
+function selectWhole(withFrameContent = false) {
+  const ids = withGroup(selection.ids.value);
+  const isFramePart = (id: string) => {
+    const node = board.nodes.value.get(id);
+    return Boolean(node && hierarchy.value.get(refOf(node))?.isFrame);
+  };
+  const holders = ids.filter((id) => withFrameContent || !isFramePart(id));
+  selection.select([...new Set([...ids, ...withFollowers(holders, board.nodes.value)])]);
+}
+
+function reorder(direction: Parameters<typeof layerOrder.reorder>[0]) {
+  const before = selection.ids.value;
+  selectWhole(true);
+  void layerOrder.reorder(direction);
+  selection.select(before);
+}
+
 const actions = {
-  copy: () => clipboard.copy(),
+  copy: () => {
+    const before = selection.ids.value;
+    selectWhole();
+    clipboard.copy();
+    selection.select(before);
+  },
   paste: () => void clipboard.paste(),
-  duplicate: () => void clipboard.duplicate(),
+  duplicate: () => {
+    selectWhole();
+    void clipboard.duplicate();
+  },
   remove: () => void removeSelected(),
-  forward: () => void layerOrder.reorder("forward"),
-  backward: () => void layerOrder.reorder("backward"),
-  toFront: () => void layerOrder.reorder("front"),
-  toBack: () => void layerOrder.reorder("back"),
+  forward: () => reorder("forward"),
+  backward: () => reorder("backward"),
+  toFront: () => reorder("front"),
+  toBack: () => reorder("back"),
 };
 
+const keyPan = useKeyPan(viewport.scrollBy);
 useShortcuts({
   ...actions,
   paste: () => void actions.paste(),
   duplicate: () => void actions.duplicate(),
   escape: () => {
-    if (!transform.cancelDrag()) selection.clear();
+    if (
+      stamp.cancel() ||
+      drawTool.escape() ||
+      connectors.cancelEndpoint() ||
+      transform.cancelDrag()
+    )
+      return;
+    selection.clear();
   },
+  selectTool,
+  selectSlot,
+  isImeBackspace: keyPan.isImeBackspace,
 });
 
 // ---------- Context menu ----------
@@ -365,10 +697,24 @@ function onMenuAction(id: string) {
 }
 
 const stageConfig = computed(() => ({ width: size.value.width, height: size.value.height }));
-const draggableNodes = computed(() => props.canEdit && !viewport.spaceHeld.value);
+const draggableNodes = computed(
+  () => props.canEdit && isSelecting.value && !viewport.panning.value
+);
+
+const { layers, selectLayer, setLayerFlags, moveLayer } = useLayers({
+  board,
+  selection,
+  connectors,
+  ensureCanEdit: guard.ensureCanEdit,
+  notify: guard.notify,
+});
 
 defineExpose({
   createBlockAt,
+  layers,
+  selectLayer,
+  setLayerFlags,
+  moveLayer,
   zoomIn: viewport.zoomIn,
   zoomOut: viewport.zoomOut,
   zoomTo: viewport.zoomTo,
@@ -379,16 +725,28 @@ defineExpose({
 </script>
 
 <template>
-  <div ref="containerRef" class="canvas-host" @dragover="onDragOver" @drop="onDrop">
+  <div
+    ref="containerRef"
+    class="canvas-host"
+    :class="{
+      'is-drawing':
+        (isDrawTool(drawTool.tool.value) || stamp.block.value) && !viewport.panning.value,
+    }"
+    @dragover="onDragOver"
+    @drop="onDrop"
+    @wheel="onWheel"
+  >
     <p v-if="errorMessage" role="alert" class="canvas-error">{{ errorMessage }}</p>
     <v-stage
       v-if="size.width > 0 && size.height > 0"
       ref="stageRef"
       :config="stageConfig"
-      @wheel="onWheel"
       @mousedown="onMouseDown"
-      @mousemove="marqueeTool.update"
+      @mousemove="onMouseMove"
       @mouseup="onMouseUp"
+      @mouseleave="stamp.leave"
+      @dblclick="onDoubleClick"
+      @dbltap="onDoubleClick"
       @dragmove="onStageDragMove"
       @dragend="onStageDragEnd"
       @contextmenu="onContextMenu"
@@ -402,26 +760,63 @@ defineExpose({
         @dragmove="onNodeDragMove"
         @dragend="transform.onDragEnd"
       >
-        <NodeView
-          v-for="node in board.sorted.value"
-          :key="node.id"
-          :node="node"
-          :draggable="draggableNodes"
-        />
+        <template v-for="node in board.sorted.value" :key="node.id">
+          <ConnectorView
+            v-if="connectors.geometries.value.get(node.id)"
+            :node="node"
+            :geometry="connectors.geometries.value.get(node.id)!"
+            :draggable="draggableNodes"
+            :editing-field="editingFieldOf(node.id)"
+          />
+          <NodeView
+            v-else
+            :node="node"
+            :clip-func="clipFuncs.get(node.id)"
+            :draggable="draggableNodes"
+            :editing-field="editingFieldOf(node.id)"
+          />
+        </template>
       </v-layer>
       <SelectionLayer
         ref="selectionLayerRef"
-        :ids="selection.ids.value"
+        :ids="textEditor.editing.value ? [] : selection.ids.value"
         :nodes="board.nodes.value"
-        :can-edit="canEdit"
+        :can-edit="canEdit && isSelecting"
+        :handles="textEditor.editing.value || !isSelecting ? [] : connectors.handles.value"
+        :snap-bounds="connectors.snapBounds.value ?? drawSnapBounds"
         :marquee="marqueeTool.marquee.value"
         :resolve-node="nodeById"
         :get-scale="() => getStage()?.scaleX() ?? 1"
         @transformend="transform.onTransformEnd"
+        @endpoint-move="onEndpointMove"
+        @endpoint-drop="connectors.dropEndpoint"
       />
+      <v-layer :config="{ listening: false }">
+        <component :is="previewShape.is" v-if="previewShape" :config="previewShape.config" />
+        <StampGhost :ghost="stamp.ghost" />
+      </v-layer>
       <!-- Layer awareness (con trỏ/ghost của peer) để trống: MockAdapter chưa có publishEphemeral. -->
       <v-layer :config="{ listening: false }" />
     </v-stage>
+    <template v-if="viewport.scrollAxes.value">
+      <CanvasScrollbar
+        orientation="horizontal"
+        :axis="viewport.scrollAxes.value.x"
+        @scroll="viewport.scrollTo('x', $event)"
+      />
+      <CanvasScrollbar
+        orientation="vertical"
+        :axis="viewport.scrollAxes.value.y"
+        @scroll="viewport.scrollTo('y', $event)"
+      />
+    </template>
+    <TextEditorOverlay
+      v-if="textEditor.editing.value"
+      :key="`${textEditor.editing.value.nodeId}-${textEditor.editing.value.fieldIndex}`"
+      :state="textEditor.editing.value"
+      :commit="textEditor.commit"
+      @cancel="textEditor.cancel"
+    />
     <CanvasContextMenu
       v-if="menuPosition"
       :x="menuPosition.x"
@@ -430,15 +825,25 @@ defineExpose({
       @action="onMenuAction"
       @close="menuPosition = null"
     />
-    <!-- TODO(DRA-4): Thư Lâm sẽ thêm ô Grid trong Inspector; nút này dùng chung cờ gridVisible. -->
-    <button
-      type="button"
-      class="canvas-grid-toggle"
-      :aria-pressed="viewport.gridVisible.value"
-      @click="viewport.gridVisible.value = !viewport.gridVisible.value"
-    >
-      Lưới: {{ viewport.gridVisible.value ? "Bật" : "Tắt" }}
-    </button>
+    <QuickBar
+      :blocks="quickBar.blocks.value"
+      :active-id="stamp.block.value?.id ?? null"
+      :collapsed="quickBar.collapsed.value"
+      @select="selectSlot"
+      @assign="quickBar.assign"
+      @remove="quickBar.remove"
+      @toggle-collapsed="quickBar.toggleCollapsed"
+    />
+    <CanvasToolbar
+      :tool="stamp.block.value ? null : drawTool.tool.value"
+      :scale="viewport.scale.value"
+      :can-edit="canEdit"
+      @select-tool="selectTool"
+      @zoom-in="viewport.zoomIn"
+      @zoom-out="viewport.zoomOut"
+      @zoom-to="viewport.zoomTo"
+      @zoom-fit="zoomToFit"
+    />
     <div v-if="guard.toast.value" class="canvas-toast" role="status">{{ guard.toast.value }}</div>
   </div>
 </template>
@@ -452,29 +857,18 @@ defineExpose({
   overflow: hidden;
   background: v-bind("CANVAS_COLORS.background");
 }
+.canvas-host.is-drawing :deep(canvas) {
+  cursor: crosshair;
+}
 .canvas-error {
   position: absolute;
   z-index: 1;
   margin: 8px;
   color: v-bind("CANVAS_COLORS.danger");
 }
-.canvas-grid-toggle {
-  position: absolute;
-  left: 12px;
-  bottom: 12px;
-  padding: 4px 10px;
-  border: 1px solid #e4e4e7;
-  border-radius: 6px;
-  background: #fff;
-  color: #18181b;
-  font:
-    12px system-ui,
-    sans-serif;
-  cursor: pointer;
-}
 .canvas-toast {
   position: absolute;
-  bottom: 16px;
+  bottom: 80px; /* trên thanh công cụ */
   left: 50%;
   transform: translateX(-50%);
   padding: 8px 14px;

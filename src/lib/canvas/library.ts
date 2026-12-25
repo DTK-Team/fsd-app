@@ -1,10 +1,25 @@
 import { LAYOUT_BLOCKS, SHAPE_BLOCKS, TEXT_BLOCKS } from "./blocks/basic";
+import {
+  ATTRIBUTE_BLOCKS,
+  CARDINALITY_BLOCKS,
+  CDM_RELATION_BLOCKS,
+  CDM_SAMPLE_BLOCKS,
+  ENTITY_BLOCKS,
+} from "./blocks/cdm";
 import { CONTENT_BLOCKS } from "./blocks/content";
 import { CONTROL_BLOCKS } from "./blocks/controls";
 import { COMPOSITE_BLOCKS, DATA_BLOCKS } from "./blocks/data";
 import { ICON_NAMES, ICONS } from "./blocks/icons";
 import { NAVIGATION_BLOCKS } from "./blocks/navigation";
 import { icon, preset, type BlockPreset } from "./blocks/parts";
+import {
+  ACTOR_BLOCKS,
+  NOTE_BLOCK,
+  NOTE_LINK_BLOCK,
+  USE_CASE_BLOCKS,
+  USE_CASE_RELATION_BLOCKS,
+  USE_CASE_SAMPLE_BLOCKS,
+} from "./blocks/usecase";
 
 export type LibraryId = "wireframe" | "usecase" | "cdm";
 export type CategoryId =
@@ -17,7 +32,15 @@ export type CategoryId =
   | "content"
   | "data"
   | "blocks"
-  | "icons";
+  | "icons"
+  | "actors"
+  | "use-cases"
+  | "entities"
+  | "attributes"
+  | "relations"
+  | "cardinality"
+  | "notes"
+  | "samples";
 
 export interface LibraryCategory {
   id: CategoryId;
@@ -75,14 +98,61 @@ const WIREFRAME_CATEGORIES: readonly LibraryCategory[] = [
   { id: "icons", label: "Icon", blocks: ICON_BLOCKS },
 ];
 
-/** Usecase và CDM chưa có danh mục: contract v1 chưa có loại khối phù hợp. */
-export const BLOCK_LIBRARIES: readonly BlockLibrary[] = [
-  { id: "wireframe", label: "Wireframe", categories: WIREFRAME_CATEGORIES },
-  { id: "usecase", label: "Usecase", categories: [] },
-  { id: "cdm", label: "CDM", categories: [] },
+const NOTE_BLOCKS = [NOTE_BLOCK, NOTE_LINK_BLOCK, ...byId(TEXT_BLOCKS, ["text", "label"])];
+
+const USE_CASE_COMMON_IDS = [
+  ...["uc-actor", "uc-use-case", "uc-boundary", "uc-association"],
+  ...["uc-include", "uc-extend", "uc-generalization", "uml-note"],
+];
+const USE_CASE_ALL = [
+  ...ACTOR_BLOCKS,
+  ...USE_CASE_BLOCKS,
+  ...USE_CASE_RELATION_BLOCKS,
+  ...USE_CASE_SAMPLE_BLOCKS,
+  ...NOTE_BLOCKS,
 ];
 
-const BLOCK_BY_ID = new Map(ALL_BLOCKS.map((block) => [block.id, block]));
+const USE_CASE_CATEGORIES: readonly LibraryCategory[] = [
+  { id: "common", label: "Phổ biến", blocks: byId(USE_CASE_ALL, USE_CASE_COMMON_IDS) },
+  { id: "actors", label: "Tác nhân", blocks: ACTOR_BLOCKS },
+  { id: "use-cases", label: "Use case", blocks: USE_CASE_BLOCKS },
+  { id: "relations", label: "Quan hệ", blocks: USE_CASE_RELATION_BLOCKS },
+  { id: "notes", label: "Ghi chú", blocks: NOTE_BLOCKS },
+  { id: "samples", label: "Mẫu có sẵn", blocks: USE_CASE_SAMPLE_BLOCKS },
+];
+
+const CDM_COMMON_IDS = [
+  ...["cdm-entity", "cdm-entity-simple", "cdm-one-one", "cdm-one-many", "cdm-many-many"],
+  ...["cdm-association", "cdm-inheritance", "cdm-identifier-row", "cdm-attribute-row", "uml-note"],
+];
+const CDM_ALL = [
+  ...ENTITY_BLOCKS,
+  ...ATTRIBUTE_BLOCKS,
+  ...CDM_RELATION_BLOCKS,
+  ...CARDINALITY_BLOCKS,
+  ...CDM_SAMPLE_BLOCKS,
+  ...NOTE_BLOCKS,
+];
+
+const CDM_CATEGORIES: readonly LibraryCategory[] = [
+  { id: "common", label: "Phổ biến", blocks: byId(CDM_ALL, CDM_COMMON_IDS) },
+  { id: "entities", label: "Thực thể", blocks: ENTITY_BLOCKS },
+  { id: "attributes", label: "Thuộc tính", blocks: ATTRIBUTE_BLOCKS },
+  { id: "relations", label: "Quan hệ", blocks: CDM_RELATION_BLOCKS },
+  { id: "cardinality", label: "Bản số", blocks: CARDINALITY_BLOCKS },
+  { id: "notes", label: "Ghi chú", blocks: NOTE_BLOCKS },
+  { id: "samples", label: "Mẫu có sẵn", blocks: CDM_SAMPLE_BLOCKS },
+];
+
+export const BLOCK_LIBRARIES: readonly BlockLibrary[] = [
+  { id: "wireframe", label: "Wireframe", categories: WIREFRAME_CATEGORIES },
+  { id: "usecase", label: "Usecase", categories: USE_CASE_CATEGORIES },
+  { id: "cdm", label: "CDM", categories: CDM_CATEGORIES },
+];
+
+const BLOCK_BY_ID = new Map(
+  [...ALL_BLOCKS, ...USE_CASE_ALL, ...CDM_ALL].map((block) => [block.id, block])
+);
 export const getBlock = (id: string) => BLOCK_BY_ID.get(id);
 
 /** Bỏ dấu và chữ hoa để gõ "nut bam" vẫn tìm thấy "Nút bấm". */

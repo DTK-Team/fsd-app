@@ -8,9 +8,17 @@ import {
   notifyMissingAssets,
   resolveAccessRoleLabel,
 } from "../lib/fsdArchiveUi";
+import {
+  createSheetView,
+  loadActiveSheet,
+  MAIN_SHEET_ID,
+  saveActiveSheet,
+} from "../lib/canvas/sheets";
 import CanvasStage from "../components/canvas/CanvasStage.vue";
-import AppTopbar, { type EditorDocTab } from "../components/layout/AppTopbar.vue";
+import SheetTabs from "../components/canvas/SheetTabs.vue";
+import AppTopbar from "../components/layout/AppTopbar.vue";
 import LeftSidebar from "../components/layout/LeftSidebar.vue";
+import LayersPanel from "../components/layout/LayersPanel.vue";
 import RightSidebar from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
 import CreateBoardDialog from "../components/dialogs/CreateBoardDialog.vue";
@@ -40,7 +48,7 @@ let unsubscribeEphemeral: (() => void) | null = null;
 let lastCursorSentAt = 0;
 const CURSOR_THROTTLE_MS = 50;
 
-const tabs = ref<EditorDocTab[]>([
+const tabs = ref<{ id: string; title: string; dirty: boolean }[]>([
   { id: props.board.id, title: formatDocTitle(props.board.title), dirty: false },
 ]);
 const activeTabId = ref(props.board.id);
@@ -53,8 +61,28 @@ const activeBoardTitle = computed(
   () => activeTab.value?.title ?? formatDocTitle(props.board.title)
 );
 
+// ---------- Sheet ----------
+const activeSheetId = ref(loadActiveSheet(props.board.id));
+const sheetAdapter = computed(() => createSheetView(props.adapter, activeSheetId.value));
+/** Mỗi sheet một canvas riêng; sheet đầu giữ khóa cũ để không mất góc nhìn đã lưu. */
+const sheetKey = computed(() =>
+  activeSheetId.value === MAIN_SHEET_ID
+    ? activeBoardId.value
+    : `${activeBoardId.value}/${activeSheetId.value}`
+);
+watch(activeBoardId, (boardId) => (activeSheetId.value = loadActiveSheet(boardId)), {
+  flush: "sync",
+});
+
+function handleSelectSheet(sheetId: string) {
+  if (sheetId === activeSheetId.value) return;
+  selectedIds.value = [];
+  activeSheetId.value = sheetId;
+  saveActiveSheet(activeBoardId.value, sheetId);
+}
+
 const showCreateModal = ref(false);
-const gridVisible = computed(() => canvas.value?.gridVisible ?? true);
+const gridVisible = computed(() => canvas.value?.gridVisible ?? false);
 
 watch(
   () => props.board.id,
@@ -118,43 +146,6 @@ async function syncBoardAccessOnOpen(boardId: string): Promise<void> {
   } catch {
     canEdit.value = true;
   }
-}
-
-function handleSelectTab(tabId: string) {
-  if (tabId === activeTabId.value) return;
-  activeTabId.value = tabId;
-  selectedIds.value = [];
-}
-
-function handleCloseTab(tabId: string) {
-  const idx = tabs.value.findIndex((t) => t.id === tabId);
-  if (idx === -1) return;
-  const remaining = tabs.value.filter((t) => t.id !== tabId);
-  if (remaining.length === 0) {
-    emit("go-home");
-    return;
-  }
-  tabs.value = remaining;
-  if (activeTabId.value === tabId) {
-    const next = remaining[Math.min(idx, remaining.length - 1)];
-    activeTabId.value = next.id;
-    selectedIds.value = [];
-  }
-}
-
-function handleNewTab() {
-  if (!canEdit.value) return;
-  const existingNames = new Set(tabs.value.map((t) => t.title.toLowerCase()));
-  let title = "Untitled.fsd";
-  let n = 2;
-  while (existingNames.has(title.toLowerCase())) {
-    title = `Untitled-${n}.fsd`;
-    n += 1;
-  }
-  const id = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
-  tabs.value = [...tabs.value, { id, title, dirty: false }];
-  activeTabId.value = id;
-  selectedIds.value = [];
 }
 
 function handleCreateNewBoard() {
@@ -234,17 +225,14 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
     <AppTopbar
-      :tabs="tabs"
-      :active-tab-id="activeTabId"
+      :title="activeBoardTitle"
+      :dirty="activeTab?.dirty"
       :left-collapsed="leftCollapsed"
       :right-collapsed="rightCollapsed"
       :can-edit="canEdit"
       @go-home="emit('go-home')"
       @toggle-left="leftCollapsed = !leftCollapsed"
       @toggle-right="rightCollapsed = !rightCollapsed"
-      @select-tab="handleSelectTab"
-      @close-tab="handleCloseTab"
-      @new-tab="handleNewTab"
       @share="handleShare"
       @export="handleExport"
     />
@@ -253,16 +241,26 @@ onBeforeUnmount(() => {
       <LeftSidebar :collapsed="leftCollapsed" :can-edit="canEdit" @add-block="handleAddBlock" />
 
       <main
-        class="min-w-0 flex-1 overflow-hidden bg-[var(--bg-canvas)]"
+        class="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
         @pointermove="handlePointerMove"
       >
         <CanvasStage
           ref="canvas"
+          :key="sheetKey"
+          class="flex-1"
+          :adapter="sheetAdapter"
+          :board-id="activeBoardId"
+          :view-key="sheetKey"
+          :can-edit="canEdit"
+          @selection-change="selectedIds = $event"
+        />
+        <SheetTabs
           :key="activeBoardId"
           :adapter="adapter"
           :board-id="activeBoardId"
+          :active-id="activeSheetId"
           :can-edit="canEdit"
-          @selection-change="selectedIds = $event"
+          @select="handleSelectSheet"
         />
       </main>
 
@@ -273,8 +271,21 @@ onBeforeUnmount(() => {
         :grid-visible="gridVisible"
         @toggle-grid="handleToggleGrid"
       >
+        <template #layers>
+          <LayersPanel
+            v-if="canvas"
+            :key="sheetKey"
+            :layers="canvas.layers"
+            :selected-ids="selectedIds"
+            :can-edit="canEdit"
+            @select="canvas.selectLayer"
+            @set-flags="canvas.setLayerFlags"
+            @move="canvas.moveLayer"
+          />
+        </template>
         <PropertiesPanel
-          :adapter="adapter"
+          :key="sheetKey"
+          :adapter="sheetAdapter"
           :board-id="activeBoardId"
           :selected-ids="selectedIds"
           :can-edit="canEdit"
