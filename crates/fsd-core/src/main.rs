@@ -134,6 +134,7 @@ async fn main() -> Result<()> {
         peer_id: my_peer_id.to_string(),
         display_name: display_name.to_string(),
         color: color.to_string(),
+        in_editor: true,
     };
 
     // open_room tự nạp snapshot cũ từ core_dir/room(s)/<topic_id>.fsd nếu có

@@ -76,6 +76,7 @@ pub struct P2pRoomEntry {
 #[derive(Clone, Default)]
 pub struct P2pRoomState {
     pub rooms_by_board: Arc<RwLock<HashMap<String, P2pRoomEntry>>>,
+    pub active_boards: Arc<RwLock<std::collections::HashSet<String>>>,
     pub core: Arc<RwLock<Option<Arc<FSDCore>>>>,
     pub store_path: Arc<RwLock<Option<PathBuf>>>,
 }
@@ -115,6 +116,7 @@ impl P2pRoomState {
         let loaded = load_persisted_rooms(&store_path);
         Self {
             rooms_by_board: Arc::new(RwLock::new(loaded)),
+            active_boards: Arc::new(RwLock::new(std::collections::HashSet::new())),
             core: Arc::new(RwLock::new(None)),
             store_path: Arc::new(RwLock::new(Some(store_path))),
         }
@@ -142,11 +144,61 @@ impl P2pRoomState {
             .ok_or_else(|| "P2P engine đang khởi tạo, vui lòng thử lại sau vài giây.".to_string())
     }
 
+    pub async fn remove_board_room(&self, board_id: &str) -> Option<P2pRoomEntry> {
+        let (removed, still_referenced) = {
+            let mut guard = self.rooms_by_board.write().await;
+            let removed = guard.remove(board_id);
+            let still_referenced = removed.as_ref().is_some_and(|entry| {
+                let target_hex = entry.topic_hex.to_ascii_lowercase();
+                guard
+                    .values()
+                    .any(|other| other.topic_hex.to_ascii_lowercase() == target_hex)
+            });
+            (removed, still_referenced)
+        };
+        if let Some(ref entry) = removed {
+            if !still_referenced {
+                if let Some(core) = self.core.read().await.clone() {
+                    if let Ok(topic_id) = FSDCore::parse_topic_id_hex(&entry.topic_hex) {
+                        core.delete_room(&topic_id).await;
+                    }
+                }
+            }
+            self.persist_rooms().await;
+        }
+        removed
+    }
+
+    pub async fn prune_missing_boards(&self, app_state: &AppState) -> bool {
+        let board_ids: Vec<String> = {
+            let guard = self.rooms_by_board.read().await;
+            guard.keys().cloned().collect()
+        };
+        let mut stale_board_ids = Vec::new();
+        for board_id in board_ids {
+            if !app_state.board_exists(&board_id).await {
+                stale_board_ids.push(board_id);
+            }
+        }
+        if stale_board_ids.is_empty() {
+            return false;
+        }
+        let mut removed_any = false;
+        let mut guard = self.rooms_by_board.write().await;
+        for board_id in stale_board_ids {
+            if guard.remove(&board_id).is_some() {
+                removed_any = true;
+            }
+        }
+        removed_any
+    }
+
     pub async fn restore_persisted_rooms(&self, app: tauri::AppHandle, app_state: AppState) {
         let Some(core) = self.core.read().await.clone() else {
             return;
         };
         let my_id = core.endpoint.id().to_string();
+        let mut changed_any = self.prune_missing_boards(&app_state).await;
         let saved: Vec<(String, P2pRoomEntry)> = {
             let guard = self.rooms_by_board.read().await;
             guard
@@ -154,11 +206,7 @@ impl P2pRoomState {
                 .map(|(board_id, entry)| (board_id.clone(), entry.clone()))
                 .collect()
         };
-        if saved.is_empty() {
-            return;
-        }
 
-        let mut changed_any = false;
         for (board_id, entry) in saved {
             let Ok(topic_id) = FSDCore::parse_topic_id_hex(&entry.topic_hex) else {
                 eprintln!("[p2p] bỏ qua phòng lưu lỗi topic_hex ({board_id})");
@@ -176,18 +224,25 @@ impl P2pRoomState {
                 .map(|p| normalize_display_name(Some(p.display_name.clone())))
                 .unwrap_or_else(|| "You".to_string());
             let (event_tx, event_rx) = mpsc::unbounded_channel();
+            let initial_in_editor = self.active_boards.read().await.contains(&board_id);
             if let Err(err) = core
                 .reopen_room(
                     topic_id,
                     Some(&entry.join_code),
                     &known_peer_ids,
-                    local_presence(my_id.clone(), &display_name),
+                    local_presence(my_id.clone(), &display_name, initial_in_editor),
                     event_tx,
                 )
                 .await
             {
                 eprintln!("[p2p] khôi phục phòng thất bại ({board_id}): {err}");
                 continue;
+            }
+            let current_in_editor = self.active_boards.read().await.contains(&board_id);
+            if current_in_editor != initial_in_editor {
+                let _ = core
+                    .set_presence_in_editor(&topic_id, current_in_editor, Some(&display_name))
+                    .await;
             }
 
             let all_roles = core.get_all_peer_roles(&topic_id).await;
@@ -210,6 +265,18 @@ impl P2pRoomState {
             };
             let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &share_state);
             spawn_core_event_forwarder(app.clone(), self.clone(), app_state.clone(), event_rx);
+        }
+
+        let keep_topic_hexes: std::collections::HashSet<String> = {
+            let guard = self.rooms_by_board.read().await;
+            guard
+                .values()
+                .map(|entry| entry.topic_hex.to_ascii_lowercase())
+                .collect()
+        };
+        let pruned = core.prune_orphan_room_snapshots(&keep_topic_hexes).await;
+        if pruned > 0 {
+            println!("[p2p] đã dọn {pruned} snapshot phòng mồ côi trong p2p/rooms");
         }
 
         if changed_any {
@@ -298,11 +365,12 @@ fn resolve_delta_route(
     None
 }
 
-fn local_presence(peer_id: String, display_name: &str) -> PeerPresence {
+fn local_presence(peer_id: String, display_name: &str, in_editor: bool) -> PeerPresence {
     PeerPresence {
         peer_id,
         display_name: display_name.to_string(),
         color: "#18181b".to_string(),
+        in_editor,
     }
 }
 
@@ -669,7 +737,7 @@ pub fn spawn_core_event_forwarder(
                                 peer_id: presence.peer_id.clone(),
                                 display_name: clean_name.clone(),
                                 role: role_from_doc,
-                                online: true,
+                                online: presence.in_editor,
                             });
                         if is_new || peer_entry.display_name != clean_name {
                             peer_entry.display_name = clean_name.clone();
@@ -678,7 +746,7 @@ pub fn spawn_core_event_forwarder(
                         if is_new {
                             peer_entry.role = role_from_doc;
                         }
-                        peer_entry.online = true;
+                        peer_entry.online = presence.in_editor;
                     })
                     .await;
                     if should_persist {
@@ -697,13 +765,13 @@ pub fn spawn_core_event_forwarder(
                         if !entry.peers.contains_key(&id) {
                             should_persist = true;
                         }
-                        let peer_entry = entry.peers.entry(id.clone()).or_insert(RoomPeerPresence {
+                        // Chỉ đánh dấu online khi nhận được gói Presence có in_editor = true
+                        entry.peers.entry(id.clone()).or_insert(RoomPeerPresence {
                             peer_id: id.clone(),
                             display_name: id.clone(),
                             role: role_from_doc,
-                            online: true,
+                            online: false,
                         });
-                        peer_entry.online = true;
                     })
                     .await;
                     if should_persist {
@@ -847,9 +915,13 @@ pub async fn create_p2p_invite(
     }
     let core = room_state.require_core().await?;
     let local_peer_id = core.endpoint.id().to_string();
+    let in_editor = room_state.active_boards.read().await.contains(&board_id);
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let topic_id = core
-        .create_room(local_presence(local_peer_id.clone(), &owner_name), event_tx)
+        .create_room(
+            local_presence(local_peer_id.clone(), &owner_name, in_editor),
+            event_tx,
+        )
         .await
         .map_err(|e| e.to_string())?;
     let join_code = core
@@ -1086,12 +1158,13 @@ pub async fn join_p2p_room(
 
     let core = room_state.require_core().await?;
     let local_peer_id = core.endpoint.id().to_string();
+    let in_editor = room_state.active_boards.read().await.contains(&board_id);
     let (event_tx, event_rx) = mpsc::unbounded_channel();
     let topic_id = core
         .join_room_by_invite(
             trimmed,
             None,
-            local_presence(local_peer_id.clone(), &peer_name),
+            local_presence(local_peer_id.clone(), &peer_name, in_editor),
             event_tx,
         )
         .await
@@ -1166,6 +1239,45 @@ pub async fn get_p2p_room_state(
 }
 
 #[tauri::command]
+pub async fn set_p2p_room_active(
+    room_state: tauri::State<'_, P2pRoomState>,
+    board_id: String,
+    active: bool,
+    display_name: Option<String>,
+) -> Result<(), String> {
+    {
+        let mut active_boards = room_state.active_boards.write().await;
+        if active {
+            active_boards.insert(board_id.clone());
+        } else {
+            active_boards.remove(&board_id);
+        }
+    }
+    let Some(topic_hex) = room_state
+        .rooms_by_board
+        .read()
+        .await
+        .get(&board_id)
+        .map(|e| e.topic_hex.clone())
+    else {
+        return Ok(());
+    };
+    let Some(core) = room_state.core.read().await.clone() else {
+        return Ok(());
+    };
+    let Ok(topic_id) = FSDCore::parse_topic_id_hex(&topic_hex) else {
+        return Ok(());
+    };
+    if let Err(err) = core
+        .set_presence_in_editor(&topic_id, active, display_name.as_deref())
+        .await
+    {
+        eprintln!("[p2p] cập nhật trạng thái hiện diện thất bại ({board_id}): {err}");
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub async fn set_p2p_peer_role(
     app: tauri::AppHandle,
     room_state: tauri::State<'_, P2pRoomState>,
@@ -1222,15 +1334,7 @@ pub async fn close_p2p_room(
     room_state: tauri::State<'_, P2pRoomState>,
     board_id: String,
 ) -> Result<RoomShareState, String> {
-    let removed = room_state.rooms_by_board.write().await.remove(&board_id);
-    if let Some(entry) = removed {
-        if let Some(core) = room_state.core.read().await.clone() {
-            if let Ok(topic_id) = FSDCore::parse_topic_id_hex(&entry.topic_hex) {
-                core.close_room(&topic_id).await;
-            }
-        }
-    }
-    room_state.persist_rooms().await;
+    room_state.remove_board_room(&board_id).await;
     let state = build_share_state(&board_id, None);
     let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
     Ok(state)
@@ -1455,6 +1559,76 @@ mod tests {
         assert_eq!(entry.peers["guest-1"].role, BoardAccessRole::CanView);
 
         drop(guard);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn remove_board_room_and_prune_missing_boards_sync_disk() {
+        let dir = std::env::temp_dir().join(format!(
+            "fsd-p2p-sync-clean-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let app_state = AppState::new(dir.clone());
+        let room_state = P2pRoomState::with_data_root(&dir);
+        let core_dir = dir.join("p2p");
+        let key = FSDCore::load_or_create_secret_key(&core_dir).unwrap();
+        let core = Arc::new(FSDCore::init(Some(key), core_dir.clone()).await.unwrap());
+        room_state.set_core(core.clone()).await;
+
+        let shared_hex = "cc".repeat(32);
+        let solo_hex = "dd".repeat(32);
+        let make_entry = |hex: &str| P2pRoomEntry {
+            topic_hex: hex.to_string(),
+            join_code: "fsd-invite:test".to_string(),
+            local_peer_id: core.endpoint.id().to_string(),
+            local_role: BoardAccessRole::CanEdit,
+            peers: HashMap::new(),
+            board_title: None,
+            use_remote_title: false,
+            tabs: None,
+        };
+
+        std::fs::create_dir_all(dir.join("boards").join("keep-board")).unwrap();
+        std::fs::create_dir_all(core_dir.join("rooms")).unwrap();
+        let shared_snap = core_dir.join("rooms").join(format!("{shared_hex}.fsd"));
+        let solo_snap = core_dir.join("rooms").join(format!("{solo_hex}.fsd"));
+        std::fs::write(&shared_snap, b"shared").unwrap();
+        std::fs::write(&solo_snap, b"solo").unwrap();
+
+        {
+            let mut guard = room_state.rooms_by_board.write().await;
+            guard.insert("keep-board".to_string(), make_entry(&shared_hex));
+            guard.insert("dup-board".to_string(), make_entry(&shared_hex));
+            guard.insert("gone-board".to_string(), make_entry(&solo_hex));
+        }
+        room_state.persist_rooms().await;
+
+        // Xóa dup-board: còn keep-board dùng chung shared_hex nên không xóa snapshot
+        room_state.remove_board_room("dup-board").await;
+        assert!(shared_snap.exists());
+
+        // prune_missing_boards phải gỡ gone-board (không tồn tại trong boards/)
+        assert!(room_state.prune_missing_boards(&app_state).await);
+        assert!(room_state.rooms_by_board.read().await.contains_key("keep-board"));
+        assert!(!room_state.rooms_by_board.read().await.contains_key("gone-board"));
+
+        // Xóa keep-board (board cuối cùng giữ shared_hex) -> xóa luôn shared_snap và cập nhật p2p-rooms.json
+        room_state.remove_board_room("keep-board").await;
+        assert!(!shared_snap.exists());
+        let reloaded = P2pRoomState::with_data_root(&dir);
+        assert!(reloaded.rooms_by_board.read().await.is_empty());
+
+        // Dọn nốt solo_snap mồ côi
+        let pruned = core
+            .prune_orphan_room_snapshots(&std::collections::HashSet::new())
+            .await;
+        assert_eq!(pruned, 1);
+        assert!(!solo_snap.exists());
+
+        core.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -12,7 +12,8 @@ pub use commands::fsd::{
 };
 pub use commands::p2p::{
     close_p2p_room, create_p2p_invite, get_p2p_room_state, join_p2p_room, set_p2p_peer_role,
-    sync_p2p_tabs, update_p2p_cursor, P2pRoomState, RoomPeerPresence, RoomShareState, RoomTabMeta,
+    set_p2p_room_active, sync_p2p_tabs, update_p2p_cursor, P2pRoomState, RoomPeerPresence,
+    RoomShareState, RoomTabMeta,
 };
 
 pub fn list_boards_impl(state: &AppState) -> Result<Vec<fsd_contract::BoardMeta>, String> {
@@ -67,8 +68,16 @@ fn rename_board(
 }
 
 #[tauri::command]
-fn delete_board(state: tauri::State<'_, AppState>, board_id: String) -> Result<(), String> {
-    state.delete_board_sync(&board_id)
+async fn delete_board(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+) -> Result<(), String> {
+    state.delete_board_sync(&board_id)?;
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.remove_board_room(&board_id).await;
+    }
+    Ok(())
 }
 
 pub fn dispatch_command_with_persist(
@@ -219,6 +228,13 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from(".fsd-data"));
+            if let Err(err) = fsd_core::utils::init_file_logger(
+                &data_root.join("logs"),
+                fsd_core::utils::DEFAULT_MAX_LOG_BYTES,
+                fsd_core::utils::DEFAULT_MAX_BACKUP_FILES,
+            ) {
+                eprintln!("[logger] không khởi tạo được file log: {err}");
+            }
             let app_state = AppState::new(data_root.clone());
             app.manage(app_state.clone());
             let room_state = P2pRoomState::with_data_root(&data_root);
@@ -229,7 +245,9 @@ pub fn run() {
                 let secret_key = match fsd_core::core::FSDCore::load_or_create_secret_key(&core_root) {
                     Ok(key) => Some(key),
                     Err(err) => {
-                        eprintln!("[p2p] không tải được secret.key ({err}); bỏ qua khởi tạo để tránh đổi EndpointId.");
+                        fsd_core::utils::log_error(&format!(
+                            "[p2p] không tải được secret.key ({err}); bỏ qua khởi tạo để tránh đổi EndpointId."
+                        ));
                         return;
                     }
                 };
@@ -241,7 +259,9 @@ pub fn run() {
                         room_state.restore_persisted_rooms(handle, app_state).await;
                     }
                     Err(err) => {
-                        eprintln!("[p2p] khởi tạo FSDCore thất bại: {err}");
+                        fsd_core::utils::log_error(&format!(
+                            "[p2p] khởi tạo FSDCore thất bại: {err}"
+                        ));
                     }
                 }
             });
@@ -262,6 +282,7 @@ pub fn run() {
             join_p2p_room,
             update_p2p_cursor,
             get_p2p_room_state,
+            set_p2p_room_active,
             set_p2p_peer_role,
             sync_p2p_tabs,
             close_p2p_room

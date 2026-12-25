@@ -22,6 +22,7 @@ use tokio::{
 };
 
 use crate::utils::fsd_archive::ExtractedFsdPackage;
+use crate::utils::{log_error, log_info};
 
 use iroh_blobs::ALPN as BLOBS_ALPN;
 use iroh_gossip::ALPN as GOSSIP_ALPN;
@@ -48,6 +49,7 @@ pub struct RoomSession {
     pub undo_manager: UndoManager,
     pub snapshot_path: PathBuf,
     pub save_scheduled: Arc<AtomicBool>,
+    pub my_presence: Arc<RwLock<PeerPresence>>,
 }
 
 pub struct FSDCore {
@@ -188,7 +190,7 @@ impl FSDCore {
         };
         if let Some((doc, snapshot_path)) = flush_target {
             if let Err(err) = save_doc_to_disk(&doc, &snapshot_path).await {
-                eprintln!("[CREATE ROOM] Lưu snapshot Owner ban đầu thất bại: {err}");
+                log_error(&format!("[CREATE ROOM] Lưu snapshot Owner ban đầu thất bại: {err}"));
             }
         }
 
@@ -231,6 +233,8 @@ impl FSDCore {
         let topic = self.gossip.subscribe(topic_id, bootstrap_peers).await?;
         let (sender, receiver) = topic.split();
 
+        let my_presence = Arc::new(RwLock::new(my_presence));
+
         // 3. Truyền snapshot_path & save_scheduled vào task nhận gói tin
         let receiver_task = Self::spawn_receiver_task(
             topic_id,
@@ -239,7 +243,7 @@ impl FSDCore {
             receiver,
             self.store.clone(),
             self.endpoint.clone(),
-            my_presence,
+            my_presence.clone(),
             event_tx,
             snapshot_path.clone(),
             save_scheduled.clone(),
@@ -253,6 +257,7 @@ impl FSDCore {
             undo_manager,
             snapshot_path,
             save_scheduled,
+            my_presence,
         };
         self.active_rooms.write().await.insert(topic_id, session);
 
@@ -342,6 +347,34 @@ impl FSDCore {
             .await
     }
 
+    /// Cập nhật trạng thái đang mở file trong Editor và phát ngay gói Presence cho phòng
+    pub async fn set_presence_in_editor(
+        &self,
+        topic_id: &TopicId,
+        in_editor: bool,
+        display_name: Option<&str>,
+    ) -> anyhow::Result<()> {
+        let (sender, presence) = {
+            let rooms = self.active_rooms.read().await;
+            let Some(session) = rooms.get(topic_id) else {
+                return Ok(());
+            };
+            let mut guard = session.my_presence.write().await;
+            guard.in_editor = in_editor;
+            if let Some(name) = display_name {
+                let clean = name.trim();
+                if !clean.is_empty() && clean != "You" {
+                    guard.display_name = clean.to_string();
+                }
+            }
+            (session.sender.clone(), guard.clone())
+        };
+        if let Ok(pkt) = encode_presence(&presence) {
+            sender.broadcast(pkt).await?;
+        }
+        Ok(())
+    }
+
     /// Ghi ngay snapshot của toàn bộ phòng đang mở xuống đĩa khi thoát app
     pub async fn flush_all_rooms(&self) {
         let targets: Vec<(TopicId, LoroDoc, PathBuf, Arc<AtomicBool>)> = {
@@ -361,7 +394,7 @@ impl FSDCore {
         for (topic_id, doc, snapshot_path, save_scheduled) in targets {
             save_scheduled.store(false, Ordering::SeqCst);
             if let Err(err) = save_doc_to_disk(&doc, &snapshot_path).await {
-                eprintln!("[FLUSH ROOM ERROR] Lưu snapshot ({topic_id:?}) thất bại: {err}");
+                log_error(&format!("[FLUSH ROOM] Lưu snapshot ({topic_id:?}) thất bại: {err}"));
             }
         }
     }
@@ -376,7 +409,7 @@ impl FSDCore {
             session.receiver_task.abort();
             session.save_scheduled.store(false, Ordering::SeqCst);
             if let Err(err) = save_doc_to_disk(&session.doc, &session.snapshot_path).await {
-                eprintln!("[SHUTDOWN ERROR] Lưu snapshot ({topic_id:?}) thất bại: {err}");
+                log_error(&format!("[SHUTDOWN] Lưu snapshot ({topic_id:?}) thất bại: {err}"));
             }
         }
         let _ = self.router.shutdown().await;
@@ -397,16 +430,76 @@ impl FSDCore {
         session.save_scheduled.store(false, Ordering::SeqCst);
 
         if let Err(e) = save_doc_to_disk(&session.doc, &session.snapshot_path).await {
-            eprintln!(
-                "[CLOSE ROOM ERROR] Lưu snapshot cuối cùng ({:?}) thất bại: {}",
-                topic_id, e
-            );
+            log_error(&format!(
+                "[CLOSE ROOM] Lưu snapshot cuối cùng ({topic_id:?}) thất bại: {e}"
+            ));
         } else {
-            println!(
-                "[CLOSE ROOM] Đã lưu và đóng phòng ({:?}) -> {:?}",
-                topic_id, session.snapshot_path
-            );
+            log_info(&format!(
+                "[CLOSE ROOM] Đã lưu và đóng phòng ({topic_id:?}) -> {:?}",
+                session.snapshot_path
+            ));
         }
+    }
+
+    /// Đóng phòng và xóa luôn snapshot `<topic_id>.fsd` (dùng khi dừng chia sẻ hoặc xóa board)
+    pub async fn delete_room(&self, topic_id: &TopicId) {
+        let snapshot_path = match self.active_rooms.write().await.remove(topic_id) {
+            Some(session) => {
+                session.receiver_task.abort();
+                session.save_scheduled.store(false, Ordering::SeqCst);
+                session.snapshot_path
+            }
+            None => self.core_path.join("rooms").join(format!("{topic_id}.fsd")),
+        };
+
+        let tmp_path = snapshot_path.with_extension("loro.tmp");
+        let _ = tokio::fs::remove_file(&snapshot_path).await;
+        let _ = tokio::fs::remove_file(&tmp_path).await;
+    }
+
+    /// Xóa các file snapshot `<topic_id>.fsd` (và `.loro.tmp`) không còn thuộc phòng đang lưu hoặc đang mở
+    pub async fn prune_orphan_room_snapshots(&self, keep_topic_hexes: &HashSet<String>) -> usize {
+        let mut keep: HashSet<String> = keep_topic_hexes
+            .iter()
+            .map(|hex| hex.trim().to_ascii_lowercase())
+            .collect();
+        {
+            let active = self.active_rooms.read().await;
+            for topic_id in active.keys() {
+                keep.insert(Self::topic_id_to_hex(topic_id));
+            }
+        }
+
+        let rooms_dir = self.core_path.join("rooms");
+        let Ok(entries) = std::fs::read_dir(&rooms_dir) else {
+            return 0;
+        };
+
+        let mut removed = 0usize;
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if !path.is_file() {
+                continue;
+            }
+            let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
+                continue;
+            };
+            let Some(raw_hex) = file_name
+                .strip_suffix(".fsd")
+                .or_else(|| file_name.strip_suffix(".loro.tmp"))
+            else {
+                continue;
+            };
+            if raw_hex.len() != 64 || !raw_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if !keep.contains(&raw_hex.to_ascii_lowercase())
+                && std::fs::remove_file(&path).is_ok()
+            {
+                removed += 1;
+            }
+        }
+        removed
     }
 
     /// Tạo mới 1 sheet rỗng (nếu chưa có) và đồng bộ qua mạng
@@ -715,7 +808,7 @@ impl FSDCore {
 
         // 3. Nhả lock rồi ghi đĩa ngay và broadcast cập nhật quyền cho cả phòng
         if let Err(err) = save_doc_to_disk(&doc, &snapshot_path).await {
-            eprintln!("[SET ROLE] Lưu snapshot quyền thất bại ({topic_id:?}): {err}");
+            log_error(&format!("[SET ROLE] Lưu snapshot quyền thất bại ({topic_id:?}): {err}"));
         }
         if !delta_bytes.is_empty() {
             sender
@@ -1271,7 +1364,7 @@ impl FSDCore {
         mut receiver: GossipReceiver,
         store: FsStore, // <-- thêm dòng này
         endpoint: Endpoint,
-        my_presence: PeerPresence,
+        my_presence: Arc<RwLock<PeerPresence>>,
         event_tx: mpsc::UnboundedSender<CoreEvent>,
         snapshot_path: PathBuf,          // <-- thêm dòng này
         save_scheduled: Arc<AtomicBool>, // <-- thêm dòng này
@@ -1285,7 +1378,8 @@ impl FSDCore {
 
                         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
-                        if let Ok(pkt) = encode_presence(&my_presence) {
+                        let current_presence = my_presence.read().await.clone();
+                        if let Ok(pkt) = encode_presence(&current_presence) {
                             let _ = sender.broadcast_neighbors(pkt).await;
                         }
 
@@ -1424,8 +1518,9 @@ impl FSDCore {
                             }
 
                             Packet::SyncReq(vv_bytes) => {
-                                // Gửi lại Presence khi peer xin đồng bộ để sau reconnect luôn hiện đúng tên hiển thị
-                                if let Ok(pkt) = encode_presence(&my_presence) {
+                                // Gửi lại Presence mới nhất khi peer xin đồng bộ để phản ánh đúng tên và trạng thái đang mở file
+                                let current_presence = my_presence.read().await.clone();
+                                if let Ok(pkt) = encode_presence(&current_presence) {
                                     let _ = sender.broadcast_neighbors(pkt).await;
                                 }
 
@@ -1487,18 +1582,19 @@ impl FSDCore {
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
 
-            // Hạ cờ về false TRƯỚC khi ghi để các thay đổi phát sinh đúng lúc đang ghi vẫn được lưu ở lượt sau
-            save_scheduled.store(false, Ordering::SeqCst);
+            // Hạ cờ về false TRƯỚC khi ghi; nếu đã bị hủy bởi close/delete/flush/shutdown thì bỏ qua
+            if !save_scheduled.swap(false, Ordering::SeqCst) {
+                return;
+            }
 
             match save_doc_to_disk(&doc, &snapshot_path).await {
                 Ok(_) => {
-                    println!(
-                        "[AUTO-SAVE] Đã lưu toàn bộ doc ({:?}) -> {:?}",
-                        topic_id, snapshot_path
-                    );
+                    log_info(&format!(
+                        "[AUTO-SAVE] Đã lưu toàn bộ doc ({topic_id:?}) -> {snapshot_path:?}"
+                    ));
                 }
                 Err(e) => {
-                    eprintln!("[AUTO-SAVE ERROR] Lưu doc ({:?}) thất bại: {}", topic_id, e);
+                    log_error(&format!("[AUTO-SAVE] Lưu doc ({topic_id:?}) thất bại: {e}"));
                 }
             }
         });
@@ -2079,6 +2175,7 @@ mod crdt_sync_tests {
                     peer_id: host_id_1.clone(),
                     display_name: "Host".to_string(),
                     color: "#000000".to_string(),
+                    in_editor: true,
                 },
                 tx1,
             )
@@ -2108,6 +2205,7 @@ mod crdt_sync_tests {
                     peer_id: core_ephemeral.endpoint.id().to_string(),
                     display_name: "Host".to_string(),
                     color: "#000000".to_string(),
+                    in_editor: true,
                 },
                 tx_eph,
             )
@@ -2142,6 +2240,7 @@ mod crdt_sync_tests {
                     peer_id: host_id_1.clone(),
                     display_name: "Host".to_string(),
                     color: "#000000".to_string(),
+                    in_editor: true,
                 },
                 tx2,
             )
@@ -2197,6 +2296,7 @@ mod crdt_sync_tests {
                     peer_id: host_id.clone(),
                     display_name: "Host".to_string(),
                     color: "#000000".to_string(),
+                    in_editor: true,
                 },
                 host_tx_1,
             )
@@ -2218,6 +2318,7 @@ mod crdt_sync_tests {
                     peer_id: guest_id.clone(),
                     display_name: "Guest".to_string(),
                     color: "#10b981".to_string(),
+                    in_editor: true,
                 },
                 guest_tx,
             )
@@ -2265,6 +2366,7 @@ mod crdt_sync_tests {
                     peer_id: host_id.clone(),
                     display_name: "Host".to_string(),
                     color: "#000000".to_string(),
+                    in_editor: true,
                 },
                 host_tx_2,
             )
@@ -2310,5 +2412,83 @@ mod crdt_sync_tests {
 
         assert!(got_n2, "guest did not receive n2 after host restart");
         assert!(got_host_presence, "guest did not receive Host presence after host restart");
+    }
+
+    #[tokio::test]
+    async fn delete_room_and_prune_orphan_snapshots_clean_disk() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "fsd-prune-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let key = FSDCore::load_or_create_secret_key(&base_dir).unwrap();
+        let core = FSDCore::init(Some(key), base_dir.clone()).await.unwrap();
+        let my_id = core.endpoint.id().to_string();
+
+        let (tx1, _rx1) = mpsc::unbounded_channel();
+        let topic_deleted = core
+            .create_room(
+                PeerPresence {
+                    peer_id: my_id.clone(),
+                    display_name: "Host".to_string(),
+                    color: "#000000".to_string(),
+                    in_editor: true,
+                },
+                tx1,
+            )
+            .await
+            .unwrap();
+        let deleted_path = base_dir.join("rooms").join(format!("{topic_deleted}.fsd"));
+        assert!(deleted_path.exists());
+
+        // Tạo 1 file .fsd và 1 file .loro.tmp mồ côi, plus 1 file không phải hex để đảm bảo không bị xóa nhầm
+        let orphan_hex = "aa".repeat(32);
+        let keep_hex = "bb".repeat(32);
+        let orphan_path = base_dir.join("rooms").join(format!("{orphan_hex}.fsd"));
+        let orphan_tmp = base_dir.join("rooms").join(format!("{orphan_hex}.loro.tmp"));
+        let keep_path = base_dir.join("rooms").join(format!("{keep_hex}.fsd"));
+        let non_hex_path = base_dir.join("rooms").join("notes.fsd");
+        std::fs::write(&orphan_path, b"stale").unwrap();
+        std::fs::write(&orphan_tmp, b"tmp").unwrap();
+        std::fs::write(&keep_path, b"keep").unwrap();
+        std::fs::write(&non_hex_path, b"ignore").unwrap();
+
+        core.delete_room(&topic_deleted).await;
+        assert!(!deleted_path.exists(), "delete_room must remove snapshot");
+
+        let mut keep = HashSet::new();
+        keep.insert(keep_hex);
+        let pruned = core.prune_orphan_room_snapshots(&keep).await;
+        assert_eq!(pruned, 2);
+        assert!(!orphan_path.exists());
+        assert!(!orphan_tmp.exists());
+        assert!(keep_path.exists());
+        assert!(non_hex_path.exists());
+
+        core.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn presence_in_editor_serde_defaults_for_legacy_packets() {
+        let legacy: PeerPresence = serde_json::from_str(
+            r##"{"peer_id":"peer-1","display_name":"Test","color":"#18181b"}"##,
+        )
+        .unwrap();
+        assert!(legacy.in_editor);
+
+        let bg = PeerPresence {
+            peer_id: "peer-1".to_string(),
+            display_name: "Test".to_string(),
+            color: "#18181b".to_string(),
+            in_editor: false,
+        };
+        let encoded = encode_presence(&bg).unwrap();
+        match decode_packet(&encoded).unwrap() {
+            Packet::Presence(decoded) => assert!(!decoded.in_editor),
+            _ => panic!("expected Presence packet"),
+        }
     }
 }

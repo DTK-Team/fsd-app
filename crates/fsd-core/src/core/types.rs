@@ -2,11 +2,17 @@ use iroh::EndpointId;
 use iroh_gossip::TopicId;
 use serde::{Deserialize, Serialize};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerPresence {
     pub peer_id: String,
     pub display_name: String,
     pub color: String,
+    #[serde(default = "default_true")]
+    pub in_editor: bool,
 }
 
 use serde_json::Value as JsonValue;

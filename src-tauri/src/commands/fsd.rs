@@ -12,6 +12,7 @@ use fsd_core::utils::fsd_archive::{
     ImportError,
 };
 use fsd_core::utils::save_doc_to_disk;
+use fsd_core::utils::{log_error, log_warn};
 use loro::{LoroDoc, LoroValue};
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -39,7 +40,7 @@ fn load_linked_paths(data_root: &Path) -> HashMap<String, PathBuf> {
     match serde_json::from_str::<HashMap<String, PathBuf>>(&raw) {
         Ok(map) => map,
         Err(err) => {
-            eprintln!("[fsd] không đọc được {LINKED_PATHS_FILE}: {err}");
+            log_error(&format!("[fsd] không đọc được {LINKED_PATHS_FILE}: {err}"));
             HashMap::new()
         }
     }
@@ -157,12 +158,14 @@ impl AppState {
             Ok(mut guard) => {
                 if guard.remove(board_id).is_some() {
                     if let Err(err) = self.persist_linked_paths(&guard) {
-                        eprintln!("[fsd] không cập nhật được {LINKED_PATHS_FILE}: {err}");
+                        log_error(&format!("[fsd] không cập nhật được {LINKED_PATHS_FILE}: {err}"));
                     }
                 }
             }
             Err(_) => {
-                eprintln!("[fsd] bỏ qua xóa liên kết .fsd cho {board_id}: linked_paths đang bận");
+                log_warn(&format!(
+                    "[fsd] bỏ qua xóa liên kết .fsd cho {board_id}: linked_paths đang bận"
+                ));
             }
         }
     }
@@ -217,7 +220,9 @@ impl AppState {
                 },
                 Err(err) => {
                     let message = export_error_message(&err);
-                    eprintln!("[fsd] đồng bộ tự động .fsd thất bại ({board_id}): {message}");
+                    log_error(&format!(
+                        "[fsd] đồng bộ tự động .fsd thất bại ({board_id}): {message}"
+                    ));
                     if !is_still_latest {
                         return;
                     }
@@ -273,17 +278,21 @@ impl AppState {
             .await;
             match json_res {
                 Ok(Err(err)) => {
-                    eprintln!("[fsd] lưu JSON/Loro thất bại ({board_id_for_json}): {err}");
+                    log_error(&format!(
+                        "[fsd] lưu JSON/Loro thất bại ({board_id_for_json}): {err}"
+                    ));
                     return;
                 }
                 Err(err) => {
-                    eprintln!("[fsd] task lưu board lỗi ({board_id_for_json}): {err}");
+                    log_error(&format!(
+                        "[fsd] task lưu board lỗi ({board_id_for_json}): {err}"
+                    ));
                     return;
                 }
                 Ok(Ok(())) => {}
             }
             if let Err(err) = save_doc_to_disk(&doc, &loro_path).await {
-                eprintln!("[fsd] lưu Loro thất bại ({board_id}): {err}");
+                log_error(&format!("[fsd] lưu Loro thất bại ({board_id}): {err}"));
             }
         });
     }
@@ -540,6 +549,16 @@ impl AppState {
         }
         self.remove_linked_fsd_path_sync(board_id);
         Ok(())
+    }
+
+    pub async fn board_exists(&self, board_id: &str) -> bool {
+        if validate_board_id(board_id).is_err() {
+            return false;
+        }
+        if self.boards.read().await.contains_key(board_id) {
+            return true;
+        }
+        self.data_root.join("boards").join(board_id).is_dir()
     }
 
     pub fn dispatch_command_sync(
@@ -1244,25 +1263,6 @@ fn sync_loro_from_document(doc: &LoroDoc, document: &BoardDocument) -> Result<()
     root.insert("payload", loro_val).map_err(|e| e.to_string())?;
     doc.commit();
     Ok(())
-}
-
-// Ghi snapshot ra đĩa ngoài RwLock để tránh giữ lock xuyên suốt I/O.
-pub fn schedule_persist_board(
-    board_id: String,
-    board_dir: PathBuf,
-    meta: BoardMeta,
-    document: BoardDocument,
-    doc: LoroDoc,
-) {
-    let loro_path = board_dir.join("document.loro");
-    tauri::async_runtime::spawn(async move {
-        if let Err(err) = persist_board_files(&board_dir, &meta, &document) {
-            eprintln!("[fsd] lưu JSON thất bại ({board_id}): {err}");
-        }
-        if let Err(err) = save_doc_to_disk(&doc, &loro_path).await {
-            eprintln!("[fsd] lưu Loro thất bại ({board_id}): {err}");
-        }
-    });
 }
 
 #[cfg(test)]

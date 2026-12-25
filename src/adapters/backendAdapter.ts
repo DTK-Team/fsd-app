@@ -75,5 +75,6 @@ export interface BackendAdapter {
   closeRoom?(boardId: string): Promise<RoomShareState>;
   publishCursor?(boardId: string, payload: EphemeralPayload): Promise<void>;
   getRoomShareState?(boardId: string): Promise<RoomShareState>;
+  setRoomActive?(boardId: string, active: boolean, displayName?: string): Promise<void>;
   setPeerRole?(boardId: string, peerId: string, role: BoardAccessRole): Promise<RoomShareState>;
 }

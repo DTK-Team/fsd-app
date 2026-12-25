@@ -699,6 +699,18 @@ watch(activeBoardId, (nextId) => {
   void bindFsdSync(nextId);
 });
 
+watch(
+  () => props.board.id,
+  (nextId, prevId) => {
+    if (prevId && prevId !== nextId) {
+      void props.adapter.setRoomActive?.(prevId, false).catch(() => undefined);
+    }
+    if (nextId) {
+      void props.adapter.setRoomActive?.(nextId, true).catch(() => undefined);
+    }
+  }
+);
+
 onMounted(() => {
   window.addEventListener("keydown", onKeyDown);
   window.addEventListener("resize", invalidateViewportRect);
@@ -706,6 +718,7 @@ onMounted(() => {
     viewportResizeObserver = new ResizeObserver(invalidateViewportRect);
     viewportResizeObserver.observe(canvasViewportRef.value);
   }
+  void props.adapter.setRoomActive?.(props.board.id, true).catch(() => undefined);
   void syncBoardAccessOnOpen(props.board.id);
   void bindEphemeralCursors(activeBoardId.value);
   void bindFsdSync(activeBoardId.value);
@@ -713,6 +726,7 @@ onMounted(() => {
 
 onBeforeUnmount(() => {
   fsdSyncBindToken += 1;
+  void props.adapter.setRoomActive?.(props.board.id, false).catch(() => undefined);
   window.removeEventListener("keydown", onKeyDown);
   window.removeEventListener("resize", invalidateViewportRect);
   viewportResizeObserver?.disconnect();
