@@ -34,10 +34,10 @@ pub struct RotatingFileLogger {
 
 impl RotatingFileLogger {
     pub fn new(path: PathBuf, max_bytes: u64, max_backups: usize) -> io::Result<Self> {
-        if let Some(parent) = path.parent() {
-            if !parent.as_os_str().is_empty() {
-                fs::create_dir_all(parent)?;
-            }
+        if let Some(parent) = path.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent)?;
         }
         Ok(Self {
             path,

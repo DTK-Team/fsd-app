@@ -318,9 +318,7 @@ impl AppState {
         let new_title = title_from_fsd_path(&renamed_path);
         {
             let mut guard = self.linked_paths.write().await;
-            let Some(current) = guard.get_mut(board_id) else {
-                return None;
-            };
+            let current = guard.get_mut(board_id)?;
             // Bỏ qua nếu board đã được Save As sang đường dẫn khác trong lúc quét.
             if current.path != entry.path {
                 return None;

@@ -190,10 +190,10 @@ impl FSDCore {
                 None
             }
         };
-        if let Some((doc, snapshot_path)) = flush_target {
-            if let Err(err) = save_doc_to_disk(&doc, &snapshot_path).await {
-                log_error(&format!("[CREATE ROOM] Lưu snapshot Owner ban đầu thất bại: {err}"));
-            }
+        if let Some((doc, snapshot_path)) = flush_target
+            && let Err(err) = save_doc_to_disk(&doc, &snapshot_path).await
+        {
+            log_error(&format!("[CREATE ROOM] Lưu snapshot Owner ban đầu thất bại: {err}"));
         }
 
         Ok(topic_id)
@@ -354,21 +354,22 @@ impl FSDCore {
         let mut trusted_bootstrap = HashSet::new();
         let mut seen = HashSet::new();
         let my_id = self.endpoint.id();
-        if let Some(code) = invite_code {
-            if let Ok(invite) = RoomInvite::decode(code) {
-                for peer in invite.bootstrap_peers {
-                    if peer != my_id && seen.insert(peer) {
-                        bootstrap.push(peer);
-                        trusted_bootstrap.insert(peer);
-                    }
+        if let Some(code) = invite_code
+            && let Ok(invite) = RoomInvite::decode(code)
+        {
+            for peer in invite.bootstrap_peers {
+                if peer != my_id && seen.insert(peer) {
+                    bootstrap.push(peer);
+                    trusted_bootstrap.insert(peer);
                 }
             }
         }
         for raw_id in known_peer_ids {
-            if let Ok(peer) = EndpointId::from_str(raw_id.trim()) {
-                if peer != my_id && seen.insert(peer) {
-                    bootstrap.push(peer);
-                }
+            if let Ok(peer) = EndpointId::from_str(raw_id.trim())
+                && peer != my_id
+                && seen.insert(peer)
+            {
+                bootstrap.push(peer);
             }
         }
         self.open_room_with_trusted(
@@ -1740,16 +1741,14 @@ impl FSDCore {
 
                                 if let Ok(bytes) = diff
                                     && !bytes.is_empty()
-                                {
-                                    if let Err(err) = sender
+                                    && let Err(err) = sender
                                         .broadcast_neighbors(encode_raw(MSG_SYNC_RES, &bytes))
                                         .await
-                                    {
-                                        log_error(&format!(
-                                            "[SYNC RES] Gửi thất bại ({} byte, topic={topic_id:?}): {err}",
-                                            bytes.len()
-                                        ));
-                                    }
+                                {
+                                    log_error(&format!(
+                                        "[SYNC RES] Gửi thất bại ({} byte, topic={topic_id:?}): {err}",
+                                        bytes.len()
+                                    ));
                                 }
                             }
 
@@ -2180,16 +2179,16 @@ fn read_document_state_from_doc(doc: &LoroDoc) -> RoomDocumentState {
     // Hỗ trợ fallback nếu còn room cũ ghi toàn bộ vào document.payload
     if nodes.is_empty() {
         let doc_deep = doc.get_map("document").get_deep_value();
-        if let Ok(val) = serde_json::to_value(doc_deep) {
-            if let Some(payload) = val.get("payload") {
-                return RoomDocumentState {
-                    title,
-                    primary_tab_title,
-                    primary_tab_order,
-                    document: payload.clone(),
-                    tabs,
-                };
-            }
+        if let Ok(val) = serde_json::to_value(doc_deep)
+            && let Some(payload) = val.get("payload")
+        {
+            return RoomDocumentState {
+                title,
+                primary_tab_title,
+                primary_tab_order,
+                document: payload.clone(),
+                tabs,
+            };
         }
     }
 

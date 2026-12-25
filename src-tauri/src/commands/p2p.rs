@@ -707,7 +707,7 @@ async fn apply_remote_delta_snapshot(
             }
             None => (None, None, None, None, Vec::new()),
         };
-    let boards: Vec<(String, bool, Option<String>, Option<Vec<RoomTabMeta>>)> = {
+    let boards: Vec<_> = {
         let guard = room_state.rooms_by_board.read().await;
         guard
             .iter()

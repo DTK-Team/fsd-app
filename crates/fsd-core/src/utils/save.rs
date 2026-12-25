@@ -1,11 +1,11 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use loro::{ExportMode, LoroDoc};
 
 static SAVE_TMP_SEQ: AtomicU64 = AtomicU64::new(1);
 
-fn unique_loro_tmp_path(path: &PathBuf) -> PathBuf {
+fn unique_loro_tmp_path(path: &Path) -> PathBuf {
     let pid = std::process::id();
     let seq = SAVE_TMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let stem = path
@@ -17,7 +17,7 @@ fn unique_loro_tmp_path(path: &PathBuf) -> PathBuf {
 }
 
 /// Xuất toàn bộ snapshot của LoroDoc và ghi đè an toàn xuống ổ cứng
-pub async fn save_doc_to_disk(doc: &LoroDoc, path: &PathBuf) -> anyhow::Result<()> {
+pub async fn save_doc_to_disk(doc: &LoroDoc, path: &Path) -> anyhow::Result<()> {
     // 1. Xuất toàn bộ snapshot hiện tại (lấy hết dữ liệu phòng, layers, components, perms)
     let bytes: Vec<u8> = doc.export(ExportMode::Snapshot)?;
 
