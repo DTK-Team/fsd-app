@@ -128,6 +128,40 @@ impl FSDCore {
         Ok(TopicId::from_bytes(bytes))
     }
 
+    /// Đọc SecretKey 32 byte cố định để giữ nguyên EndpointId/quyền qua các lần tắt/mở app; chỉ tạo mới khi chưa tồn tại.
+    pub fn load_or_create_secret_key(core_path: &Path) -> anyhow::Result<[u8; 32]> {
+        let key_path = core_path.join("secret.key");
+        if key_path.exists() {
+            let bytes = std::fs::read(&key_path)
+                .with_context(|| format!("failed to read secret key at {}", key_path.display()))?;
+            let key: [u8; 32] = bytes.as_slice().try_into().map_err(|_| {
+                anyhow::anyhow!(
+                    "invalid secret key length at {}: expected 32 bytes, got {}",
+                    key_path.display(),
+                    bytes.len()
+                )
+            })?;
+            return Ok(key);
+        }
+
+        std::fs::create_dir_all(core_path)
+            .with_context(|| format!("failed to create core dir at {}", core_path.display()))?;
+        let mut rng: ThreadRng = rand::rng();
+        let key: [u8; 32] = rng.random();
+
+        let tmp_path = core_path.join("secret.key.tmp");
+        std::fs::write(&tmp_path, key)
+            .with_context(|| format!("failed to write temp key at {}", tmp_path.display()))?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(&tmp_path, std::fs::Permissions::from_mode(0o600));
+        }
+        std::fs::rename(&tmp_path, &key_path)
+            .with_context(|| format!("failed to persist secret key at {}", key_path.display()))?;
+        Ok(key)
+    }
+
     /// Tạo phòng mới: sinh TopicId ngẫu nhiên rồi tái sử dụng thẳng open_room
     pub async fn create_room(
         &self,
@@ -138,21 +172,23 @@ impl FSDCore {
         self.open_room(topic_id, None, vec![], my_presence, event_tx)
             .await?;
 
-        // Người tạo phòng mặc định là Owner
+        // Người tạo phòng mặc định là Owner và ghi ngay xuống đĩa để không mất quyền khi tắt app đột ngột
         let my_id = self.endpoint.id().to_string();
-        {
+        let flush_target = {
             let rooms = self.active_rooms.read().await;
             if let Some(session) = rooms.get(&topic_id) {
                 let perms = session.doc.get_map("permissions");
                 perms.insert(&my_id, RoomRole::Owner.as_str())?;
                 session.doc.commit();
-
-                Self::schedule_auto_save(
-                    topic_id,
-                    session.doc.clone(),
-                    session.snapshot_path.clone(),
-                    session.save_scheduled.clone(),
-                );
+                session.save_scheduled.store(false, Ordering::SeqCst);
+                Some((session.doc.clone(), session.snapshot_path.clone()))
+            } else {
+                None
+            }
+        };
+        if let Some((doc, snapshot_path)) = flush_target {
+            if let Err(err) = save_doc_to_disk(&doc, &snapshot_path).await {
+                eprintln!("[CREATE ROOM] Lưu snapshot Owner ban đầu thất bại: {err}");
             }
         }
 
@@ -171,6 +207,12 @@ impl FSDCore {
         if self.active_rooms.read().await.contains_key(&topic_id) {
             return Ok(());
         }
+
+        let my_endpoint_id = self.endpoint.id();
+        let bootstrap_peers: Vec<EndpointId> = bootstrap_peers
+            .into_iter()
+            .filter(|peer| *peer != my_endpoint_id)
+            .collect();
 
         // 1. Tạo đường dẫn core_path/room/<topic_id>.fsd và cờ auto-save
         let snapshot_path = self.core_path.join("rooms").join(format!("{topic_id}.fsd"));
@@ -266,6 +308,79 @@ impl FSDCore {
         .await?;
 
         Ok(invite.topic_id)
+    }
+
+    /// Mở lại phòng đã lưu sau khi khởi động lại app, ghép bootstrap từ mã mời và các peer đã biết
+    pub async fn reopen_room(
+        &self,
+        topic_id: TopicId,
+        invite_code: Option<&str>,
+        known_peer_ids: &[String],
+        my_presence: PeerPresence,
+        event_tx: mpsc::UnboundedSender<CoreEvent>,
+    ) -> anyhow::Result<()> {
+        let mut bootstrap = Vec::new();
+        let mut seen = HashSet::new();
+        let my_id = self.endpoint.id();
+        if let Some(code) = invite_code {
+            if let Ok(invite) = RoomInvite::decode(code) {
+                for peer in invite.bootstrap_peers {
+                    if peer != my_id && seen.insert(peer) {
+                        bootstrap.push(peer);
+                    }
+                }
+            }
+        }
+        for raw_id in known_peer_ids {
+            if let Ok(peer) = EndpointId::from_str(raw_id.trim()) {
+                if peer != my_id && seen.insert(peer) {
+                    bootstrap.push(peer);
+                }
+            }
+        }
+        self.open_room(topic_id, None, bootstrap, my_presence, event_tx)
+            .await
+    }
+
+    /// Ghi ngay snapshot của toàn bộ phòng đang mở xuống đĩa khi thoát app
+    pub async fn flush_all_rooms(&self) {
+        let targets: Vec<(TopicId, LoroDoc, PathBuf, Arc<AtomicBool>)> = {
+            let rooms = self.active_rooms.read().await;
+            rooms
+                .iter()
+                .map(|(topic_id, s)| {
+                    (
+                        *topic_id,
+                        s.doc.clone(),
+                        s.snapshot_path.clone(),
+                        s.save_scheduled.clone(),
+                    )
+                })
+                .collect()
+        };
+        for (topic_id, doc, snapshot_path, save_scheduled) in targets {
+            save_scheduled.store(false, Ordering::SeqCst);
+            if let Err(err) = save_doc_to_disk(&doc, &snapshot_path).await {
+                eprintln!("[FLUSH ROOM ERROR] Lưu snapshot ({topic_id:?}) thất bại: {err}");
+            }
+        }
+    }
+
+    /// Dừng sạch các phòng, router và giải phóng khóa FsStore trước khi thoát app
+    pub async fn shutdown(&self) {
+        let sessions: Vec<(TopicId, RoomSession)> = {
+            let mut rooms = self.active_rooms.write().await;
+            rooms.drain().collect()
+        };
+        for (topic_id, session) in sessions {
+            session.receiver_task.abort();
+            session.save_scheduled.store(false, Ordering::SeqCst);
+            if let Err(err) = save_doc_to_disk(&session.doc, &session.snapshot_path).await {
+                eprintln!("[SHUTDOWN ERROR] Lưu snapshot ({topic_id:?}) thất bại: {err}");
+            }
+        }
+        let _ = self.router.shutdown().await;
+        let _ = self.store.shutdown().await;
     }
 
     /// Đóng phòng: gỡ khỏi active_rooms, dừng task nền và trả snapshot cuối
@@ -529,11 +644,34 @@ impl FSDCore {
     /// Đọc quyền của chính thiết bị hiện tại theo EndpointId thật
     pub async fn get_my_role(&self, topic_id: &TopicId) -> RoomRole {
         let my_id = self.endpoint.id().to_string();
+        self.get_peer_role(topic_id, &my_id).await
+    }
+
+    /// Đọc quyền của 1 peer bất kỳ từ phòng đang mở
+    pub async fn get_peer_role(&self, topic_id: &TopicId, peer_id: &str) -> RoomRole {
         let rooms = self.active_rooms.read().await;
         match rooms.get(topic_id) {
-            Some(session) => Self::get_peer_role_from_doc(&session.doc, &my_id),
+            Some(session) => Self::get_peer_role_from_doc(&session.doc, peer_id),
             None => RoomRole::ReadOnly,
         }
+    }
+
+    /// Đọc toàn bộ bảng quyền trong LoroMap("permissions") của phòng
+    pub async fn get_all_peer_roles(&self, topic_id: &TopicId) -> HashMap<String, RoomRole> {
+        let rooms = self.active_rooms.read().await;
+        let Some(session) = rooms.get(topic_id) else {
+            return HashMap::new();
+        };
+        let perms = session.doc.get_map("permissions");
+        let mut roles = HashMap::new();
+        if let LoroValue::Map(entries) = perms.get_value() {
+            for (peer_id, value) in entries.iter() {
+                if let LoroValue::String(role_str) = value {
+                    roles.insert(peer_id.clone(), RoomRole::from_str(role_str.as_str()));
+                }
+            }
+        }
+        roles
     }
 
     /// Hàm riêng để chỉnh quyền (chỉ Owner mới có quyền gọi)
@@ -545,7 +683,7 @@ impl FSDCore {
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
 
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -564,19 +702,21 @@ impl FSDCore {
             let perms = doc.get_map("permissions");
             perms.insert(target_peer_id, new_role.as_str())?;
             doc.commit();
-
-            Self::schedule_auto_save(
-                *topic_id,
-                doc.clone(),
-                session.snapshot_path.clone(),
-                session.save_scheduled.clone(),
-            );
+            session.save_scheduled.store(false, Ordering::SeqCst);
 
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+            )
         };
 
-        // 3. Nhả lock rồi broadcast cập nhật quyền cho cả phòng
+        // 3. Nhả lock rồi ghi đĩa ngay và broadcast cập nhật quyền cho cả phòng
+        if let Err(err) = save_doc_to_disk(&doc, &snapshot_path).await {
+            eprintln!("[SET ROLE] Lưu snapshot quyền thất bại ({topic_id:?}): {err}");
+        }
         if !delta_bytes.is_empty() {
             sender
                 .broadcast_neighbors(encode_raw(MSG_DELTA, &delta_bytes))
@@ -1284,6 +1424,11 @@ impl FSDCore {
                             }
 
                             Packet::SyncReq(vv_bytes) => {
+                                // Gửi lại Presence khi peer xin đồng bộ để sau reconnect luôn hiện đúng tên hiển thị
+                                if let Ok(pkt) = encode_presence(&my_presence) {
+                                    let _ = sender.broadcast_neighbors(pkt).await;
+                                }
+
                                 let diff = match VersionVector::decode(&vv_bytes) {
                                     Ok(remote_vv) if !remote_vv.is_empty() => {
                                         doc.export(ExportMode::updates(&remote_vv))
@@ -1903,5 +2048,267 @@ mod crdt_sync_tests {
         let after_del = read_document_state_from_doc(&guest);
         assert_eq!(after_del.tabs.len(), 1);
         assert_eq!(after_del.tabs[0].id, "tab-b");
+    }
+
+    #[tokio::test]
+    async fn room_restart_preserves_owner_and_guest_roles_with_persistent_key() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "fsd-dra45-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let host_dir = base_dir.join("host");
+        let guest_dir = base_dir.join("guest");
+
+        let host_key = FSDCore::load_or_create_secret_key(&host_dir).unwrap();
+        let host_key_reloaded = FSDCore::load_or_create_secret_key(&host_dir).unwrap();
+        assert_eq!(host_key, host_key_reloaded);
+
+        let guest_key = FSDCore::load_or_create_secret_key(&guest_dir).unwrap();
+
+        let core_host_1 = FSDCore::init(Some(host_key), host_dir.clone())
+            .await
+            .unwrap();
+        let host_id_1 = core_host_1.endpoint.id().to_string();
+        let (tx1, _rx1) = mpsc::unbounded_channel();
+        let topic_id = core_host_1
+            .create_room(
+                PeerPresence {
+                    peer_id: host_id_1.clone(),
+                    display_name: "Host".to_string(),
+                    color: "#000000".to_string(),
+                },
+                tx1,
+            )
+            .await
+            .unwrap();
+        let invite_code = core_host_1.create_invite_code(&topic_id).await.unwrap();
+
+        let guest_id = iroh::SecretKey::from_bytes(&guest_key).public().to_string();
+        core_host_1
+            .set_peer_role(&topic_id, &guest_id, RoomRole::Editor)
+            .await
+            .unwrap();
+
+        // Tắt app đột ngột mà không gọi close_room (không sleep 3s)
+        core_host_1.shutdown().await;
+        drop(core_host_1);
+
+        // Tái hiện lỗi cũ: khởi động lại với secret_key_bytes = None -> mất quyền Owner
+        let core_ephemeral = FSDCore::init(None, host_dir.clone()).await.unwrap();
+        let (tx_eph, _rx_eph) = mpsc::unbounded_channel();
+        core_ephemeral
+            .reopen_room(
+                topic_id,
+                Some(&invite_code),
+                std::slice::from_ref(&guest_id),
+                PeerPresence {
+                    peer_id: core_ephemeral.endpoint.id().to_string(),
+                    display_name: "Host".to_string(),
+                    color: "#000000".to_string(),
+                },
+                tx_eph,
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            core_ephemeral.get_my_role(&topic_id).await,
+            RoomRole::ReadOnly
+        );
+        assert!(core_ephemeral.create_invite_code(&topic_id).await.is_err());
+        assert!(
+            core_ephemeral
+                .set_peer_role(&topic_id, &guest_id, RoomRole::ReadOnly)
+                .await
+                .is_err()
+        );
+        core_ephemeral.shutdown().await;
+        drop(core_ephemeral);
+
+        // Với bản sửa (dùng secret key đã lưu): Host giữ nguyên Owner, invite code & quyền của Guest
+        let core_host_2 = FSDCore::init(Some(host_key_reloaded), host_dir.clone())
+            .await
+            .unwrap();
+        assert_eq!(core_host_2.endpoint.id().to_string(), host_id_1);
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        core_host_2
+            .reopen_room(
+                topic_id,
+                Some(&invite_code),
+                std::slice::from_ref(&guest_id),
+                PeerPresence {
+                    peer_id: host_id_1.clone(),
+                    display_name: "Host".to_string(),
+                    color: "#000000".to_string(),
+                },
+                tx2,
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(core_host_2.get_my_role(&topic_id).await, RoomRole::Owner);
+        assert_eq!(
+            core_host_2.get_peer_role(&topic_id, &guest_id).await,
+            RoomRole::Editor
+        );
+        let all_roles = core_host_2.get_all_peer_roles(&topic_id).await;
+        assert_eq!(all_roles.get(&host_id_1), Some(&RoomRole::Owner));
+        assert_eq!(all_roles.get(&guest_id), Some(&RoomRole::Editor));
+        assert_eq!(
+            core_host_2.create_invite_code(&topic_id).await.unwrap(),
+            invite_code
+        );
+        core_host_2.shutdown().await;
+
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn host_restart_resyncs_new_edits_and_presence_to_guest() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "fsd-dra47-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let host_dir = base_dir.join("host");
+        let guest_dir = base_dir.join("guest");
+
+        let host_key = FSDCore::load_or_create_secret_key(&host_dir).unwrap();
+        let guest_key = FSDCore::load_or_create_secret_key(&guest_dir).unwrap();
+
+        let core_host_1 = FSDCore::init(Some(host_key), host_dir.clone())
+            .await
+            .unwrap();
+        let core_guest = FSDCore::init(Some(guest_key), guest_dir.clone())
+            .await
+            .unwrap();
+
+        let host_id = core_host_1.endpoint.id().to_string();
+        let guest_id = core_guest.endpoint.id().to_string();
+
+        let (host_tx_1, _host_rx_1) = mpsc::unbounded_channel();
+        let topic_id = core_host_1
+            .create_room(
+                PeerPresence {
+                    peer_id: host_id.clone(),
+                    display_name: "Host".to_string(),
+                    color: "#000000".to_string(),
+                },
+                host_tx_1,
+            )
+            .await
+            .unwrap();
+        let invite_code = core_host_1.create_invite_code(&topic_id).await.unwrap();
+
+        core_host_1
+            .apply_document_delta(&topic_id, vec![node_json("n1", "rect", 10.0, Some("A"), 0)], vec![], vec![])
+            .await
+            .unwrap();
+
+        let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+        core_guest
+            .join_room_by_invite(
+                &invite_code,
+                None,
+                PeerPresence {
+                    peer_id: guest_id.clone(),
+                    display_name: "Guest".to_string(),
+                    color: "#10b981".to_string(),
+                },
+                guest_tx,
+            )
+            .await
+            .unwrap();
+
+        // Chờ Guest nhận được node n1 ban đầu
+        let got_n1 = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(state) = core_guest.get_document_state(&topic_id).await {
+                    let has_n1 = state
+                        .document
+                        .get("nodes")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|arr| arr.iter().any(|n| n.get("id").and_then(|v| v.as_str()) == Some("n1")));
+                    if has_n1 {
+                        return true;
+                    }
+                }
+                if guest_rx.recv().await.is_none() {
+                    return false;
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+        assert!(got_n1, "guest did not receive initial node n1");
+
+        // Host thoát app và mở lại với cùng secret.key
+        core_host_1.shutdown().await;
+        drop(core_host_1);
+        while guest_rx.try_recv().is_ok() {}
+
+        let host_key_reloaded = FSDCore::load_or_create_secret_key(&host_dir).unwrap();
+        let core_host_2 = FSDCore::init(Some(host_key_reloaded), host_dir.clone())
+            .await
+            .unwrap();
+        let (host_tx_2, _host_rx_2) = mpsc::unbounded_channel();
+        core_host_2
+            .reopen_room(
+                topic_id,
+                Some(&invite_code),
+                std::slice::from_ref(&guest_id),
+                PeerPresence {
+                    peer_id: host_id.clone(),
+                    display_name: "Host".to_string(),
+                    color: "#000000".to_string(),
+                },
+                host_tx_2,
+            )
+            .await
+            .unwrap();
+
+        // Host vẽ thêm n2 ngay sau khi mở lại file
+        core_host_2
+            .apply_document_delta(&topic_id, vec![node_json("n2", "rect", 120.0, Some("B"), 1)], vec![], vec![])
+            .await
+            .unwrap();
+
+        // Guest phải nhận được n2 và thấy presence "Host" sau khi Host kết nối lại
+        let (got_n2, got_host_presence) = tokio::time::timeout(Duration::from_secs(20), async {
+            let mut has_n2 = false;
+            let mut has_presence = false;
+            loop {
+                if let Some(state) = core_guest.get_document_state(&topic_id).await {
+                    has_n2 = state
+                        .document
+                        .get("nodes")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|arr| arr.iter().any(|n| n.get("id").and_then(|v| v.as_str()) == Some("n2")));
+                }
+                if has_n2 && has_presence {
+                    return (true, true);
+                }
+                match guest_rx.recv().await {
+                    Some(CoreEvent::PresenceUpdated { presence, .. }) if presence.peer_id == host_id && presence.display_name == "Host" => {
+                        has_presence = true;
+                    }
+                    Some(_) => {}
+                    None => return (has_n2, has_presence),
+                }
+            }
+        })
+        .await
+        .unwrap_or((false, false));
+
+        core_host_2.shutdown().await;
+        core_guest.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base_dir);
+
+        assert!(got_n2, "guest did not receive n2 after host restart");
+        assert!(got_host_presence, "guest did not receive Host presence after host restart");
     }
 }

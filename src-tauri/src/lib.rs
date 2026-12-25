@@ -219,17 +219,26 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from(".fsd-data"));
-            app.manage(AppState::new(data_root.clone()));
-            app.manage(P2pRoomState::default());
+            let app_state = AppState::new(data_root.clone());
+            app.manage(app_state.clone());
+            let room_state = P2pRoomState::with_data_root(&data_root);
+            app.manage(room_state.clone());
             let core_root = data_root.join("p2p");
             let handle = app.handle().clone();
-            let room_state = app.state::<P2pRoomState>().inner().clone();
             tauri::async_runtime::spawn(async move {
-                match fsd_core::core::FSDCore::init(None, core_root).await {
+                let secret_key = match fsd_core::core::FSDCore::load_or_create_secret_key(&core_root) {
+                    Ok(key) => Some(key),
+                    Err(err) => {
+                        eprintln!("[p2p] không tải được secret.key ({err}); bỏ qua khởi tạo để tránh đổi EndpointId.");
+                        return;
+                    }
+                };
+                match fsd_core::core::FSDCore::init(secret_key, core_root).await {
                     Ok(core) => {
                         let arc = std::sync::Arc::new(core);
                         room_state.set_core(arc.clone()).await;
                         handle.manage(arc);
+                        room_state.restore_persisted_rooms(handle, app_state).await;
                     }
                     Err(err) => {
                         eprintln!("[p2p] khởi tạo FSDCore thất bại: {err}");
@@ -257,8 +266,26 @@ pub fn run() {
             sync_p2p_tabs,
             close_p2p_room
         ])
-        .run(tauri::generate_context!());
-    if let Err(err) = app {
-        eprintln!("Failed to run Tauri application: {err}");
+        .build(tauri::generate_context!());
+    match app {
+        Ok(built) => {
+            built.run(|app_handle, event| {
+                if matches!(event, tauri::RunEvent::Exit) {
+                    if let Some(core) = app_handle.try_state::<std::sync::Arc<fsd_core::core::FSDCore>>() {
+                        let core = core.inner().clone();
+                        tauri::async_runtime::block_on(async move {
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(2),
+                                core.shutdown(),
+                            )
+                            .await;
+                        });
+                    }
+                }
+            });
+        }
+        Err(err) => {
+            eprintln!("Failed to run Tauri application: {err}");
+        }
     }
 }
