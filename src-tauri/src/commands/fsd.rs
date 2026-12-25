@@ -70,6 +70,31 @@ fn read_file_identity(_path: &Path) -> Option<FileIdentity> {
     None
 }
 
+fn is_same_target_file(
+    old_path: &Path,
+    new_path: &Path,
+    old_id: Option<FileIdentity>,
+    target_id: Option<FileIdentity>,
+) -> bool {
+    match (old_id, target_id) {
+        (Some(a), Some(b)) => a == b,
+        _ => {
+            if old_path.parent() != new_path.parent() {
+                return false;
+            }
+            match (
+                old_path.file_name().and_then(|n| n.to_str()),
+                new_path.file_name().and_then(|n| n.to_str()),
+            ) {
+                (Some(old_name), Some(new_name)) => {
+                    old_name != new_name && old_name.eq_ignore_ascii_case(new_name)
+                }
+                _ => false,
+            }
+        }
+    }
+}
+
 fn title_from_fsd_path(path: &Path) -> Option<String> {
     let raw = path.file_name()?.to_str()?.trim();
     let base = raw
@@ -319,22 +344,45 @@ impl AppState {
         Some((renamed_path, new_title))
     }
 
-    pub async fn reconcile_all_linked_paths(&self) -> Vec<(String, PathBuf, Option<String>)> {
-        let board_ids: Vec<String> = self.linked_paths.read().await.keys().cloned().collect();
-        let mut updates = Vec::new();
-        for board_id in board_ids {
-            if let Some((new_path, new_title)) = self.reconcile_linked_fsd_path(&board_id).await {
-                updates.push((board_id, new_path, new_title));
-            }
-        }
-        updates
-    }
-
     pub fn spawn_linked_fsd_watcher(&self, app: tauri::AppHandle) {
         let state = self.clone();
         tauri::async_runtime::spawn(async move {
+            const MAX_MISSING_SCANS: u8 = 5;
+            let mut missing_counts: HashMap<(String, PathBuf), u8> = HashMap::new();
             loop {
-                let updates = state.reconcile_all_linked_paths().await;
+                let entries: Vec<(String, PathBuf)> = {
+                    let guard = state.linked_paths.read().await;
+                    guard
+                        .iter()
+                        .map(|(board_id, entry)| (board_id.clone(), entry.path.clone()))
+                        .collect()
+                };
+                let active_keys: std::collections::HashSet<(String, PathBuf)> =
+                    entries.iter().cloned().collect();
+                missing_counts.retain(|key, _| active_keys.contains(key));
+
+                let mut updates = Vec::new();
+                for (board_id, path) in entries {
+                    let key = (board_id.clone(), path.clone());
+                    if path.exists() {
+                        missing_counts.remove(&key);
+                        // Bảo đảm file_id được làm mới nếu trước đó còn None.
+                        let _ = state.reconcile_linked_fsd_path(&board_id).await;
+                        continue;
+                    }
+                    let count = missing_counts.entry(key.clone()).or_insert(0);
+                    if *count >= MAX_MISSING_SCANS {
+                        continue;
+                    }
+                    if let Some((new_path, new_title)) =
+                        state.reconcile_linked_fsd_path(&board_id).await
+                    {
+                        missing_counts.remove(&key);
+                        updates.push((board_id, new_path, new_title));
+                    } else {
+                        *count = count.saturating_add(1);
+                    }
+                }
                 for (board_id, new_path, new_title) in updates {
                     let event = FsdSyncEvent {
                         board_id: board_id.clone(),
@@ -381,7 +429,7 @@ impl AppState {
                             let old_id = read_file_identity(&entry.path);
                             if new_path.exists() {
                                 let target_id = read_file_identity(&new_path);
-                                if target_id != old_id {
+                                if !is_same_target_file(&entry.path, &new_path, old_id, target_id) {
                                     return Err(format!(
                                         "Tệp \"{}\" đã tồn tại trong cùng thư mục.",
                                         sanitize_default_fsd_filename(&base_title)
@@ -1266,17 +1314,28 @@ fn normalize_board_title(raw: &str) -> Result<String, String> {
     Ok(base_title.to_string())
 }
 
+static ATOMIC_WRITE_TMP_SEQ: std::sync::atomic::AtomicU64 =
+    std::sync::atomic::AtomicU64::new(1);
+
 fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
+    let pid = std::process::id();
+    let seq = ATOMIC_WRITE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     let tmp_name = path
         .file_name()
-        .map(|name| format!("{}.tmp", name.to_string_lossy()))
-        .unwrap_or_else(|| "file.tmp".to_string());
+        .map(|name| format!("{}.{pid}.{seq}.tmp", name.to_string_lossy()))
+        .unwrap_or_else(|| format!("file.{pid}.{seq}.tmp"));
     let tmp_path = path.with_file_name(tmp_name);
-    fs::write(&tmp_path, content).map_err(|e| e.to_string())?;
-    fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
+    if let Err(err) = fs::write(&tmp_path, content) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.to_string());
+    }
+    if let Err(err) = fs::rename(&tmp_path, path) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(err.to_string());
+    }
     Ok(())
 }
 
@@ -2295,6 +2354,53 @@ mod tests {
         });
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn is_same_target_file_blocks_unrelated_collision_when_identity_is_none() {
+        let dir = PathBuf::from("/tmp/example");
+        let old_path = dir.join("BoardA.fsd");
+        let other_path = dir.join("BoardB.fsd");
+        let case_only_path = dir.join("boarda.fsd");
+
+        // Windows / unknown identity: must NOT treat different filenames as same file
+        assert!(!is_same_target_file(&old_path, &other_path, None, None));
+        // Case-only rename in same directory is allowed when identity is unavailable
+        assert!(is_same_target_file(&old_path, &case_only_path, None, None));
+        // Unix identities: matching dev/ino is same file, mismatching is collision
+        let id_a = Some(FileIdentity { dev: 1, ino: 100 });
+        let id_b = Some(FileIdentity { dev: 1, ino: 200 });
+        assert!(is_same_target_file(&old_path, &case_only_path, id_a, id_a));
+        assert!(!is_same_target_file(&old_path, &other_path, id_a, id_b));
+    }
+
+    #[test]
+    fn concurrent_write_file_atomic_never_races_or_corrupts() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("fsd-atomic-race-{nanos}"));
+        fs::create_dir_all(&dir).unwrap();
+        let target = std::sync::Arc::new(dir.join("manifest.json"));
+
+        let mut handles = Vec::new();
+        for t in 0..12 {
+            let p = target.clone();
+            handles.push(std::thread::spawn(move || {
+                for i in 0..30 {
+                    let payload = format!("{{\"thread\":{t},\"iter\":{i}}}");
+                    write_file_atomic(&p, &payload).expect("write_file_atomic must not race");
+                    let raw = fs::read_to_string(&*p).expect("target must exist");
+                    let _: serde_json::Value =
+                        serde_json::from_str(&raw).expect("target JSON must stay valid");
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 }
 

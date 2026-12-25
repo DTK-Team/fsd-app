@@ -55,6 +55,9 @@ async fn rename_board(
     board_id: String,
     title: String,
 ) -> Result<fsd_contract::BoardMeta, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
     let (meta, linked_path) = state
         .rename_board_and_linked_file(&board_id, &title)
         .await?;
@@ -99,6 +102,9 @@ pub fn dispatch_command_with_persist(
     board_id: String,
     command: fsd_contract::BoardCommand,
 ) -> Result<fsd_contract::BoardSnapshot, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit_sync(&board_id)?;
+    }
     let (snapshot, delta) = state.dispatch_command_with_delta(&board_id, command)?;
     let has_changes =
         !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
@@ -133,6 +139,9 @@ async fn dispatch_command(
     board_id: String,
     command: fsd_contract::BoardCommand,
 ) -> Result<fsd_contract::BoardSnapshot, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
     let (snapshot, delta, persist_args) = state
         .dispatch_command_with_delta_async(&board_id, command)
         .await?;

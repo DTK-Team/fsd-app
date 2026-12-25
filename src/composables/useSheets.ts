@@ -26,7 +26,11 @@ export function useSheets(
   let unsubscribe: Unsubscribe | null = null;
   let closed = false;
 
-  function apply({ added, updated, removedIds }: BoardDelta) {
+  function apply(delta: BoardDelta) {
+    if (!delta) return;
+    const added = Array.isArray(delta.added) ? delta.added : [];
+    const updated = Array.isArray(delta.updated) ? delta.updated : [];
+    const removedIds = Array.isArray(delta.removedIds) ? delta.removedIds : [];
     let nextMarkers: Map<string, ShapeNode> | null = null;
     let nextIds: Set<string> | null = null;
     for (const id of removedIds) {

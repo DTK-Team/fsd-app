@@ -1,10 +1,6 @@
 import { computed, ref } from "vue";
 import type { BoardMeta } from "@drawteam/contract";
-import type {
-  BackendAdapter,
-  RoomPeerPresence,
-  RoomShareState,
-} from "../adapters/backendAdapter";
+import type { BackendAdapter, RoomPeerPresence, RoomShareState } from "../adapters/backendAdapter";
 import { validateBoardName } from "../lib/home/boardValidation";
 import {
   addBoardTab,

@@ -61,7 +61,14 @@ const NAV_BRAND_FONT_BOOST = 4;
 const groupRef = ref<VueKonvaRef<Konva.Group> | null>(null);
 const boxRef = ref<VueKonvaRef<Konva.Rect> | null>(null);
 let activeTween: Konva.Tween | null = null;
-let pendingGlide: { fromX: number; fromY: number; fromR: number; toX: number; toY: number; toR: number } | null = null;
+let pendingGlide: {
+  fromX: number;
+  fromY: number;
+  fromR: number;
+  toX: number;
+  toY: number;
+  toR: number;
+} | null = null;
 
 const REMOTE_GLIDE_SECONDS = 0.14;
 const REMOTE_GLIDE_MIN_PX = 0.75;

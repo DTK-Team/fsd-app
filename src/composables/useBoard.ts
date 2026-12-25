@@ -67,11 +67,7 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
         .catch(() => undefined);
       return;
     }
-    if (
-      delta.removedIds.length === 0 &&
-      delta.added.length === 0 &&
-      delta.updated.length === 0
-    ) {
+    if (delta.removedIds.length === 0 && delta.added.length === 0 && delta.updated.length === 0) {
       return;
     }
     pendingDeltas.push(delta);
