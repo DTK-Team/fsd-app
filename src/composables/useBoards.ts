@@ -227,6 +227,28 @@ export function useBoards(adapter: BackendAdapter) {
     return peers.filter((peer) => peer.peerId !== "local" && peer.online).length;
   }
 
+  function isPlaceholderBoardTitle(boardId: string, rawTitle: string): boolean {
+    const title = rawTitle
+      .trim()
+      .replace(/\.fsd$/i, "")
+      .trim();
+    if (!title || title === boardId || title === `Board ${boardId}`) return true;
+    if (boardId.startsWith("p2p-") && title === `room-${boardId.slice(4)}`) return true;
+    return false;
+  }
+
+  function resolveRoomDisplayTitle(item: WorkspaceBoardItem, state: RoomShareState): string {
+    const remoteTitle =
+      state.boardTitle
+        ?.trim()
+        .replace(/\.fsd$/i, "")
+        .trim() || "";
+    if (remoteTitle && !isPlaceholderBoardTitle(item.id, remoteTitle)) {
+      return remoteTitle;
+    }
+    return item.name.replace(/\.fsd$/i, "").trim() || item.id;
+  }
+
   async function enrichWithRoomState(item: WorkspaceBoardItem): Promise<WorkspaceBoardItem> {
     if (!adapter.getRoomShareState) return item;
     try {
@@ -237,17 +259,19 @@ export function useBoards(adapter: BackendAdapter) {
         return item.space === "team" ? { ...item, peersOnline: 0 } : item;
       }
       const onlineCount = countRemoteOnlinePeers(state.peers);
-      const baseName = item.name.replace(/\.fsd$/i, "").trim() || item.id;
+      const baseName = resolveRoomDisplayTitle(item, state);
       const nextTabs =
         Array.isArray(state.tabs) && state.tabs.length > 0
           ? setBoardTabs(item.id, state.tabs)
           : item.tabs;
       return {
         ...item,
+        name: `${baseName}.fsd`,
         space: "team",
         spaceLabel: baseName,
         role: formatPeerRole(state.role),
         peersOnline: onlineCount,
+        meta: item.meta.title === baseName ? item.meta : { ...item.meta, title: baseName },
         tabs: nextTabs,
       };
     } catch {
@@ -448,11 +472,16 @@ export function useBoards(adapter: BackendAdapter) {
 
     let role: "Can edit" | "Can view" = "Can view";
     let peersOnline = 0;
+    let remoteTitle: string | undefined;
     if (adapter.getRoomShareState) {
       try {
         const state = await adapter.getRoomShareState(parsed.boardId);
         role = formatPeerRole(state.role);
         peersOnline = countRemoteOnlinePeers(state.peers);
+        remoteTitle = state.boardTitle
+          ?.trim()
+          .replace(/\.fsd$/i, "")
+          .trim();
       } catch {
         // Giữ mặc định Can view khi backend chưa trả danh sách peer.
       }
@@ -460,10 +489,15 @@ export function useBoards(adapter: BackendAdapter) {
 
     const existing = items.value.find((item) => item.id === parsed.boardId);
     const title =
-      cleanCustomName || (existing ? existing.name.replace(/\.fsd$/i, "") : parsed.title);
+      cleanCustomName ||
+      (remoteTitle && !isPlaceholderBoardTitle(parsed.boardId, remoteTitle)
+        ? remoteTitle
+        : existing
+          ? existing.name.replace(/\.fsd$/i, "")
+          : parsed.title);
     const fileName = /\.fsd$/i.test(title) ? title : `${title}.fsd`;
     const baseTitle = fileName.replace(/\.fsd$/i, "");
-    if (adapter.renameBoard && (cleanCustomName || !existing)) {
+    if (adapter.renameBoard && cleanCustomName) {
       await adapter.renameBoard(parsed.boardId, baseTitle).catch(() => undefined);
     }
     const meta: BoardMeta = existing?.meta
@@ -601,7 +635,7 @@ export function useBoards(adapter: BackendAdapter) {
       Array.isArray(state.tabs) && state.tabs.length > 0
         ? setBoardTabs(boardId, state.tabs)
         : current.tabs;
-    const baseName = current.name.replace(/\.fsd$/i, "").trim() || boardId;
+    const baseName = resolveRoomDisplayTitle(current, state);
 
     const entries = readSharedSpaces();
     const prevEntry = entries[boardId];
@@ -623,10 +657,12 @@ export function useBoards(adapter: BackendAdapter) {
       item.id === boardId
         ? {
             ...item,
+            name: `${baseName}.fsd`,
             space: "team",
             spaceLabel: baseName,
             role: nextRole,
             peersOnline: onlineCount,
+            meta: item.meta.title === baseName ? item.meta : { ...item.meta, title: baseName },
             tabs: nextTabs,
           }
         : item

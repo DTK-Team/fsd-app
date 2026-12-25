@@ -139,7 +139,17 @@ export function createSheetView(adapter: BackendAdapter, sheetId: string): Backe
     dispatchCommand: async (boardId, command) =>
       viewSnapshot(await adapter.dispatchCommand(boardId, mapCommand(command, toStored))),
     subscribeDelta: (boardId, listener) =>
-      adapter.subscribeDelta(boardId, (delta) => listener(viewDelta(delta))),
+      adapter.subscribeDelta(boardId, (delta) => {
+        const filtered = viewDelta(delta);
+        if (
+          filtered.added.length === 0 &&
+          filtered.updated.length === 0 &&
+          filtered.removedIds.length === 0
+        ) {
+          return;
+        }
+        listener(filtered);
+      }),
   };
   return new Proxy(adapter, {
     get(target, key) {

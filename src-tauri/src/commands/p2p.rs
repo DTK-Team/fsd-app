@@ -252,7 +252,65 @@ impl P2pRoomState {
             }
 
             let all_roles = core.get_all_peer_roles(&topic_id).await;
-            let share_state = {
+            let current_meta_title = app_state
+                .open_board_async(&board_id)
+                .await
+                .ok()
+                .map(|snap| snap.meta.title);
+            let doc_title = core
+                .get_document_state(&topic_id)
+                .await
+                .and_then(|state| state.title)
+                .map(|t| t.trim().to_string())
+                .filter(|t| !is_placeholder_board_title(&board_id, t));
+            let saved_title = entry
+                .board_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|t| !is_placeholder_board_title(&board_id, t))
+                .map(str::to_string);
+            let meta_is_placeholder = current_meta_title
+                .as_deref()
+                .is_none_or(|t| is_placeholder_board_title(&board_id, t));
+            let recover_guest_remote =
+                !entry.use_remote_title && board_id.starts_with("p2p-") && meta_is_placeholder && saved_title.is_none();
+            let effective_use_remote = entry.use_remote_title || recover_guest_remote;
+
+            let mut title_to_store: Option<String> = None;
+            let mut title_to_sync_to_room: Option<String> = None;
+            if effective_use_remote {
+                if let Some(preferred) = doc_title.clone().or(saved_title.clone()) {
+                    if app_state
+                        .rename_board_if_changed_async(&board_id, &preferred)
+                        .await
+                        .is_ok()
+                    {
+                        title_to_store = Some(preferred);
+                    }
+                }
+            } else if meta_is_placeholder {
+                if let Some(preferred) = saved_title.clone().or(doc_title.clone()) {
+                    if app_state
+                        .rename_board_if_changed_async(&board_id, &preferred)
+                        .await
+                        .is_ok()
+                    {
+                        title_to_store = Some(preferred.clone());
+                        if doc_title.is_none() {
+                            title_to_sync_to_room = Some(preferred);
+                        }
+                    }
+                }
+            } else if let Some(real_meta_title) = current_meta_title.clone() {
+                if saved_title.is_none() {
+                    title_to_store = Some(real_meta_title.clone());
+                }
+                if doc_title.is_none() {
+                    title_to_sync_to_room = Some(real_meta_title);
+                }
+            }
+
+            let (share_state, can_sync_title) = {
                 let mut guard = self.rooms_by_board.write().await;
                 let Some(live) = guard.get_mut(&board_id) else {
                     continue;
@@ -264,11 +322,30 @@ impl P2pRoomState {
                 if reconcile_peer_roles(live, &all_roles) {
                     changed_any = true;
                 }
+                if recover_guest_remote && !live.use_remote_title {
+                    live.use_remote_title = true;
+                    changed_any = true;
+                }
+                if let Some(next_title) = title_to_store {
+                    if live.board_title.as_deref() != Some(next_title.as_str()) {
+                        live.board_title = Some(next_title);
+                        changed_any = true;
+                    }
+                } else if recover_guest_remote && live.board_title.is_some() {
+                    live.board_title = None;
+                    changed_any = true;
+                }
                 if let Some(local_peer) = live.peers.get_mut("local") {
                     local_peer.online = true;
                 }
-                build_share_state(&board_id, Some(live))
+                let can_edit = live.local_role == BoardAccessRole::CanEdit;
+                (build_share_state(&board_id, Some(live)), can_edit)
             };
+            if can_sync_title {
+                if let Some(title) = title_to_sync_to_room {
+                    let _ = core.sync_room_title(&topic_id, &title).await;
+                }
+            }
             let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &share_state);
             spawn_core_event_forwarder(app.clone(), self.clone(), app_state.clone(), event_rx);
         }
@@ -289,6 +366,24 @@ impl P2pRoomState {
             self.persist_rooms().await;
         }
     }
+}
+
+fn is_placeholder_board_title(board_id: &str, raw_title: &str) -> bool {
+    let trimmed = raw_title.trim();
+    let title = trimmed
+        .strip_suffix(".fsd")
+        .or_else(|| trimmed.strip_suffix(".FSD"))
+        .unwrap_or(trimmed)
+        .trim();
+    if title.is_empty() || title == board_id || title == format!("Board {board_id}") {
+        return true;
+    }
+    if let Some(suffix) = board_id.strip_prefix("p2p-") {
+        if title == format!("room-{suffix}") {
+            return true;
+        }
+    }
+    false
 }
 
 // Hạ mọi role không phải Owner/Editor về CanView để tránh cấp nhầm quyền ghi ở ranh giới IPC.
@@ -567,12 +662,16 @@ async fn apply_remote_delta_snapshot(
         let mut next_title_to_store: Option<String> = None;
         if use_remote_title {
             if let Some(ref next_title) = remote_title {
-                if prev_title.as_deref() != Some(next_title.as_str()) {
+                if !is_placeholder_board_title(&board_id, next_title) {
                     if let Ok(Some(meta)) = app_state
                         .rename_board_if_changed_async(&board_id, next_title)
                         .await
                     {
-                        next_title_to_store = Some(meta.title);
+                        if prev_title.as_deref() != Some(meta.title.as_str()) {
+                            next_title_to_store = Some(meta.title);
+                        }
+                    } else if prev_title.as_deref() != Some(next_title.as_str()) {
+                        next_title_to_store = Some(next_title.clone());
                     }
                 }
             }
@@ -699,6 +798,8 @@ pub fn spawn_core_event_forwarder(
         tauri::async_runtime::spawn(async move {
             loop {
                 delta_notify.notified().await;
+                // Gom các gói SyncRes/Delta đến sát nhau trong ~1 frame để tránh parse & emit lặp liên tiếp
+                tokio::time::sleep(std::time::Duration::from_millis(16)).await;
                 loop {
                     let topics: Vec<String> = {
                         let mut guard = pending_topics.lock().unwrap_or_else(|e| e.into_inner());
@@ -901,6 +1002,9 @@ pub async fn broadcast_board_title(room_state: P2pRoomState, board_id: String, t
         let Some(entry) = guard.get_mut(&board_id) else {
             return;
         };
+        if entry.use_remote_title && is_placeholder_board_title(&board_id, &title) {
+            return;
+        }
         let was_remote = entry.use_remote_title;
         // Nếu người dùng chủ động đổi tên tệp thì ngừng tự động ghi đè theo tên từ phòng
         entry.use_remote_title = false;
@@ -1011,7 +1115,12 @@ pub async fn create_p2p_invite(
 
     let mut initial_title: Option<String> = None;
     if let Ok(snapshot) = app_state.open_board_sync(&board_id) {
-        initial_title = Some(snapshot.meta.title.clone());
+        let seed_title = if is_placeholder_board_title(&board_id, &snapshot.meta.title) {
+            ""
+        } else {
+            initial_title = Some(snapshot.meta.title.clone());
+            snapshot.meta.title.as_str()
+        };
         let nodes = snapshot
             .nodes
             .into_iter()
@@ -1025,7 +1134,7 @@ pub async fn create_p2p_invite(
         if let Err(err) = core
             .seed_document_state(
                 &topic_id,
-                &snapshot.meta.title,
+                seed_title,
                 nodes,
                 snapshots,
                 primary_tab_meta,
@@ -1702,5 +1811,59 @@ mod tests {
 
         core.shutdown().await;
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn placeholder_title_guard_preserves_remote_sync() {
+        assert!(is_placeholder_board_title("1798218411815", "Board 1798218411815"));
+        assert!(is_placeholder_board_title("1798218411815", "1798218411815.fsd"));
+        assert!(is_placeholder_board_title("p2p-2d5b50fe", "room-2d5b50fe"));
+        assert!(is_placeholder_board_title("p2p-2d5b50fe", "  .fsd "));
+        assert!(!is_placeholder_board_title("p2p-2d5b50fe", "Team Design"));
+        assert!(!is_placeholder_board_title("1798218411815", "Untitled"));
+
+        let room_state = P2pRoomState::default();
+        room_state.rooms_by_board.write().await.insert(
+            "p2p-2d5b50fe".to_string(),
+            P2pRoomEntry {
+                topic_hex: "aa".repeat(32),
+                join_code: "fsd-invite:test".to_string(),
+                local_peer_id: "peer-1".to_string(),
+                owner_peer_id: None,
+                local_role: BoardAccessRole::CanEdit,
+                peers: HashMap::new(),
+                board_title: None,
+                use_remote_title: true,
+                tabs: None,
+            },
+        );
+
+        // Placeholder title must NOT disable use_remote_title or poison board_title.
+        broadcast_board_title(
+            room_state.clone(),
+            "p2p-2d5b50fe".to_string(),
+            "room-2d5b50fe".to_string(),
+        )
+        .await;
+        {
+            let guard = room_state.rooms_by_board.read().await;
+            let entry = guard.get("p2p-2d5b50fe").unwrap();
+            assert!(entry.use_remote_title);
+            assert_eq!(entry.board_title, None);
+        }
+
+        // Explicit custom title disables remote overwrite and stores the new name.
+        broadcast_board_title(
+            room_state.clone(),
+            "p2p-2d5b50fe".to_string(),
+            "Ten Cua Toi".to_string(),
+        )
+        .await;
+        {
+            let guard = room_state.rooms_by_board.read().await;
+            let entry = guard.get("p2p-2d5b50fe").unwrap();
+            assert!(!entry.use_remote_title);
+            assert_eq!(entry.board_title.as_deref(), Some("Ten Cua Toi"));
+        }
     }
 }

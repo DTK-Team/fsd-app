@@ -11,6 +11,10 @@ import type {
 export type BoardDeltaListener = (delta: BoardDelta) => void;
 export type EphemeralListener = (payload: EphemeralPayload) => void;
 export type FileMenuAction = "new" | "open" | "save" | "save_as" | "close";
+export interface FileDropEvent {
+  kind: "enter" | "drop" | "leave";
+  paths: string[];
+}
 export type Unsubscribe = () => void;
 
 export interface FsdSyncEvent {
@@ -18,6 +22,8 @@ export interface FsdSyncEvent {
   path: string;
   ok: boolean;
   error?: string;
+  title?: string;
+  renamedFromFinder?: boolean;
 }
 
 export interface RoomTabMeta {
@@ -60,8 +66,9 @@ export interface BackendAdapter {
   ): Promise<Unsubscribe>;
   subscribeFsdSync?(boardId: string, listener: (event: FsdSyncEvent) => void): Promise<Unsubscribe>;
   subscribeFileMenu?(listener: (action: FileMenuAction) => void): Promise<Unsubscribe>;
+  subscribeFileDrop?(listener: (event: FileDropEvent) => void): Promise<Unsubscribe>;
   getLinkedFsdPath?(boardId: string): Promise<string | null>;
-  pickSaveFsdPath?(defaultName: string): Promise<string | null>;
+  pickSaveFsdPath?(defaultName: string, boardId?: string): Promise<string | null>;
   pickOpenFsdPath?(): Promise<string | null>;
   exportFsdArchive?(boardId: string, destPath: string): Promise<void>;
   openFsdArchive?(archivePath: string): Promise<OpenFsdResult>;

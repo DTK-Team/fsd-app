@@ -11,6 +11,7 @@ import type {
   BackendAdapter,
   BoardDeltaListener,
   EphemeralListener,
+  FileDropEvent,
   FileMenuAction,
   FsdSyncEvent,
   RoomShareState,
@@ -124,12 +125,19 @@ export class TauriAdapter implements BackendAdapter {
     return listenTauriEvent<FileMenuAction>("fsd://menu/file", listener);
   }
 
+  async subscribeFileDrop(listener: (event: FileDropEvent) => void): Promise<Unsubscribe> {
+    return listenTauriEvent<FileDropEvent>("fsd://file-drop", listener);
+  }
+
   async getLinkedFsdPath(boardId: string): Promise<string | null> {
     return getTauriInvoke()<string | null>("get_linked_fsd_path", { boardId });
   }
 
-  async pickSaveFsdPath(defaultName: string): Promise<string | null> {
-    return getTauriInvoke()<string | null>("pick_save_fsd_path", { defaultName });
+  async pickSaveFsdPath(defaultName: string, boardId?: string): Promise<string | null> {
+    return getTauriInvoke()<string | null>("pick_save_fsd_path", {
+      defaultName,
+      boardId: boardId ?? null,
+    });
   }
 
   async pickOpenFsdPath(): Promise<string | null> {

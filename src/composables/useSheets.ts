@@ -27,18 +27,37 @@ export function useSheets(
   let closed = false;
 
   function apply({ added, updated, removedIds }: BoardDelta) {
-    const nextMarkers = new Map(markers.value);
-    const nextIds = new Set(nodeIds.value);
+    let nextMarkers: Map<string, ShapeNode> | null = null;
+    let nextIds: Set<string> | null = null;
     for (const id of removedIds) {
-      nextMarkers.delete(id);
-      nextIds.delete(id);
+      if (markers.value.has(id)) {
+        nextMarkers ??= new Map(markers.value);
+        nextMarkers.delete(id);
+      }
+      if (nodeIds.value.has(id)) {
+        nextIds ??= new Set(nodeIds.value);
+        nextIds.delete(id);
+      }
     }
     for (const node of [...added, ...updated]) {
-      if (isSheetMarker(node.id)) nextMarkers.set(node.id, node);
-      else nextIds.add(node.id);
+      if (isSheetMarker(node.id)) {
+        const current = (nextMarkers ?? markers.value).get(node.id);
+        if (
+          !current ||
+          current.name !== node.name ||
+          current.zIndex !== node.zIndex ||
+          current.visible !== node.visible
+        ) {
+          nextMarkers ??= new Map(markers.value);
+          nextMarkers.set(node.id, node);
+        }
+      } else if (!(nextIds ?? nodeIds.value).has(node.id)) {
+        nextIds ??= new Set(nodeIds.value);
+        nextIds.add(node.id);
+      }
     }
-    markers.value = nextMarkers;
-    nodeIds.value = nextIds;
+    if (nextMarkers) markers.value = nextMarkers;
+    if (nextIds) nodeIds.value = nextIds;
   }
 
   onMounted(async () => {

@@ -49,13 +49,26 @@ async fn open_board(
 }
 
 #[tauri::command]
-fn rename_board(
+async fn rename_board(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     board_id: String,
     title: String,
 ) -> Result<fsd_contract::BoardMeta, String> {
-    let meta = state.rename_board_sync(&board_id, &title)?;
+    let (meta, linked_path) = state
+        .rename_board_and_linked_file(&board_id, &title)
+        .await?;
+    if let Some(path) = linked_path {
+        let event = FsdSyncEvent {
+            board_id: board_id.clone(),
+            path: path.to_string_lossy().into_owned(),
+            ok: true,
+            error: None,
+            title: Some(meta.title.clone()),
+            renamed_from_finder: None,
+        };
+        let _ = app.emit(&format!("fsd://board/{board_id}/fsd-sync"), event);
+    }
     state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
     if let Some(room_state) = app.try_state::<P2pRoomState>() {
         let room_state = room_state.inner().clone();
@@ -206,10 +219,54 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
     }
 }
 
+#[derive(Clone, serde::Serialize)]
+struct FileDropEvent {
+    kind: &'static str,
+    paths: Vec<String>,
+}
+
 pub fn run() {
     let app = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .menu(build_app_menu)
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(drag_event) = event {
+                let payload = match drag_event {
+                    tauri::DragDropEvent::Enter { paths, .. } => Some(FileDropEvent {
+                        kind: "enter",
+                        paths: paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect(),
+                    }),
+                    tauri::DragDropEvent::Drop { paths, .. } => Some(FileDropEvent {
+                        kind: "drop",
+                        paths: paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect(),
+                    }),
+                    tauri::DragDropEvent::Leave => Some(FileDropEvent {
+                        kind: "leave",
+                        paths: Vec::new(),
+                    }),
+                    _ => None,
+                };
+                if let Some(payload) = payload {
+                    fsd_core::utils::log_info(&format!(
+                        "[drag-drop] window={} kind={} paths={:?}",
+                        window.label(),
+                        payload.kind,
+                        payload.paths
+                    ));
+                    if let Err(err) = window.emit("fsd://file-drop", payload) {
+                        fsd_core::utils::log_error(&format!(
+                            "[drag-drop] emit fsd://file-drop thất bại: {err}"
+                        ));
+                    }
+                }
+            }
+        })
         .on_menu_event(|app, event| {
             let action = match event.id().as_ref() {
                 "file_new" => Some("new"),
@@ -237,6 +294,7 @@ pub fn run() {
             }
             let app_state = AppState::new(data_root.clone());
             app.manage(app_state.clone());
+            app_state.spawn_linked_fsd_watcher(app.handle().clone());
             let room_state = P2pRoomState::with_data_root(&data_root);
             app.manage(room_state.clone());
             let core_root = data_root.join("p2p");

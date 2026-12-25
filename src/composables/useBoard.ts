@@ -11,9 +11,47 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
   const nodes = shallowRef(new Map<string, ShapeNode>());
   const sorted = computed(() => [...nodes.value.values()].sort((a, b) => a.zIndex - b.zIndex));
   let unsubscribe: Unsubscribe | null = null;
+  let pendingDeltas: BoardDelta[] = [];
+  let flushRafId = 0;
+
+  function cancelPendingFlush() {
+    if (flushRafId) {
+      cancelAnimationFrame(flushRafId);
+      flushRafId = 0;
+    }
+    pendingDeltas = [];
+  }
 
   function applySnapshot(snapshot: BoardSnapshot) {
+    cancelPendingFlush();
     nodes.value = new Map(snapshot.nodes.map((node) => [node.id, node]));
+  }
+
+  function flushDeltas() {
+    flushRafId = 0;
+    if (pendingDeltas.length === 0) return;
+    const batch = pendingDeltas;
+    pendingDeltas = [];
+
+    let next: Map<string, ShapeNode> | null = null;
+    for (const delta of batch) {
+      for (const id of delta.removedIds) {
+        const currentMap = next ?? nodes.value;
+        if (currentMap.has(id)) {
+          next ??= new Map(nodes.value);
+          next.delete(id);
+        }
+      }
+      for (const node of [...delta.added, ...delta.updated]) {
+        const currentMap = next ?? nodes.value;
+        const current = currentMap.get(node.id);
+        if (!current || (current !== node && !sameNode(current, node))) {
+          next ??= new Map(nodes.value);
+          next.set(node.id, node);
+        }
+      }
+    }
+    if (next) nodes.value = next;
   }
 
   function applyDelta(delta: BoardDelta) {
@@ -29,13 +67,17 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
         .catch(() => undefined);
       return;
     }
-    const next = new Map(nodes.value);
-    for (const id of delta.removedIds) next.delete(id);
-    for (const node of [...delta.added, ...delta.updated]) {
-      const current = next.get(node.id);
-      if (!current || !sameNode(current, node)) next.set(node.id, node);
+    if (
+      delta.removedIds.length === 0 &&
+      delta.added.length === 0 &&
+      delta.updated.length === 0
+    ) {
+      return;
     }
-    nodes.value = next;
+    pendingDeltas.push(delta);
+    if (!flushRafId) {
+      flushRafId = requestAnimationFrame(flushDeltas);
+    }
   }
 
   /** Optimistic: đổi zIndex ngay trước khi lệnh về tới backend. */
@@ -65,6 +107,7 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
   }
 
   function close() {
+    cancelPendingFlush();
     unsubscribe?.();
     unsubscribe = null;
   }

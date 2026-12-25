@@ -36,6 +36,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "go-home"): void;
+  (e: "board-renamed", payload: { boardId: string; title: string }): void;
   (
     e: "board-shared",
     payload: { boardId: string; joinCode: string; peersOnline: number; title?: string }
@@ -308,6 +309,66 @@ function handleToggleGrid() {
   canvas.value.gridVisible = !canvas.value.gridVisible;
 }
 
+function stripFsdExtension(title: string): string {
+  return title
+    .trim()
+    .replace(/\.fsd$/i, "")
+    .trim();
+}
+
+function applyBoardTitle(boardId: string, rawTitle: string): void {
+  const cleanTitle = stripFsdExtension(rawTitle);
+  if (!cleanTitle) return;
+  const formatted = formatDocTitle(cleanTitle);
+  const targetTab = tabs.value.find((t) => t.id === boardId);
+  if (targetTab && targetTab.title !== formatted) {
+    targetTab.title = formatted;
+  }
+  emit("board-renamed", { boardId, title: cleanTitle });
+}
+
+async function handleRenameBoard(nextTitle: string): Promise<void> {
+  if (!canEdit.value) {
+    toast.warning("Bạn chỉ có quyền xem trong phòng này.");
+    return;
+  }
+  const cleanTitle = stripFsdExtension(nextTitle);
+  if (!cleanTitle) return;
+  const boardId = activeBoardId.value;
+  if (stripFsdExtension(activeBoardTitle.value) === cleanTitle) return;
+
+  if (!props.adapter.renameBoard) {
+    applyBoardTitle(boardId, cleanTitle);
+    return;
+  }
+
+  try {
+    const updated = await props.adapter.renameBoard(boardId, cleanTitle);
+    applyBoardTitle(boardId, updated.title);
+    if (roomIsShared.value) {
+      emit("board-shared", {
+        boardId,
+        joinCode: roomJoinCode.value,
+        peersOnline: roomPeers.value.filter((p) => p.peerId !== "local" && p.online).length,
+        title: updated.title,
+      });
+    }
+  } catch (err: unknown) {
+    toast.error(formatFsdErrorMessage(err, "Không thể đổi tên tệp."));
+  }
+}
+
+watch(
+  () => props.board.title,
+  (nextTitle) => {
+    const targetTab = tabs.value.find((t) => t.id === props.board.id);
+    const formatted = formatDocTitle(nextTitle);
+    if (targetTab && targetTab.title !== formatted) {
+      targetTab.title = formatted;
+    }
+  }
+);
+
 async function exportBoardToPath(boardId: string, destPath: string): Promise<void> {
   if (!props.adapter.exportFsdArchive || exportingArchive.value) return;
   exportingArchive.value = true;
@@ -318,7 +379,9 @@ async function exportBoardToPath(boardId: string, destPath: string): Promise<voi
     }
     const targetTab = tabs.value.find((t) => t.id === boardId);
     if (targetTab) targetTab.dirty = false;
-    toast.success(`Đã lưu ${extractFsdFileName(destPath)}`);
+    const savedName = extractFsdFileName(destPath);
+    applyBoardTitle(boardId, savedName);
+    toast.success(`Đã lưu ${savedName}`);
   } catch (err: unknown) {
     toast.error(formatFsdErrorMessage(err, "Không thể lưu tệp .fsd."));
   } finally {
@@ -342,7 +405,7 @@ async function handleSaveAs(): Promise<void> {
   let destPath = defaultName;
   if (props.adapter.pickSaveFsdPath) {
     try {
-      const picked = await props.adapter.pickSaveFsdPath(defaultName);
+      const picked = await props.adapter.pickSaveFsdPath(defaultName, boardId);
       if (!picked) return;
       destPath = picked;
     } catch (err: unknown) {
@@ -681,9 +744,17 @@ async function bindFsdSync(boardId: string): Promise<void> {
     const unsub = await props.adapter.subscribeFsdSync(boardId, (event) => {
       if (event.ok) {
         const targetTab = tabs.value.find((t) => t.id === event.boardId);
-        if (targetTab) targetTab.dirty = false;
+        if (targetTab && !event.renamedFromFinder) {
+          targetTab.dirty = false;
+        }
         if (props.adapter.mode === "tauri") {
           setSavedFsdPath(event.boardId, event.path);
+        }
+        if (event.title) {
+          applyBoardTitle(event.boardId, event.title);
+          if (event.renamedFromFinder) {
+            toast.info(`Đã cập nhật tên tệp: ${formatDocTitle(event.title)}`);
+          }
         }
         return;
       }
@@ -760,6 +831,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       :left-collapsed="leftCollapsed"
       :right-collapsed="rightCollapsed"
       :can-edit="canEdit"
+      :renamable="canEdit"
       :is-shared="roomIsShared"
       :collaborators="collaborators"
       @go-home="emit('go-home')"
@@ -767,6 +839,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       @toggle-right="rightCollapsed = !rightCollapsed"
       @share="handleShare"
       @export="handleExport"
+      @rename="handleRenameBoard"
     />
 
     <div class="flex min-h-0 flex-1 overflow-hidden">
