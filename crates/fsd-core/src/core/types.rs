@@ -28,6 +28,8 @@ pub struct CursorUpdate {
     pub peer_id: String,
     pub x: f64,
     pub y: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]

@@ -14,7 +14,7 @@ use iroh_blobs::{
     BlobsProtocol, Hash as HashFromBlobs, HashAndFormat, api::Tag, store::fs::FsStore,
 };
 use iroh_gossip::{Event, Gossip, GossipReceiver, GossipSender, TopicId};
-use loro::{ExportMode, LoroDoc, LoroValue, UndoManager, VersionVector};
+use loro::{ExportMode, LoroDoc, LoroValue, VersionVector};
 use rand::{RngExt, rngs::ThreadRng};
 use serde_json::Value as JsonValue;
 use tokio::{
@@ -46,7 +46,6 @@ pub struct RoomSession {
     pub doc: LoroDoc,
     pub sender: GossipSender,
     pub receiver_task: JoinHandle<()>,
-    pub undo_manager: UndoManager,
     pub snapshot_path: PathBuf,
     pub save_scheduled: Arc<AtomicBool>,
     pub my_presence: Arc<RwLock<PeerPresence>>,
@@ -231,7 +230,6 @@ impl FSDCore {
             let bytes = tokio::fs::read(&snapshot_path).await?;
             doc.import(&bytes)?;
         }
-        let undo_manager = UndoManager::new(&doc);
 
         let topic = self.gossip.subscribe(topic_id, bootstrap_peers).await?;
         let (sender, receiver) = topic.split();
@@ -257,7 +255,6 @@ impl FSDCore {
             doc,
             sender,
             receiver_task,
-            undo_manager,
             snapshot_path,
             save_scheduled,
             my_presence,
@@ -386,30 +383,6 @@ impl FSDCore {
                 .await;
         }
         Ok(())
-    }
-
-    /// Ghi ngay snapshot của toàn bộ phòng đang mở xuống đĩa khi thoát app
-    pub async fn flush_all_rooms(&self) {
-        let targets: Vec<(TopicId, LoroDoc, PathBuf, Arc<AtomicBool>)> = {
-            let rooms = self.active_rooms.read().await;
-            rooms
-                .iter()
-                .map(|(topic_id, s)| {
-                    (
-                        *topic_id,
-                        s.doc.clone(),
-                        s.snapshot_path.clone(),
-                        s.save_scheduled.clone(),
-                    )
-                })
-                .collect()
-        };
-        for (topic_id, doc, snapshot_path, save_scheduled) in targets {
-            save_scheduled.store(false, Ordering::SeqCst);
-            if let Err(err) = save_doc_to_disk(&doc, &snapshot_path).await {
-                log_error(&format!("[FLUSH ROOM] Lưu snapshot ({topic_id:?}) thất bại: {err}"));
-            }
-        }
     }
 
     /// Dừng sạch các phòng, router và giải phóng khóa FsStore trước khi thoát app
@@ -716,6 +689,16 @@ impl FSDCore {
     }
 
     pub async fn update_cursor(&self, topic_id: &TopicId, x: f64, y: f64) -> anyhow::Result<()> {
+        self.update_cursor_on_sheet(topic_id, x, y, None).await
+    }
+
+    pub async fn update_cursor_on_sheet(
+        &self,
+        topic_id: &TopicId,
+        x: f64,
+        y: f64,
+        sheet_id: Option<String>,
+    ) -> anyhow::Result<()> {
         let sender = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
@@ -728,6 +711,7 @@ impl FSDCore {
             peer_id: self.endpoint.id().to_string(),
             x,
             y,
+            sheet_id: sheet_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()),
         })?;
 
         sender.broadcast(pkt).await?;

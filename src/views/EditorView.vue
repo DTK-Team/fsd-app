@@ -24,7 +24,6 @@ import LeftSidebar from "../components/layout/LeftSidebar.vue";
 import LayersPanel from "../components/layout/LayersPanel.vue";
 import RightSidebar from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
-import CreateBoardDialog from "../components/dialogs/CreateBoardDialog.vue";
 import ShareBoardModal from "../components/dialogs/ShareBoardModal.vue";
 
 const props = defineProps<{
@@ -273,11 +272,12 @@ watch(activeBoardId, (boardId) => (activeSheetId.value = loadActiveSheet(boardId
 function handleSelectSheet(sheetId: string) {
   if (sheetId === activeSheetId.value) return;
   selectedIds.value = [];
+  clearCursorExpiryTimers();
+  remoteCursors.value = {};
   activeSheetId.value = sheetId;
   saveActiveSheet(activeBoardId.value, sheetId);
 }
 
-const showCreateModal = ref(false);
 const gridVisible = computed(() => canvas.value?.gridVisible ?? false);
 
 watch(
@@ -467,12 +467,6 @@ async function syncBoardAccessOnOpen(boardId: string): Promise<void> {
   }
 }
 
-function handleCreateNewBoard() {
-  // TODO(DRA-10): kết nối Tauri IPC tạo tệp .fsd thật khi DRA-10 hoàn tất.
-  showCreateModal.value = false;
-  toast.info("Tính năng tạo tệp .fsd mới đang được tích hợp (DRA-10).");
-}
-
 function applyRoomState(state: {
   joinCode: string;
   role: BoardAccessRole;
@@ -644,6 +638,21 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
   const unsubEphemeral = await props.adapter.subscribeEphemeral(boardId, (payload) => {
     if (!payload.cursor || activeBoardId.value !== boardId) return;
     if (payload.peerId === "local") return;
+    const cursorSheetId = payload.sheetId?.trim() || MAIN_SHEET_ID;
+    if (cursorSheetId !== activeSheetId.value) {
+      cursorMotion.delete(payload.peerId);
+      const timer = cursorExpiryTimers.get(payload.peerId);
+      if (timer) {
+        clearTimeout(timer);
+        cursorExpiryTimers.delete(payload.peerId);
+      }
+      if (payload.peerId in remoteCursors.value) {
+        const next = { ...remoteCursors.value };
+        delete next[payload.peerId];
+        remoteCursors.value = next;
+      }
+      return;
+    }
     const { x, y } = payload.cursor;
     const existingMotion = cursorMotion.get(payload.peerId);
     if (existingMotion) {
@@ -677,12 +686,13 @@ function sendCursorPosition(x: number, y: number): void {
   lastCursorSentX = x;
   lastCursorSentY = y;
   const localPeer = roomPeers.value.find((p) => p.peerId === "local");
-  const payload: EphemeralPayload = {
+  const payload: EphemeralPayload & { sheetId?: string | null } = {
     peerId: "local",
     peerName: localPeer?.displayName || "You",
     cursor: { x, y },
     selectedIds: selectedIds.value,
     draggingGhost: null,
+    sheetId: activeSheetId.value,
   };
   void props.adapter.publishCursor(activeBoardId.value, payload);
 }
@@ -933,13 +943,6 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
         />
       </RightSidebar>
     </div>
-
-    <CreateBoardDialog
-      :open="showCreateModal"
-      placeholder="Ví dụ: Màn hình thanh toán"
-      @close="showCreateModal = false"
-      @submit="handleCreateNewBoard"
-    />
 
     <ShareBoardModal
       :open="showShareModal"

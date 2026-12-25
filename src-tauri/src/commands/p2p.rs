@@ -57,6 +57,8 @@ pub struct CursorPublishPayload {
     pub x: f64,
     pub y: f64,
     pub selected_ids: Vec<String>,
+    #[serde(default)]
+    pub sheet_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -848,6 +850,7 @@ pub fn spawn_core_event_forwarder(
                             "cursor": { "x": cursor.x, "y": cursor.y },
                             "selectedIds": [],
                             "draggingGhost": null,
+                            "sheetId": cursor.sheet_id,
                         });
                         let _ = app.emit(&format!("fsd://board/{board_id}/ephemeral"), &payload);
                     }
@@ -1384,7 +1387,7 @@ pub async fn update_p2p_cursor(
     let core = room_state.require_core().await?;
     let topic_id = FSDCore::parse_topic_id_hex(&topic_hex).map_err(|e| e.to_string())?;
     let _ = &payload.peer_id;
-    core.update_cursor(&topic_id, payload.x, payload.y)
+    core.update_cursor_on_sheet(&topic_id, payload.x, payload.y, payload.sheet_id)
         .await
         .map_err(|e| e.to_string())
 }

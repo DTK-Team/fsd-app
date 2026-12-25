@@ -1,6 +1,3 @@
-mod core;
-mod utils;
-
 use anyhow::Result;
 use iroh::{EndpointId, SecretKey};
 use iroh_gossip::TopicId;
@@ -11,7 +8,7 @@ use tokio::{
     sync::{RwLock, mpsc},
 };
 
-use crate::core::{ComponentInput, CoreEvent, FSDCore, PeerPresence, RoomRole};
+use fsd_core::core::{ComponentInput, CoreEvent, FSDCore, PeerPresence, RoomRole};
 
 const FIXED_TOPIC_BYTES: [u8; 32] = [42u8; 32];
 const NODE_A_KEY: [u8; 32] = [1u8; 32];

@@ -46,10 +46,6 @@ impl RotatingFileLogger {
         })
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
-    }
-
     pub fn write_line(&self, level: LogLevel, message: &str) -> io::Result<()> {
         let entry = format_log_entry(SystemTime::now(), level, message);
         let entry_bytes = entry.as_bytes();
@@ -129,7 +125,7 @@ pub fn init_file_logger(
 
 pub fn current_log_file_path() -> Option<PathBuf> {
     let guard = global_slot().lock().unwrap_or_else(|e| e.into_inner());
-    guard.as_ref().map(|logger| logger.path().to_path_buf())
+    guard.as_ref().map(|logger| logger.path.clone())
 }
 
 pub fn log_info(message: &str) {

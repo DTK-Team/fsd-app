@@ -186,13 +186,17 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<RoomShareState>("close_p2p_room", { boardId });
   }
 
-  async publishCursor(boardId: string, payload: EphemeralPayload): Promise<void> {
+  async publishCursor(
+    boardId: string,
+    payload: EphemeralPayload & { sheetId?: string | null }
+  ): Promise<void> {
     const cursorPayload = {
       peerId: payload.peerId,
       peerName: payload.peerName,
       x: payload.cursor?.x ?? 0,
       y: payload.cursor?.y ?? 0,
       selectedIds: payload.selectedIds,
+      sheetId: payload.sheetId ?? null,
     };
     await getTauriInvoke()<void>("update_p2p_cursor", {
       boardId,

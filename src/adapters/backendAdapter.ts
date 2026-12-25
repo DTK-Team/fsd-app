@@ -8,8 +8,9 @@ import type {
   OpenFsdResult,
 } from "@drawteam/contract";
 
+export type EphemeralEvent = EphemeralPayload & { sheetId?: string | null };
 export type BoardDeltaListener = (delta: BoardDelta) => void;
-export type EphemeralListener = (payload: EphemeralPayload) => void;
+export type EphemeralListener = (payload: EphemeralEvent) => void;
 export type FileMenuAction = "new" | "open" | "save" | "save_as" | "close";
 export interface FileDropEvent {
   kind: "enter" | "drop" | "leave";
@@ -82,7 +83,7 @@ export interface BackendAdapter {
   ): Promise<void>;
   syncRoomTabs?(boardId: string, tabs: RoomTabMeta[]): Promise<void>;
   closeRoom?(boardId: string): Promise<RoomShareState>;
-  publishCursor?(boardId: string, payload: EphemeralPayload): Promise<void>;
+  publishCursor?(boardId: string, payload: EphemeralEvent): Promise<void>;
   getRoomShareState?(boardId: string): Promise<RoomShareState>;
   setRoomActive?(boardId: string, active: boolean, displayName?: string): Promise<void>;
   setPeerRole?(boardId: string, peerId: string, role: BoardAccessRole): Promise<RoomShareState>;
