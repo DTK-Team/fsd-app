@@ -88,8 +88,11 @@ impl FSDCore {
             .bind()
             .await?;
 
-        //create gossip to tranfer data
-        let gossip: Gossip = Gossip::builder().spawn(endpoint.clone());
+        // Tăng giới hạn gói gossip từ mặc định 4 KiB lên 1 MiB để MSG_SYNC_RES/MSG_DELTA không bị rớt khi doc > 4 KiB
+        const GOSSIP_MAX_MESSAGE_SIZE: usize = 1024 * 1024;
+        let gossip: Gossip = Gossip::builder()
+            .max_message_size(GOSSIP_MAX_MESSAGE_SIZE)
+            .spawn(endpoint.clone());
 
         //create image storage
         let store: FsStore = FsStore::load(&asset_path).await?;
@@ -1405,9 +1408,15 @@ impl FSDCore {
                             && last_sync_req.is_none_or(|t| t.elapsed() >= sync_cooldown)
                         {
                             let vv_bytes = doc.oplog_vv().encode();
-                            let _ = sender
+                            if let Err(err) = sender
                                 .broadcast_neighbors(encode_raw(MSG_SYNC_REQ, &vv_bytes))
-                                .await;
+                                .await
+                            {
+                                log_warn(&format!(
+                                    "[SYNC REQ] Gửi anti-entropy thất bại ({} byte, topic={topic_id:?}): {err}",
+                                    vv_bytes.len()
+                                ));
+                            }
                             last_sync_req = Some(std::time::Instant::now());
                         }
                         continue;
@@ -1631,9 +1640,15 @@ impl FSDCore {
                                 if let Ok(bytes) = diff
                                     && !bytes.is_empty()
                                 {
-                                    let _ = sender
+                                    if let Err(err) = sender
                                         .broadcast_neighbors(encode_raw(MSG_SYNC_RES, &bytes))
-                                        .await;
+                                        .await
+                                    {
+                                        log_error(&format!(
+                                            "[SYNC RES] Gửi thất bại ({} byte, topic={topic_id:?}): {err}",
+                                            bytes.len()
+                                        ));
+                                    }
                                 }
                             }
 
@@ -2598,6 +2613,118 @@ mod crdt_sync_tests {
             Packet::Presence(decoded) => assert!(!decoded.in_editor),
             _ => panic!("expected Presence packet"),
         }
+    }
+
+    #[tokio::test]
+    async fn large_doc_over_4kb_syncs_via_gossip() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "fsd-large-sync-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let host_dir = base_dir.join("host");
+        let guest_dir = base_dir.join("guest");
+
+        let host_key = FSDCore::load_or_create_secret_key(&host_dir).unwrap();
+        let guest_key = FSDCore::load_or_create_secret_key(&guest_dir).unwrap();
+        let core_host = FSDCore::init(Some(host_key), host_dir).await.unwrap();
+        let core_guest = FSDCore::init(Some(guest_key), guest_dir).await.unwrap();
+
+        let host_id = core_host.endpoint.id().to_string();
+        let guest_id = core_guest.endpoint.id().to_string();
+
+        let (host_tx, _host_rx) = mpsc::unbounded_channel();
+        let topic_id = core_host
+            .create_room(
+                PeerPresence {
+                    peer_id: host_id,
+                    display_name: "Host".to_string(),
+                    color: "#000000".to_string(),
+                    in_editor: true,
+                },
+                host_tx,
+            )
+            .await
+            .unwrap();
+        let invite_code = core_host.create_invite_code(&topic_id).await.unwrap();
+
+        let padding = "noi dung kiem thu lon hon gioi han 4kb mac dinh cua iroh gossip ".repeat(4);
+        let nodes: Vec<serde_json::Value> = (0..40)
+            .map(|i| {
+                node_json(
+                    &format!("big-{i}"),
+                    "text",
+                    i as f64 * 12.0,
+                    Some(&format!("#{i}: {padding}")),
+                    i,
+                )
+            })
+            .collect();
+        core_host
+            .apply_document_delta(&topic_id, nodes, vec![], vec![])
+            .await
+            .unwrap();
+
+        let snapshot_len = {
+            let rooms = core_host.active_rooms.read().await;
+            rooms
+                .get(&topic_id)
+                .unwrap()
+                .doc
+                .export(ExportMode::snapshot())
+                .unwrap()
+                .len()
+        };
+        assert!(
+            snapshot_len > iroh_gossip::DEFAULT_MAX_MESSAGE_SIZE,
+            "expected snapshot > {} bytes, got {snapshot_len}",
+            iroh_gossip::DEFAULT_MAX_MESSAGE_SIZE
+        );
+
+        let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+        core_guest
+            .join_room_by_invite(
+                &invite_code,
+                None,
+                PeerPresence {
+                    peer_id: guest_id,
+                    display_name: "Guest".to_string(),
+                    color: "#10b981".to_string(),
+                    in_editor: true,
+                },
+                guest_tx,
+            )
+            .await
+            .unwrap();
+
+        let got_all = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(state) = core_guest.get_document_state(&topic_id).await {
+                    let count = state
+                        .document
+                        .get("nodes")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| arr.len())
+                        .unwrap_or(0);
+                    if count == 40 {
+                        return true;
+                    }
+                }
+                if guest_rx.recv().await.is_none() {
+                    return false;
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+
+        core_host.shutdown().await;
+        core_guest.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base_dir);
+
+        assert!(got_all, "guest failed to sync 40 nodes ({snapshot_len} byte snapshot)");
     }
 
     #[tokio::test]

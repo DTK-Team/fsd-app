@@ -52,7 +52,7 @@ function persistSharedSpace(
     entries[boardId] = {
       spaceLabel,
       role: "Can edit",
-      peersOnline: Math.max(1, peersOnline),
+      peersOnline: Math.max(0, peersOnline),
     };
     localStorage.setItem(SHARED_SPACE_STORAGE_KEY, JSON.stringify(entries));
   } catch {

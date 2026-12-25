@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { toast } from "vue-sonner";
 import type { BoardAccessRole, BoardMeta } from "@drawteam/contract";
 import type {
@@ -50,6 +50,7 @@ const {
   deleteTabInBoard,
   joinRoomWithBackend,
   markBoardShared,
+  applyRoomShareUpdate,
   markBoardUnshared,
 } = useBoards(props.adapter);
 
@@ -302,7 +303,7 @@ async function handleCreateAccessRoom(): Promise<void> {
     markBoardShared(
       target.id,
       target.name.replace(/\.fsd$/i, "").trim(),
-      Math.max(1, accessPeers.value.filter((p) => p.online).length)
+      accessPeers.value.filter((p) => p.peerId !== "local" && p.online).length
     );
     await navigator.clipboard?.writeText(joinCode).catch(() => undefined);
     toast.success("Đã mở lại phòng P2P và sao chép mã mời.");
@@ -406,6 +407,58 @@ function handleKeydown(event: KeyboardEvent): void {
   }
 }
 
+const roomSubscriptions = new Map<string, Unsubscribe>();
+const pendingSubBoardIds = new Set<string>();
+let isUnmounted = false;
+
+function syncTeamRoomSubscriptions(): void {
+  if (!props.adapter.subscribeRoomState || isUnmounted) return;
+  const teamIds = new Set(
+    items.value.filter((item) => item.space === "team").map((item) => item.id)
+  );
+
+  for (const [boardId, unsub] of roomSubscriptions) {
+    if (!teamIds.has(boardId)) {
+      unsub();
+      roomSubscriptions.delete(boardId);
+    }
+  }
+
+  for (const boardId of teamIds) {
+    if (roomSubscriptions.has(boardId) || pendingSubBoardIds.has(boardId)) continue;
+    pendingSubBoardIds.add(boardId);
+    void props.adapter
+      .subscribeRoomState(boardId, (state) => {
+        applyRoomShareUpdate(boardId, state);
+      })
+      .then((unsub) => {
+        pendingSubBoardIds.delete(boardId);
+        const stillTeam = items.value.some((item) => item.id === boardId && item.space === "team");
+        if (isUnmounted || !stillTeam) {
+          unsub();
+          return;
+        }
+        roomSubscriptions.set(boardId, unsub);
+      })
+      .catch(() => {
+        pendingSubBoardIds.delete(boardId);
+      });
+  }
+}
+
+watch(
+  () =>
+    items.value
+      .filter((item) => item.space === "team")
+      .map((item) => item.id)
+      .sort()
+      .join("\0"),
+  () => {
+    syncTeamRoomSubscriptions();
+  },
+  { immediate: true }
+);
+
 function handleStorageSync(event: StorageEvent): void {
   if (event.key === "fsd.workspace.sharedSpaces" || event.key === BOARD_TABS_STORAGE_KEY) {
     void loadBoards();
@@ -419,10 +472,16 @@ onMounted(() => {
 });
 
 onBeforeUnmount(() => {
+  isUnmounted = true;
   window.removeEventListener("keydown", handleKeydown);
   window.removeEventListener("storage", handleStorageSync);
   unsubscribeAccessRoom?.();
   unsubscribeAccessRoom = null;
+  for (const unsub of roomSubscriptions.values()) {
+    unsub();
+  }
+  roomSubscriptions.clear();
+  pendingSubBoardIds.clear();
 });
 </script>
 

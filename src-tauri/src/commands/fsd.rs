@@ -2,6 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use fsd_contract::{
     BoardAccessRole, BoardDocument, BoardMeta, BoardSnapshot, ContractError, OpenFsdResult,
@@ -339,6 +340,7 @@ impl AppState {
                 return Ok(None);
             };
             record.document = document.clone();
+            record.meta.updated_at = now_iso_utc();
             (
                 delta,
                 record.board_dir.clone(),
@@ -369,7 +371,8 @@ impl AppState {
                 let manifest_path = path.join("manifest.json");
                 if manifest_path.is_file() {
                     if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-                        if let Ok(meta) = serde_json::from_str::<BoardMeta>(&raw) {
+                        if let Ok(mut meta) = serde_json::from_str::<BoardMeta>(&raw) {
+                            resolve_legacy_meta_timestamps(&path, &mut meta);
                             if !metas.iter().any(|existing| existing.id == meta.id) {
                                 metas.push(meta);
                             }
@@ -384,7 +387,11 @@ impl AppState {
                             && !metas.iter().any(|existing| existing.id == board_id)
                         {
                             if let Some((_doc, document)) = try_load_document_from_loro(&loro_path) {
-                                let meta = build_default_board_record(&self.data_root, board_id).meta;
+                                let mut meta = build_default_board_record(&self.data_root, board_id).meta;
+                                if let Some(mtime) = latest_board_mtime_iso(&path) {
+                                    meta.created_at = mtime.clone();
+                                    meta.updated_at = mtime;
+                                }
                                 let _ = persist_board_files(&path, &meta, &document);
                                 metas.push(meta);
                             }
@@ -496,6 +503,7 @@ impl AppState {
                 return Ok(None);
             }
             record.meta.title = base_title.to_string();
+            record.meta.updated_at = now_iso_utc();
             (record.board_dir.clone(), record.meta.clone())
         };
         let meta_ret = meta.clone();
@@ -526,6 +534,7 @@ impl AppState {
             return Ok(record.meta.clone());
         }
         record.meta.title = base_title.to_string();
+        record.meta.updated_at = now_iso_utc();
         persist_manifest(&record.board_dir, &record.meta)?;
 
         Ok(record.meta.clone())
@@ -585,9 +594,13 @@ impl AppState {
         validate_board_id(board_id)?;
         let mut guard = self.boards.write().await;
         let record = self.ensure_board_record_mut(&mut guard, board_id)?;
-        let (snapshot, delta) = apply_command_to_record(record, command);
+        let (mut snapshot, delta) = apply_command_to_record(record, command);
         let has_changes =
             !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
+        if has_changes {
+            record.meta.updated_at = now_iso_utc();
+            snapshot.meta.updated_at = record.meta.updated_at.clone();
+        }
         let persist_args = has_changes.then(|| {
             (
                 record.board_dir.clone(),
@@ -612,11 +625,13 @@ impl AppState {
             .map_err(|_| "Board state đang bận".to_string())?;
 
         let record = self.ensure_board_record_mut(&mut guard, board_id)?;
-        let (snapshot, delta) = apply_command_to_record(record, command);
+        let (mut snapshot, delta) = apply_command_to_record(record, command);
 
         let has_changes =
             !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
         if has_changes {
+            record.meta.updated_at = now_iso_utc();
+            snapshot.meta.updated_at = record.meta.updated_at.clone();
             let _ = sync_loro_from_document(&record.doc, &record.document);
         }
 
@@ -833,9 +848,73 @@ impl AppState {
     }
 }
 
+const LEGACY_PLACEHOLDER_TIMESTAMP: &str = "2026-12-24T00:00:00Z";
+
+fn format_system_time_iso_utc(time: SystemTime) -> String {
+    let secs = time
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let secs_of_day = secs % 86_400;
+    let hour = secs_of_day / 3_600;
+    let minute = (secs_of_day % 3_600) / 60;
+    let second = secs_of_day % 60;
+
+    // Howard Hinnant's civil_from_days (proleptic Gregorian calendar, UTC).
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let mut year = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    if month <= 2 {
+        year += 1;
+    }
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn now_iso_utc() -> String {
+    format_system_time_iso_utc(SystemTime::now())
+}
+
+fn latest_board_mtime_iso(board_dir: &Path) -> Option<String> {
+    let candidates = ["document.json", "document.loro", "manifest.json"];
+    candidates
+        .iter()
+        .filter_map(|name| fs::metadata(board_dir.join(name)).ok()?.modified().ok())
+        .max()
+        .map(format_system_time_iso_utc)
+}
+
+fn resolve_legacy_meta_timestamps(board_dir: &Path, meta: &mut BoardMeta) {
+    let is_legacy_created = meta.created_at.trim() == LEGACY_PLACEHOLDER_TIMESTAMP;
+    let is_legacy_updated = meta.updated_at.trim() == LEGACY_PLACEHOLDER_TIMESTAMP;
+    if !is_legacy_created && !is_legacy_updated {
+        return;
+    }
+    let Some(fallback) = latest_board_mtime_iso(board_dir) else {
+        return;
+    };
+    if is_legacy_updated {
+        meta.updated_at = fallback.clone();
+    }
+    if is_legacy_created {
+        meta.created_at = if is_legacy_updated {
+            fallback
+        } else {
+            meta.updated_at.clone()
+        };
+    }
+}
+
 fn build_default_board_record(data_root: &Path, board_id: &str) -> StoredBoardRecord {
     let board_dir = data_root.join("boards").join(board_id);
-    let now = "2026-12-24T00:00:00Z".to_string();
+    let now = now_iso_utc();
     let meta = BoardMeta {
         id: board_id.to_string(),
         title: format!("Board {board_id}"),
@@ -921,9 +1000,10 @@ fn load_board_record_from_disk(
     let loro_path = board_dir.join("document.loro");
 
     if manifest_path.is_file() && document_path.is_file() {
-        let meta: BoardMeta =
+        let mut meta: BoardMeta =
             serde_json::from_str(&fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
+        resolve_legacy_meta_timestamps(&board_dir, &mut meta);
         let document: BoardDocument =
             serde_json::from_str(&fs::read_to_string(&document_path).map_err(|e| e.to_string())?)
                 .map_err(|e| e.to_string())?;
@@ -940,14 +1020,20 @@ fn load_board_record_from_disk(
 
     if loro_path.is_file() {
         if let Some((doc, document)) = try_load_document_from_loro(&loro_path) {
-            let meta: BoardMeta = if manifest_path.is_file() {
+            let mut meta: BoardMeta = if manifest_path.is_file() {
                 serde_json::from_str(
                     &fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?,
                 )
                 .unwrap_or_else(|_| build_default_board_record(data_root, board_id).meta)
             } else {
-                build_default_board_record(data_root, board_id).meta
+                let mut fallback = build_default_board_record(data_root, board_id).meta;
+                if let Some(mtime) = latest_board_mtime_iso(&board_dir) {
+                    fallback.created_at = mtime.clone();
+                    fallback.updated_at = mtime;
+                }
+                fallback
             };
+            resolve_legacy_meta_timestamps(&board_dir, &mut meta);
             let _ = persist_board_files(&board_dir, &meta, &document);
             return Ok(Some(StoredBoardRecord {
                 meta,
@@ -967,13 +1053,14 @@ impl Default for AppState {
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(".fsd-data");
         let state = Self::new(fallback_root);
+        let now = now_iso_utc();
         let default_meta = BoardMeta {
             id: "default".to_string(),
             title: "Untitled Board".to_string(),
             schema_version: CURRENT_SCHEMA_VERSION,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
-            created_at: "2026-12-24T00:00:00Z".to_string(),
-            updated_at: "2026-12-24T00:00:00Z".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
         };
         let default_doc = BoardDocument {
             nodes: Vec::new(),
@@ -1630,6 +1717,87 @@ mod tests {
                 None
             );
         });
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn timestamps_use_real_utc_resolve_legacy_and_update_on_mutation() {
+        assert_eq!(format_system_time_iso_utc(UNIX_EPOCH), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            format_system_time_iso_utc(UNIX_EPOCH + std::time::Duration::from_secs(1_709_164_800)),
+            "2024-02-29T00:00:00Z"
+        );
+        assert_eq!(
+            format_system_time_iso_utc(UNIX_EPOCH + std::time::Duration::from_secs(1_798_070_400)),
+            LEGACY_PLACEHOLDER_TIMESTAMP
+        );
+
+        let root = std::env::temp_dir().join("fsd-test-timestamps");
+        let _ = fs::remove_dir_all(&root);
+        let board_dir = root.join("boards").join("legacy-ts");
+        fs::create_dir_all(&board_dir).expect("create board dir");
+
+        let default_rec = build_default_board_record(&root, "fresh");
+        assert_ne!(default_rec.meta.created_at, LEGACY_PLACEHOLDER_TIMESTAMP);
+        assert_ne!(default_rec.meta.updated_at, LEGACY_PLACEHOLDER_TIMESTAMP);
+        assert!(default_rec.meta.updated_at.ends_with('Z'));
+
+        let mut legacy_meta = BoardMeta {
+            id: "legacy-ts".to_string(),
+            title: "Legacy".to_string(),
+            schema_version: CURRENT_SCHEMA_VERSION,
+            app_version: env!("CARGO_PKG_VERSION").to_string(),
+            created_at: LEGACY_PLACEHOLDER_TIMESTAMP.to_string(),
+            updated_at: LEGACY_PLACEHOLDER_TIMESTAMP.to_string(),
+        };
+        fs::write(
+            board_dir.join("manifest.json"),
+            serde_json::to_string(&legacy_meta).expect("serialize legacy meta"),
+        )
+        .expect("write manifest");
+
+        resolve_legacy_meta_timestamps(&board_dir, &mut legacy_meta);
+        assert_ne!(legacy_meta.created_at, LEGACY_PLACEHOLDER_TIMESTAMP);
+        assert_ne!(legacy_meta.updated_at, LEGACY_PLACEHOLDER_TIMESTAMP);
+
+        let mut custom_meta = legacy_meta.clone();
+        custom_meta.created_at = "2026-01-02T03:04:05Z".to_string();
+        custom_meta.updated_at = "2026-02-03T04:05:06Z".to_string();
+        resolve_legacy_meta_timestamps(&board_dir, &mut custom_meta);
+        assert_eq!(custom_meta.created_at, "2026-01-02T03:04:05Z");
+        assert_eq!(custom_meta.updated_at, "2026-02-03T04:05:06Z");
+
+        // Verify rename and dispatch update snapshot/meta updated_at from an old timestamp.
+        let state = AppState::new(root.clone());
+        let old_ts = "2026-01-01T00:00:00Z".to_string();
+        {
+            let mut guard = state.boards.try_write().expect("write lock");
+            let mut rec = build_default_board_record(&root, "mut-ts");
+            rec.meta.created_at = old_ts.clone();
+            rec.meta.updated_at = old_ts.clone();
+            guard.insert("mut-ts".to_string(), rec);
+        }
+
+        let (snap, _) = state
+            .dispatch_command_with_delta(
+                "mut-ts",
+                BoardCommand::CreateShape {
+                    node: sample_node("t1", 0.0, 0.0),
+                },
+            )
+            .expect("dispatch create shape");
+        assert_ne!(snap.meta.updated_at, old_ts);
+
+        {
+            let mut guard = state.boards.try_write().expect("write lock");
+            let rec = guard.get_mut("mut-ts").expect("record exists");
+            rec.meta.updated_at = old_ts.clone();
+        }
+        let renamed = state
+            .rename_board_sync("mut-ts", "Renamed Board")
+            .expect("rename");
+        assert_ne!(renamed.updated_at, old_ts);
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -439,7 +439,7 @@ function applyRoomState(state: {
         emit("board-shared", {
           boardId: target.id,
           joinCode: roomJoinCode.value,
-          peersOnline: Math.max(1, roomPeers.value.filter((p) => p.online).length),
+          peersOnline: roomPeers.value.filter((p) => p.peerId !== "local" && p.online).length,
           title: remoteTitle,
         });
       }
@@ -486,7 +486,7 @@ async function handleCreateInvite(displayName: string): Promise<void> {
     emit("board-shared", {
       boardId,
       joinCode,
-      peersOnline: Math.max(1, roomPeers.value.filter((p) => p.online).length),
+      peersOnline: roomPeers.value.filter((p) => p.peerId !== "local" && p.online).length,
       title: activeBoardTitle.value.replace(/\.fsd$/i, "").trim(),
     });
     toast.success("Đã tạo mã mời P2P và sao chép vào clipboard.");
