@@ -12,7 +12,9 @@ import type {
   BoardDeltaListener,
   EphemeralListener,
   FileMenuAction,
+  FsdSyncEvent,
   RoomShareState,
+  RoomTabMeta,
   Unsubscribe,
 } from "./backendAdapter";
 
@@ -71,6 +73,19 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<BoardSnapshot>("open_board", { boardId });
   }
 
+  async createBoard(meta: BoardMeta): Promise<BoardSnapshot> {
+    const snapshot = await this.openBoard(meta.id);
+    const cleanTitle = meta.title
+      .trim()
+      .replace(/\.fsd$/i, "")
+      .trim();
+    if (!cleanTitle || snapshot.meta.title === cleanTitle) {
+      return snapshot;
+    }
+    const updatedMeta = await this.renameBoard(meta.id, cleanTitle);
+    return { ...snapshot, meta: updatedMeta };
+  }
+
   async renameBoard(boardId: string, title: string): Promise<BoardMeta> {
     return getTauriInvoke()<BoardMeta>("rename_board", { boardId, title });
   }
@@ -98,8 +113,27 @@ export class TauriAdapter implements BackendAdapter {
     return listenTauriEvent<RoomShareState>(`fsd://board/${boardId}/peers`, listener);
   }
 
+  async subscribeFsdSync(
+    boardId: string,
+    listener: (event: FsdSyncEvent) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<FsdSyncEvent>(`fsd://board/${boardId}/fsd-sync`, listener);
+  }
+
   async subscribeFileMenu(listener: (action: FileMenuAction) => void): Promise<Unsubscribe> {
     return listenTauriEvent<FileMenuAction>("fsd://menu/file", listener);
+  }
+
+  async getLinkedFsdPath(boardId: string): Promise<string | null> {
+    return getTauriInvoke()<string | null>("get_linked_fsd_path", { boardId });
+  }
+
+  async pickSaveFsdPath(defaultName: string): Promise<string | null> {
+    return getTauriInvoke()<string | null>("pick_save_fsd_path", { defaultName });
+  }
+
+  async pickOpenFsdPath(): Promise<string | null> {
+    return getTauriInvoke()<string | null>("pick_open_fsd_path");
   }
 
   async exportFsdArchive(boardId: string, destPath: string): Promise<void> {
@@ -110,19 +144,34 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<OpenFsdResult>("open_fsd_archive", { archivePath });
   }
 
-  async createRoomInvite(boardId: string, displayName?: string): Promise<string> {
+  async createRoomInvite(
+    boardId: string,
+    displayName?: string,
+    tabs?: RoomTabMeta[]
+  ): Promise<string> {
     return getTauriInvoke()<string>("create_p2p_invite", {
       boardId,
       displayName: displayName?.trim() || null,
+      tabs: tabs ?? null,
     });
   }
 
-  async joinRoom(boardId: string, joinCode: string, displayName?: string): Promise<void> {
+  async joinRoom(
+    boardId: string,
+    joinCode: string,
+    displayName?: string,
+    useRemoteTitle?: boolean
+  ): Promise<void> {
     await getTauriInvoke()<void>("join_p2p_room", {
       boardId,
       joinCode,
       displayName: displayName?.trim() || null,
+      useRemoteTitle: Boolean(useRemoteTitle),
     });
+  }
+
+  async syncRoomTabs(boardId: string, tabs: RoomTabMeta[]): Promise<void> {
+    await getTauriInvoke()<void>("sync_p2p_tabs", { boardId, tabs });
   }
 
   async closeRoom(boardId: string): Promise<RoomShareState> {

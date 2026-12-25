@@ -1,57 +1,107 @@
 <script setup lang="ts">
-import { computed } from "vue";
-import { X } from "lucide-vue-next";
+import { computed, ref, watch } from "vue";
+import { Check, Copy, Loader2, X } from "lucide-vue-next";
 import { toast } from "vue-sonner";
+import type { BoardAccessRole } from "@drawteam/contract";
+import type { RoomPeerPresence } from "../../adapters/backendAdapter";
 import FlatSelect from "../ui/FlatSelect.vue";
 
-export interface RoomMember {
-  id: string;
-  name: string;
-  initials: string;
-  color: string;
-  role: "owner" | "edit" | "view";
-  badge?: string;
-  tag?: string;
-  sub: string;
-}
+const PEER_COLORS = ["#059669", "#7c3aed", "#d97706", "#2563eb", "#db2777", "#0891b2"] as const;
 
-const ROLE_OPTIONS: readonly { value: "edit" | "view"; label: string }[] = [
-  { value: "edit", label: "Edit" },
-  { value: "view", label: "View" },
+const ROLE_OPTIONS: readonly { value: BoardAccessRole; label: string }[] = [
+  { value: "can_view", label: "Chỉ xem" },
+  { value: "can_edit", label: "Chỉnh sửa" },
 ];
 
 const props = defineProps<{
   open: boolean;
   spaceName: string;
-  members: readonly RoomMember[];
+  isShared: boolean;
+  joinCode: string;
+  localRole: BoardAccessRole;
+  peers: readonly RoomPeerPresence[];
+  loading?: boolean;
+  creating?: boolean;
+  closing?: boolean;
+  updatingPeerId?: string | null;
+  error?: string | null;
 }>();
 
 const emit = defineEmits<{
   (e: "close"): void;
-  (e: "role-change", memberId: string, role: "edit" | "view"): void;
-  (e: "kick", memberId: string): void;
+  (e: "create-room"): void;
+  (e: "move-to-solo"): void;
+  (e: "role-change", peerId: string, role: BoardAccessRole): void;
   (e: "close-room"): void;
 }>();
 
-const roomLink = computed(() => `fsd.app/room/${props.spaceName.toLowerCase()}-8a92k`);
+const copied = ref(false);
+let copyTimer: ReturnType<typeof setTimeout> | null = null;
+
+const canManageRoles = computed(() => props.localRole === "can_edit");
+
+const sortedPeers = computed(() =>
+  [...props.peers].sort((a, b) => {
+    if (a.peerId === "local") return -1;
+    if (b.peerId === "local") return 1;
+    if (a.online !== b.online) return a.online ? -1 : 1;
+    return a.displayName.localeCompare(b.displayName);
+  })
+);
+
+function peerColor(peerId: string): string {
+  if (peerId === "local") return "#18181b";
+  let hash = 0;
+  for (let i = 0; i < peerId.length; i += 1) {
+    hash = (hash * 31 + peerId.charCodeAt(i)) >>> 0;
+  }
+  return PEER_COLORS[hash % PEER_COLORS.length];
+}
+
+function peerInitials(name: string, peerId: string): string {
+  const source = (name.trim() || peerId.trim() || "?").replace(/[^a-zA-Z0-9\p{L}\s]/gu, "");
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase() || "?";
+}
+
+function roleLabel(role: BoardAccessRole): string {
+  return role === "can_edit" ? "Chỉnh sửa" : "Chỉ xem";
+}
 
 async function handleCopyLink(): Promise<void> {
-  const link = roomLink.value;
+  const code = props.joinCode.trim();
+  if (!code) return;
   try {
     if (!navigator.clipboard?.writeText) {
       toast.error("Trình duyệt không hỗ trợ sao chép tự động. Vui lòng sao chép thủ công.");
       return;
     }
-    await navigator.clipboard.writeText(link);
-    toast.success(`Đã sao chép ${link}`);
+    await navigator.clipboard.writeText(code);
+    copied.value = true;
+    if (copyTimer) clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => {
+      copied.value = false;
+    }, 1800);
+    toast.success("Đã sao chép mã mời P2P");
   } catch {
-    toast.error("Không thể sao chép liên kết. Vui lòng sao chép thủ công.");
+    toast.error("Không thể sao chép mã mời. Vui lòng sao chép thủ công.");
   }
 }
 
-function handleRoleChange(memberId: string, value: string): void {
-  emit("role-change", memberId, value === "edit" ? "edit" : "view");
+function handleRoleChange(peerId: string, value: string): void {
+  const role: BoardAccessRole = value === "can_edit" ? "can_edit" : "can_view";
+  emit("role-change", peerId, role);
 }
+
+watch(
+  () => props.open,
+  (isOpen) => {
+    if (!isOpen) copied.value = false;
+  }
+);
 </script>
 
 <template>
@@ -65,9 +115,13 @@ function handleRoleChange(memberId: string, value: string): void {
       <div class="access-head">
         <div class="access-title-wrap">
           <span id="modal-access-title" class="text-[17px] font-bold">Quản lý quyền truy cập</span>
-          <span class="access-live">
+          <span v-if="isShared" class="access-live">
             <span class="status-dot" />
             Trực tuyến
+          </span>
+          <span v-else class="access-offline">
+            <span class="status-dot-off" />
+            Chưa mở phòng
           </span>
         </div>
         <button type="button" class="access-close" aria-label="Đóng" @click="emit('close')">
@@ -77,62 +131,128 @@ function handleRoleChange(memberId: string, value: string): void {
 
       <div class="access-body">
         <div class="text-[12.5px] text-[var(--text-secondary)]">
-          Đường dẫn phòng P2P · Space: <strong>{{ spaceName }}</strong> (Người mới mặc định: View)
+          Mã mời phòng P2P · Tệp: <strong>{{ spaceName }}</strong>
+          <span v-if="isShared"> (Người mới mặc định: Chỉ xem)</span>
         </div>
 
-        <div class="access-link-row">
-          <input
-            :value="roomLink"
-            class="access-link-input"
-            type="text"
-            readonly
-            aria-label="Đường dẫn phòng P2P"
-          />
-          <button type="button" class="access-copy-btn" @click="handleCopyLink">Sao chép</button>
+        <p
+          v-if="error"
+          role="alert"
+          class="rounded-lg border border-[var(--danger)]/40 bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]"
+        >
+          {{ error }}
+        </p>
+
+        <div
+          v-if="loading"
+          class="flex items-center justify-center gap-2 py-8 text-sm text-[var(--text-secondary)]"
+        >
+          <Loader2 class="h-4 w-4 animate-spin" />
+          Đang đồng bộ trạng thái phòng P2P...
         </div>
 
-        <div class="access-members-box">
-          <div class="access-members-label">THÀNH VIÊN TRONG PHÒNG ({{ members.length }})</div>
+        <template v-else-if="isShared">
+          <div class="access-link-row">
+            <input
+              :value="joinCode"
+              class="access-link-input"
+              type="text"
+              readonly
+              aria-label="Mã mời phòng P2P"
+              @focus="($event.target as HTMLInputElement | null)?.select()"
+            />
+            <button type="button" class="access-copy-btn" @click="handleCopyLink">
+              <Check v-if="copied" class="h-3.5 w-3.5" />
+              <Copy v-else class="h-3.5 w-3.5" />
+              {{ copied ? "Đã chép" : "Sao chép" }}
+            </button>
+          </div>
 
-          <div>
-            <div v-for="member in members" :key="member.id" class="member-row">
-              <div class="member-left">
-                <span class="member-avatar" :style="{ backgroundColor: member.color }">
-                  {{ member.initials }}
-                </span>
-                <div class="min-w-0">
-                  <div class="member-name">
-                    {{ member.name }}
-                    <span v-if="member.tag" class="role-badge member-tag">{{ member.tag }}</span>
+          <div class="access-members-box">
+            <div class="access-members-label">
+              THÀNH VIÊN ĐANG KẾT NỐI ({{ sortedPeers.length }})
+            </div>
+
+            <div
+              v-if="sortedPeers.length === 0"
+              class="py-3 text-center text-xs text-[var(--text-secondary)]"
+            >
+              Chưa có thành viên nào kết nối.
+            </div>
+            <div v-else>
+              <div v-for="peer in sortedPeers" :key="peer.peerId" class="member-row">
+                <div class="member-left">
+                  <span class="member-avatar" :style="{ backgroundColor: peerColor(peer.peerId) }">
+                    {{ peerInitials(peer.displayName, peer.peerId) }}
+                  </span>
+                  <div class="min-w-0">
+                    <div class="member-name truncate">
+                      {{ peer.displayName || peer.peerId }}
+                      <span
+                        v-if="peer.peerId === 'local'"
+                        class="ml-1 text-xs font-normal text-[var(--text-secondary)]"
+                      >
+                        (Bạn)
+                      </span>
+                    </div>
+                    <div class="member-sub">
+                      {{ peer.online ? "Đang trực tuyến" : "Ngoại tuyến" }} ·
+                      {{ roleLabel(peer.role) }}
+                    </div>
                   </div>
-                  <div class="member-sub">{{ member.sub }}</div>
                 </div>
-              </div>
 
-              <div class="member-actions">
-                <span v-if="member.role === 'owner'" class="role-badge">{{ member.badge }}</span>
-                <template v-else>
-                  <div class="w-[82px]">
+                <div class="member-actions">
+                  <span v-if="peer.peerId === 'local' || !canManageRoles" class="role-badge">
+                    {{ peer.peerId === "local" ? roleLabel(localRole) : roleLabel(peer.role) }}
+                  </span>
+                  <div v-else class="w-[104px]">
                     <FlatSelect
-                      :model-value="member.role"
+                      :model-value="peer.role"
                       :options="ROLE_OPTIONS"
                       size="sm"
-                      :aria-label="`Quyền của ${member.name}`"
-                      @change="(val: string) => handleRoleChange(member.id, val)"
+                      :disabled="updatingPeerId === peer.peerId"
+                      :aria-label="`Quyền của ${peer.displayName || peer.peerId}`"
+                      @change="(val: string) => handleRoleChange(peer.peerId, val)"
                     />
                   </div>
-                  <button type="button" class="member-kick-btn" @click="emit('kick', member.id)">
-                    Mời ra
-                  </button>
-                </template>
+                </div>
               </div>
             </div>
           </div>
-        </div>
 
-        <button type="button" class="access-close-room" @click="emit('close-room')">
-          Đóng phòng P2P
-        </button>
+          <button
+            type="button"
+            class="access-close-room"
+            :disabled="closing"
+            @click="emit('close-room')"
+          >
+            {{ closing ? "Đang đóng phòng..." : "Đóng phòng P2P" }}
+          </button>
+        </template>
+
+        <template v-else>
+          <div
+            class="rounded-xl border border-[var(--border-default)] bg-[var(--bg-app)] p-4 text-[13px] text-[var(--text-secondary)]"
+          >
+            Phòng P2P cho tệp này hiện chưa mở (có thể do ứng dụng vừa khởi động lại hoặc phòng đã
+            bị đóng). Mở lại phòng để nhận mã mời mới và kết nối thành viên thật.
+          </div>
+          <div class="flex gap-2">
+            <button
+              type="button"
+              class="access-copy-btn flex-1 justify-center"
+              :disabled="creating"
+              @click="emit('create-room')"
+            >
+              <Loader2 v-if="creating" class="h-3.5 w-3.5 animate-spin" />
+              {{ creating ? "Đang mở phòng..." : "Mở lại phòng P2P" }}
+            </button>
+            <button type="button" class="access-secondary-btn" @click="emit('move-to-solo')">
+              Chuyển về Solo
+            </button>
+          </div>
+        </template>
       </div>
     </div>
   </div>
@@ -190,11 +310,30 @@ function handleRoleChange(memberId: string, value: string): void {
   color: var(--success);
 }
 
+.access-offline {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 10px;
+  border-radius: 999px;
+  font-size: 12px;
+  font-weight: 500;
+  background: var(--bg-surface);
+  color: var(--text-secondary);
+}
+
 .status-dot {
   width: 6px;
   height: 6px;
   border-radius: 999px;
   background: var(--success);
+}
+
+.status-dot-off {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--text-secondary);
 }
 
 .access-close {
@@ -235,13 +374,17 @@ function handleRoleChange(memberId: string, value: string): void {
   border-radius: 8px;
   background: var(--bg-canvas);
   padding: 0 12px;
-  font-size: 13px;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 12px;
   color: var(--text-secondary);
 }
 
 .access-copy-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
   height: 38px;
-  padding: 0 16px;
+  padding: 0 14px;
   border-radius: 8px;
   border: 0;
   background: var(--primary);
@@ -250,6 +393,28 @@ function handleRoleChange(memberId: string, value: string): void {
   font-weight: 500;
   cursor: pointer;
   flex-shrink: 0;
+}
+
+.access-copy-btn:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
+}
+
+.access-secondary-btn {
+  height: 38px;
+  padding: 0 14px;
+  border-radius: 8px;
+  border: 1px solid var(--border-default);
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.access-secondary-btn:hover {
+  background: var(--bg-surface);
 }
 
 .access-members-box {
@@ -320,13 +485,6 @@ function handleRoleChange(memberId: string, value: string): void {
   color: var(--text-secondary);
 }
 
-.member-tag {
-  margin-left: 4px;
-  background: var(--warning-soft);
-  border-color: color-mix(in srgb, var(--warning) 35%, transparent);
-  color: var(--warning);
-}
-
 .member-sub {
   font-size: 11.5px;
   color: var(--text-secondary);
@@ -337,22 +495,6 @@ function handleRoleChange(memberId: string, value: string): void {
   align-items: center;
   gap: 6px;
   flex-shrink: 0;
-}
-
-.member-kick-btn {
-  height: 32px;
-  padding: 0 10px;
-  border: 1px solid var(--border-default);
-  border-radius: 8px;
-  background: var(--bg-app);
-  color: var(--danger);
-  font-size: 12px;
-  font-weight: 500;
-  cursor: pointer;
-}
-
-.member-kick-btn:hover {
-  background: var(--danger-soft);
 }
 
 .access-close-room {
@@ -367,7 +509,12 @@ function handleRoleChange(memberId: string, value: string): void {
   cursor: pointer;
 }
 
-.access-close-room:hover {
+.access-close-room:hover:not(:disabled) {
   background: var(--danger-soft);
+}
+
+.access-close-room:disabled {
+  opacity: 0.6;
+  cursor: not-allowed;
 }
 </style>

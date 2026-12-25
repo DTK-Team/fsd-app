@@ -261,6 +261,17 @@ function getFilterTooltip(filter: WorkspaceFilter): string {
   transform: translateX(-50%) translateY(0);
 }
 
+.actions .icon-btn:last-child::after {
+  left: auto;
+  right: 0;
+  transform: translateY(-2px);
+}
+
+.actions .icon-btn:last-child:hover::after,
+.actions .icon-btn:last-child:focus-visible::after {
+  transform: translateY(0);
+}
+
 .icon-btn.primary {
   background: var(--primary);
   border: 1px solid var(--primary);

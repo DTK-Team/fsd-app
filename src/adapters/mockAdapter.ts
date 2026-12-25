@@ -102,7 +102,13 @@ export class MockAdapter implements BackendAdapter {
   private readonly roomStates = new Map<string, RoomShareState>();
   private readonly roomListeners = new Map<string, Set<(state: RoomShareState) => void>>();
 
-  constructor(initial?: BoardSnapshot) {
+  constructor(initial?: BoardSnapshot | BoardSnapshot[]) {
+    if (Array.isArray(initial)) {
+      for (const snap of initial) {
+        this.snapshots.set(snap.meta.id, snap);
+      }
+      return;
+    }
     const starter = initial ?? createStarterSnapshot();
     this.snapshots.set(starter.meta.id, starter);
   }
@@ -125,6 +131,25 @@ export class MockAdapter implements BackendAdapter {
       throw new Error(`Board not found: ${boardId}`);
     }
     return existing;
+  }
+
+  async createBoard(meta: BoardMeta): Promise<BoardSnapshot> {
+    const existing = this.snapshots.get(meta.id);
+    if (existing) return existing;
+    const now = new Date().toISOString();
+    const snapshot: BoardSnapshot = {
+      meta: {
+        ...meta,
+        schemaVersion: meta.schemaVersion || CURRENT_SCHEMA_VERSION,
+        appVersion: meta.appVersion || "0.1.0",
+        createdAt: meta.createdAt || now,
+        updatedAt: meta.updatedAt || now,
+      },
+      nodes: [],
+      snapshots: [],
+    };
+    this.snapshots.set(meta.id, snapshot);
+    return snapshot;
   }
 
   async renameBoard(boardId: string, title: string): Promise<BoardMeta> {
@@ -263,14 +288,71 @@ export class MockAdapter implements BackendAdapter {
   }
 
   async joinRoom(boardId: string, joinCode: string, displayName?: string): Promise<void> {
+    const trimmed = joinCode.trim();
+    if (!trimmed) {
+      throw new Error("Mã mời không được để trống.");
+    }
+    const isMockInvite = trimmed.startsWith("mock-invite:");
+    let isCompactInvite = false;
+    if (!isMockInvite && trimmed.startsWith("fsd-invite:")) {
+      const encoded = trimmed.slice("fsd-invite:".length).trim().replace(/=+$/, "");
+      if (encoded && /^[A-Za-z0-9_-]+$/.test(encoded) && encoded.length % 4 !== 1) {
+        try {
+          const base64 = encoded.replace(/-/g, "+").replace(/_/g, "/");
+          const binary = atob(base64 + "=".repeat((4 - (base64.length % 4)) % 4));
+          isCompactInvite =
+            binary.length >= 34 &&
+            binary.charCodeAt(0) === 1 &&
+            binary.length === 34 + binary.charCodeAt(1) * 32;
+        } catch {
+          isCompactInvite = false;
+        }
+      }
+    }
+    let isJsonInvite = false;
+    if (!isMockInvite && !isCompactInvite) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed);
+        isJsonInvite =
+          typeof parsed === "object" && parsed !== null && "topic_id" in (parsed as object);
+      } catch {
+        isJsonInvite = false;
+      }
+    }
+    if (!isMockInvite && !isCompactInvite && !isJsonInvite) {
+      throw new Error("Mã mời không hợp lệ. Vui lòng dán đúng mã mời P2P từ chủ phòng.");
+    }
+
+    if (!this.snapshots.has(boardId)) {
+      const now = new Date().toISOString();
+      this.snapshots.set(boardId, {
+        meta: {
+          id: boardId,
+          title: boardId,
+          schemaVersion: CURRENT_SCHEMA_VERSION,
+          appVersion: "0.1.0",
+          createdAt: now,
+          updatedAt: now,
+        },
+        nodes: [],
+        snapshots: [],
+        tabs: [],
+        activeTabId: null,
+      });
+    }
+
+    const peerName = displayName?.trim() || "You";
+    const existing = this.roomStates.get(boardId);
+    const otherPeers = existing ? existing.peers.filter((peer) => peer.peerId !== "local") : [];
     const state: RoomShareState = {
-      joinCode: joinCode.trim(),
+      joinCode: trimmed,
       role: "can_view",
       isShared: true,
       peers: [
+        ...otherPeers,
         {
           peerId: "local",
-          displayName: displayName?.trim() || "You",
+          displayName: peerName,
           role: "can_view",
           online: true,
         },

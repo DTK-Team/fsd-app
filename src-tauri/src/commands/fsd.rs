@@ -15,7 +15,35 @@ use fsd_core::utils::save_doc_to_disk;
 use loro::{LoroDoc, LoroValue};
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use tauri::Emitter;
 use tokio::sync::RwLock;
+
+#[derive(Debug, Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FsdSyncEvent {
+    pub board_id: String,
+    pub path: String,
+    pub ok: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+const LINKED_PATHS_FILE: &str = "linked-fsd-paths.json";
+const LINKED_SYNC_DEBOUNCE_MS: u64 = 1200;
+
+fn load_linked_paths(data_root: &Path) -> HashMap<String, PathBuf> {
+    let path = data_root.join(LINKED_PATHS_FILE);
+    let Ok(raw) = fs::read_to_string(&path) else {
+        return HashMap::new();
+    };
+    match serde_json::from_str::<HashMap<String, PathBuf>>(&raw) {
+        Ok(map) => map,
+        Err(err) => {
+            eprintln!("[fsd] không đọc được {LINKED_PATHS_FILE}: {err}");
+            HashMap::new()
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct FsdBundle {
@@ -48,13 +76,48 @@ pub struct StoredBoardRecord {
 pub struct AppState {
     pub data_root: PathBuf,
     pub boards: Arc<RwLock<HashMap<String, StoredBoardRecord>>>,
+    pub persist_versions: Arc<std::sync::Mutex<HashMap<String, u64>>>,
+    pub linked_paths: Arc<RwLock<HashMap<String, PathBuf>>>,
+    pub sync_versions: Arc<std::sync::Mutex<HashMap<String, u64>>>,
+}
+
+fn diff_nodes(
+    prev: &[fsd_contract::ShapeNode],
+    next: &[fsd_contract::ShapeNode],
+) -> Option<fsd_contract::BoardDelta> {
+    let prev_map: HashMap<&str, &fsd_contract::ShapeNode> =
+        prev.iter().map(|n| (n.id.as_str(), n)).collect();
+    let next_ids: std::collections::HashSet<&str> =
+        next.iter().map(|n| n.id.as_str()).collect();
+    let mut delta = fsd_contract::BoardDelta::default();
+    for node in next {
+        match prev_map.get(node.id.as_str()) {
+            None => delta.added.push(node.clone()),
+            Some(old) if *old != node => delta.updated.push(node.clone()),
+            Some(_) => {}
+        }
+    }
+    for old in prev {
+        if !next_ids.contains(old.id.as_str()) {
+            delta.removed_ids.push(old.id.clone());
+        }
+    }
+    if delta.added.is_empty() && delta.updated.is_empty() && delta.removed_ids.is_empty() {
+        None
+    } else {
+        Some(delta)
+    }
 }
 
 impl AppState {
     pub fn new(data_root: PathBuf) -> Self {
+        let linked_paths = load_linked_paths(&data_root);
         Self {
             data_root,
             boards: Arc::new(RwLock::new(HashMap::new())),
+            persist_versions: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            linked_paths: Arc::new(RwLock::new(linked_paths)),
+            sync_versions: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
     }
 
@@ -66,10 +129,175 @@ impl AppState {
         self.data_root.join("boards").join(board_id).join("assets")
     }
 
-    pub async fn upsert_board(&self, meta: BoardMeta, document: BoardDocument) -> PathBuf {
+    fn persist_linked_paths(&self, map: &HashMap<String, PathBuf>) -> Result<(), String> {
+        let json = serde_json::to_string_pretty(map).map_err(|err| err.to_string())?;
+        write_file_atomic(&self.data_root.join(LINKED_PATHS_FILE), &json)
+    }
+
+    pub async fn get_linked_fsd_path(&self, board_id: &str) -> Result<Option<PathBuf>, String> {
+        validate_board_id(board_id)?;
+        let guard = self.linked_paths.read().await;
+        Ok(guard.get(board_id).cloned())
+    }
+
+    pub async fn set_linked_fsd_path(
+        &self,
+        board_id: &str,
+        dest_path: PathBuf,
+    ) -> Result<(), String> {
+        validate_board_id(board_id)?;
+        let mut guard = self.linked_paths.write().await;
+        guard.insert(board_id.to_string(), dest_path);
+        self.persist_linked_paths(&guard)
+    }
+
+    pub fn remove_linked_fsd_path_sync(&self, board_id: &str) {
+        let _ = self.next_sync_generation(board_id);
+        match self.linked_paths.try_write() {
+            Ok(mut guard) => {
+                if guard.remove(board_id).is_some() {
+                    if let Err(err) = self.persist_linked_paths(&guard) {
+                        eprintln!("[fsd] không cập nhật được {LINKED_PATHS_FILE}: {err}");
+                    }
+                }
+            }
+            Err(_) => {
+                eprintln!("[fsd] bỏ qua xóa liên kết .fsd cho {board_id}: linked_paths đang bận");
+            }
+        }
+    }
+
+    pub fn next_sync_generation(&self, board_id: &str) -> u64 {
+        let mut versions = self.sync_versions.lock().unwrap_or_else(|e| e.into_inner());
+        let entry = versions.entry(board_id.to_string()).or_insert(0);
+        *entry += 1;
+        *entry
+    }
+
+    pub fn schedule_sync_linked_fsd(&self, board_id: String, app: Option<tauri::AppHandle>) {
+        // Fast path: bỏ qua ngay nếu board chưa liên kết file .fsd nào.
+        if let Ok(guard) = self.linked_paths.try_read() {
+            if !guard.contains_key(&board_id) {
+                return;
+            }
+        }
+
+        let version = self.next_sync_generation(&board_id);
+        let state = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(LINKED_SYNC_DEBOUNCE_MS)).await;
+            let is_latest = {
+                let guard = state
+                    .sync_versions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.get(&board_id).copied() == Some(version)
+            };
+            if !is_latest {
+                return;
+            }
+            let Some(dest_path) = state.linked_paths.read().await.get(&board_id).cloned() else {
+                return;
+            };
+            let path_display = dest_path.to_string_lossy().into_owned();
+            let result = write_board_fsd_archive(&state, &board_id, dest_path).await;
+            let is_still_latest = {
+                let guard = state
+                    .sync_versions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.get(&board_id).copied() == Some(version)
+            };
+            let event = match result {
+                Ok(_) => FsdSyncEvent {
+                    board_id: board_id.clone(),
+                    path: path_display,
+                    ok: true,
+                    error: None,
+                },
+                Err(err) => {
+                    let message = export_error_message(&err);
+                    eprintln!("[fsd] đồng bộ tự động .fsd thất bại ({board_id}): {message}");
+                    if !is_still_latest {
+                        return;
+                    }
+                    FsdSyncEvent {
+                        board_id: board_id.clone(),
+                        path: path_display,
+                        ok: false,
+                        error: Some(message),
+                    }
+                }
+            };
+            if let Some(handle) = app {
+                let _ = handle.emit(&format!("fsd://board/{board_id}/fsd-sync"), event);
+            }
+        });
+    }
+
+    pub fn schedule_persist(
+        &self,
+        board_id: String,
+        board_dir: PathBuf,
+        meta: BoardMeta,
+        document: BoardDocument,
+        doc: LoroDoc,
+    ) {
+        let version = {
+            let mut versions = self
+                .persist_versions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let entry = versions.entry(board_id.clone()).or_insert(0);
+            *entry += 1;
+            *entry
+        };
+        let versions = self.persist_versions.clone();
+        let loro_path = board_dir.join("document.loro");
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let is_latest = {
+                let guard = versions.lock().unwrap_or_else(|e| e.into_inner());
+                guard.get(&board_id).copied() == Some(version)
+            };
+            if !is_latest {
+                return;
+            }
+            let board_id_for_json = board_id.clone();
+            let doc_for_save = doc.clone();
+            let document_for_loro = document.clone();
+            let json_res = tokio::task::spawn_blocking(move || {
+                persist_board_files(&board_dir, &meta, &document)?;
+                sync_loro_from_document(&doc_for_save, &document_for_loro)
+            })
+            .await;
+            match json_res {
+                Ok(Err(err)) => {
+                    eprintln!("[fsd] lưu JSON/Loro thất bại ({board_id_for_json}): {err}");
+                    return;
+                }
+                Err(err) => {
+                    eprintln!("[fsd] task lưu board lỗi ({board_id_for_json}): {err}");
+                    return;
+                }
+                Ok(Ok(())) => {}
+            }
+            if let Err(err) = save_doc_to_disk(&doc, &loro_path).await {
+                eprintln!("[fsd] lưu Loro thất bại ({board_id}): {err}");
+            }
+        });
+    }
+
+    pub async fn upsert_board(
+        &self,
+        meta: BoardMeta,
+        document: BoardDocument,
+    ) -> Result<PathBuf, String> {
+        validate_board_id(&meta.id)?;
         let board_dir = self.data_root.join("boards").join(&meta.id);
+        persist_board_files(&board_dir, &meta, &document)?;
         let doc = LoroDoc::new();
-        let _ = sync_loro_from_document(&doc, &document);
+        sync_loro_from_document(&doc, &document)?;
         let mut guard = self.boards.write().await;
         guard.insert(
             meta.id.clone(),
@@ -80,7 +308,39 @@ impl AppState {
                 doc,
             },
         );
-        board_dir
+        Ok(board_dir)
+    }
+
+    pub async fn apply_remote_document(
+        &self,
+        board_id: &str,
+        mut document: BoardDocument,
+    ) -> Result<Option<fsd_contract::BoardDelta>, String> {
+        validate_board_id(board_id)?;
+        let (delta, board_dir, meta, doc, next_doc) = {
+            let mut guard = self.boards.write().await;
+            let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+            if document.tabs.is_none() {
+                document.tabs = record.document.tabs.clone();
+            }
+            if document.active_tab_id.is_none() {
+                document.active_tab_id = record.document.active_tab_id.clone();
+            }
+            let Some(delta) = diff_nodes(&record.document.nodes, &document.nodes) else {
+                return Ok(None);
+            };
+            record.document = document.clone();
+            (
+                delta,
+                record.board_dir.clone(),
+                record.meta.clone(),
+                record.doc.clone(),
+                document,
+            )
+        };
+        self.schedule_persist(board_id.to_string(), board_dir, meta, next_doc, doc);
+        self.schedule_sync_linked_fsd(board_id.to_string(), None);
+        Ok(Some(delta))
     }
 
     pub fn list_boards_sync(&self) -> Result<Vec<BoardMeta>, String> {
@@ -93,14 +353,32 @@ impl AppState {
         let boards_dir = self.data_root.join("boards");
         if let Ok(entries) = std::fs::read_dir(&boards_dir) {
             for entry in entries.flatten() {
-                let manifest_path = entry.path().join("manifest.json");
-                if !manifest_path.is_file() {
+                let path = entry.path();
+                if !path.is_dir() {
                     continue;
                 }
-                if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-                    if let Ok(meta) = serde_json::from_str::<BoardMeta>(&raw) {
-                        if !metas.iter().any(|existing| existing.id == meta.id) {
-                            metas.push(meta);
+                let manifest_path = path.join("manifest.json");
+                if manifest_path.is_file() {
+                    if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
+                        if let Ok(meta) = serde_json::from_str::<BoardMeta>(&raw) {
+                            if !metas.iter().any(|existing| existing.id == meta.id) {
+                                metas.push(meta);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                let loro_path = path.join("document.loro");
+                if loro_path.is_file() {
+                    if let Some(board_id) = path.file_name().and_then(|n| n.to_str()) {
+                        if validate_board_id(board_id).is_ok()
+                            && !metas.iter().any(|existing| existing.id == board_id)
+                        {
+                            if let Some((_doc, document)) = try_load_document_from_loro(&loro_path) {
+                                let meta = build_default_board_record(&self.data_root, board_id).meta;
+                                let _ = persist_board_files(&path, &meta, &document);
+                                metas.push(meta);
+                            }
                         }
                     }
                 }
@@ -109,6 +387,31 @@ impl AppState {
 
         metas.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(metas)
+    }
+
+    pub async fn open_board_async(&self, board_id: &str) -> Result<BoardSnapshot, String> {
+        validate_board_id(board_id)?;
+        {
+            let guard = self.boards.read().await;
+            if let Some(record) = guard.get(board_id) {
+                return Ok(BoardSnapshot {
+                    meta: record.meta.clone(),
+                    nodes: record.document.nodes.clone(),
+                    snapshots: record.document.snapshots.clone(),
+                    tabs: record.document.tabs.clone(),
+                    active_tab_id: record.document.active_tab_id.clone(),
+                });
+            }
+        }
+        let mut guard = self.boards.write().await;
+        let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+        Ok(BoardSnapshot {
+            meta: record.meta.clone(),
+            nodes: record.document.nodes.clone(),
+            snapshots: record.document.snapshots.clone(),
+            tabs: record.document.tabs.clone(),
+            active_tab_id: record.document.active_tab_id.clone(),
+        })
     }
 
     pub fn open_board_sync(&self, board_id: &str) -> Result<BoardSnapshot, String> {
@@ -149,13 +452,48 @@ impl AppState {
         if !guard.contains_key(board_id) {
             let record = match load_board_record_from_disk(&self.data_root, board_id)? {
                 Some(loaded) => loaded,
-                None => build_default_board_record(&self.data_root, board_id),
+                None => {
+                    let created = build_default_board_record(&self.data_root, board_id);
+                    persist_board_files(&created.board_dir, &created.meta, &created.document)?;
+                    created
+                }
             };
             guard.insert(board_id.to_string(), record);
         }
         guard
             .get_mut(board_id)
             .ok_or_else(|| format!("Board not found: {board_id}"))
+    }
+
+    pub async fn rename_board_if_changed_async(
+        &self,
+        board_id: &str,
+        title: &str,
+    ) -> Result<Option<BoardMeta>, String> {
+        validate_board_id(board_id)?;
+        let trimmed = title.trim();
+        let base_title = trimmed
+            .strip_suffix(".fsd")
+            .or_else(|| trimmed.strip_suffix(".FSD"))
+            .unwrap_or(trimmed)
+            .trim();
+        if base_title.is_empty() {
+            return Ok(None);
+        }
+        let (board_dir, meta) = {
+            let mut guard = self.boards.write().await;
+            let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+            if record.meta.title == base_title {
+                return Ok(None);
+            }
+            record.meta.title = base_title.to_string();
+            (record.board_dir.clone(), record.meta.clone())
+        };
+        let meta_ret = meta.clone();
+        tokio::task::spawn_blocking(move || persist_manifest(&board_dir, &meta))
+            .await
+            .map_err(|e| e.to_string())??;
+        Ok(Some(meta_ret))
     }
 
     pub fn rename_board_sync(&self, board_id: &str, title: &str) -> Result<BoardMeta, String> {
@@ -175,15 +513,11 @@ impl AppState {
             .try_write()
             .map_err(|_| "Board state đang bận".to_string())?;
         let record = self.ensure_board_record_mut(&mut guard, board_id)?;
-        record.meta.title = base_title.to_string();
-
-        let manifest_path = record.board_dir.join("manifest.json");
-        if manifest_path.is_file() {
-            let tmp_path = record.board_dir.join("manifest.json.tmp");
-            let json = serde_json::to_string_pretty(&record.meta).map_err(|e| e.to_string())?;
-            fs::write(&tmp_path, json).map_err(|e| e.to_string())?;
-            fs::rename(&tmp_path, &manifest_path).map_err(|e| e.to_string())?;
+        if record.meta.title == base_title {
+            return Ok(record.meta.clone());
         }
+        record.meta.title = base_title.to_string();
+        persist_manifest(&record.board_dir, &record.meta)?;
 
         Ok(record.meta.clone())
     }
@@ -204,6 +538,7 @@ impl AppState {
         if board_dir.is_dir() {
             fs::remove_dir_all(&board_dir).map_err(|e| e.to_string())?;
         }
+        self.remove_linked_fsd_path_sync(board_id);
         Ok(())
     }
 
@@ -214,6 +549,35 @@ impl AppState {
     ) -> Result<BoardSnapshot, String> {
         let (snapshot, _) = self.dispatch_command_with_delta(board_id, command)?;
         Ok(snapshot)
+    }
+
+    pub async fn dispatch_command_with_delta_async(
+        &self,
+        board_id: &str,
+        command: fsd_contract::BoardCommand,
+    ) -> Result<
+        (
+            BoardSnapshot,
+            fsd_contract::BoardDelta,
+            Option<(PathBuf, BoardMeta, BoardDocument, LoroDoc)>,
+        ),
+        String,
+    > {
+        validate_board_id(board_id)?;
+        let mut guard = self.boards.write().await;
+        let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+        let (snapshot, delta) = apply_command_to_record(record, command);
+        let has_changes =
+            !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
+        let persist_args = has_changes.then(|| {
+            (
+                record.board_dir.clone(),
+                record.meta.clone(),
+                record.document.clone(),
+                record.doc.clone(),
+            )
+        });
+        Ok((snapshot, delta, persist_args))
     }
 
     pub fn dispatch_command_with_delta(
@@ -229,30 +593,45 @@ impl AppState {
             .map_err(|_| "Board state đang bận".to_string())?;
 
         let record = self.ensure_board_record_mut(&mut guard, board_id)?;
-        let mut delta = fsd_contract::BoardDelta::default();
+        let (snapshot, delta) = apply_command_to_record(record, command);
 
-        match command {
-            fsd_contract::BoardCommand::CreateShape { node } => {
-                if let Some(existing) = record.document.nodes.iter_mut().find(|n| n.id == node.id) {
-                    *existing = node.clone();
-                    delta.updated.push(node);
-                } else {
-                    delta.added.push(node.clone());
-                    record.document.nodes.push(node);
+        let has_changes =
+            !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
+        if has_changes {
+            let _ = sync_loro_from_document(&record.doc, &record.document);
+        }
+
+        Ok((snapshot, delta))
+    }
+}
+
+fn apply_command_to_record(
+    record: &mut StoredBoardRecord,
+    command: fsd_contract::BoardCommand,
+) -> (BoardSnapshot, fsd_contract::BoardDelta) {
+    let mut delta = fsd_contract::BoardDelta::default();
+    match command {
+        fsd_contract::BoardCommand::CreateShape { node } => {
+            if let Some(existing) = record.document.nodes.iter_mut().find(|n| n.id == node.id) {
+                *existing = node.clone();
+                delta.updated.push(node);
+            } else {
+                delta.added.push(node.clone());
+                record.document.nodes.push(node);
+            }
+        }
+        fsd_contract::BoardCommand::CommitTransform { transforms } => {
+            for t in transforms {
+                if let Some(node) = record.document.nodes.iter_mut().find(|n| n.id == t.id) {
+                    node.x = t.x;
+                    node.y = t.y;
+                    node.width = t.width;
+                    node.height = t.height;
+                    node.rotation = t.rotation;
+                    delta.updated.push(node.clone());
                 }
             }
-            fsd_contract::BoardCommand::CommitTransform { transforms } => {
-                for t in transforms {
-                    if let Some(node) = record.document.nodes.iter_mut().find(|n| n.id == t.id) {
-                        node.x = t.x;
-                        node.y = t.y;
-                        node.width = t.width;
-                        node.height = t.height;
-                        node.rotation = t.rotation;
-                        delta.updated.push(node.clone());
-                    }
-                }
-            }
+        }
             fsd_contract::BoardCommand::UpdateProps { id, patch } => {
                 if let Some(node) = record.document.nodes.iter_mut().find(|n| n.id == id) {
                     if let Some(locked) = patch.locked {
@@ -388,13 +767,6 @@ impl AppState {
             }
         }
 
-        let has_changes = !delta.added.is_empty()
-            || !delta.updated.is_empty()
-            || !delta.removed_ids.is_empty();
-        if has_changes {
-            let _ = sync_loro_from_document(&record.doc, &record.document);
-        }
-
         let snapshot = BoardSnapshot {
             meta: record.meta.clone(),
             nodes: record.document.nodes.clone(),
@@ -402,9 +774,10 @@ impl AppState {
             tabs: record.document.tabs.clone(),
             active_tab_id: record.document.active_tab_id.clone(),
         };
-        Ok((snapshot, delta))
+        (snapshot, delta)
     }
 
+impl AppState {
     pub async fn build_fsd_bundle(&self, board_id: &str) -> Result<FsdBundle, ArchiveError> {
         if board_id.trim().is_empty() {
             return Err(ArchiveError::InvalidPath("board_id không được rỗng".into()));
@@ -478,6 +851,46 @@ fn validate_board_id(board_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let tmp_name = path
+        .file_name()
+        .map(|name| format!("{}.tmp", name.to_string_lossy()))
+        .unwrap_or_else(|| "file.tmp".to_string());
+    let tmp_path = path.with_file_name(tmp_name);
+    fs::write(&tmp_path, content).map_err(|e| e.to_string())?;
+    fs::rename(&tmp_path, path).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+fn persist_manifest(board_dir: &Path, meta: &BoardMeta) -> Result<(), String> {
+    let json = serde_json::to_string_pretty(meta).map_err(|e| e.to_string())?;
+    write_file_atomic(&board_dir.join("manifest.json"), &json)
+}
+
+fn persist_board_files(
+    board_dir: &Path,
+    meta: &BoardMeta,
+    document: &BoardDocument,
+) -> Result<(), String> {
+    persist_manifest(board_dir, meta)?;
+    let doc_json = serde_json::to_string_pretty(document).map_err(|e| e.to_string())?;
+    write_file_atomic(&board_dir.join("document.json"), &doc_json)
+}
+
+fn try_load_document_from_loro(loro_path: &Path) -> Option<(LoroDoc, BoardDocument)> {
+    let bytes = fs::read(loro_path).ok()?;
+    let doc = LoroDoc::new();
+    doc.import(&bytes).ok()?;
+    let deep = doc.get_map("document").get_deep_value();
+    let val = serde_json::to_value(deep).ok()?;
+    let payload = val.get("payload")?.clone();
+    let document: BoardDocument = serde_json::from_value(payload).ok()?;
+    Some((doc, document))
+}
+
 fn load_board_record_from_disk(
     data_root: &Path,
     board_id: &str,
@@ -486,25 +899,47 @@ fn load_board_record_from_disk(
     let board_dir = data_root.join("boards").join(board_id);
     let manifest_path = board_dir.join("manifest.json");
     let document_path = board_dir.join("document.json");
-    if !(manifest_path.is_file() && document_path.is_file()) {
-        return Ok(None);
+    let loro_path = board_dir.join("document.loro");
+
+    if manifest_path.is_file() && document_path.is_file() {
+        let meta: BoardMeta =
+            serde_json::from_str(&fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+        let document: BoardDocument =
+            serde_json::from_str(&fs::read_to_string(&document_path).map_err(|e| e.to_string())?)
+                .map_err(|e| e.to_string())?;
+
+        let doc = LoroDoc::new();
+        sync_loro_from_document(&doc, &document)?;
+        return Ok(Some(StoredBoardRecord {
+            meta,
+            document,
+            board_dir,
+            doc,
+        }));
     }
 
-    let meta: BoardMeta =
-        serde_json::from_str(&fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
-    let document: BoardDocument =
-        serde_json::from_str(&fs::read_to_string(&document_path).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    if loro_path.is_file() {
+        if let Some((doc, document)) = try_load_document_from_loro(&loro_path) {
+            let meta: BoardMeta = if manifest_path.is_file() {
+                serde_json::from_str(
+                    &fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?,
+                )
+                .unwrap_or_else(|_| build_default_board_record(data_root, board_id).meta)
+            } else {
+                build_default_board_record(data_root, board_id).meta
+            };
+            let _ = persist_board_files(&board_dir, &meta, &document);
+            return Ok(Some(StoredBoardRecord {
+                meta,
+                document,
+                board_dir,
+                doc,
+            }));
+        }
+    }
 
-    let doc = LoroDoc::new();
-    sync_loro_from_document(&doc, &document)?;
-    Ok(Some(StoredBoardRecord {
-        meta,
-        document,
-        board_dir,
-        doc,
-    }))
+    Ok(None)
 }
 
 impl Default for AppState {
@@ -549,7 +984,7 @@ impl Default for AppState {
 #[derive(Debug, Clone, Serialize, Type)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum ExportFsdError {
-    Contract(String),
+    Contract { message: String },
     Io { message: String },
 }
 
@@ -563,19 +998,114 @@ impl From<ArchiveError> for ExportFsdError {
 
 impl From<ContractError> for ExportFsdError {
     fn from(err: ContractError) -> Self {
-        Self::Contract(err.to_string())
+        Self::Contract {
+            message: err.to_string(),
+        }
     }
 }
 
-// Xuất board hiện tại ra tệp `.fsd` (ZIP) trên luồng blocking để không chặn UI/async runtime.
+fn sanitize_default_fsd_filename(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let without_ext = trimmed
+        .strip_suffix(".fsd")
+        .or_else(|| trimmed.strip_suffix(".FSD"))
+        .unwrap_or(trimmed);
+    let cleaned: String = without_ext
+        .chars()
+        .map(|ch| match ch {
+            '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
+            _ => ch,
+        })
+        .collect();
+    let base = cleaned.trim().trim_matches('.');
+    if base.is_empty() {
+        "Untitled.fsd".to_string()
+    } else {
+        format!("{base}.fsd")
+    }
+}
+
+fn ensure_fsd_extension(mut path: PathBuf) -> PathBuf {
+    let has_fsd_ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("fsd"));
+    if !has_fsd_ext {
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(".fsd");
+        path.set_file_name(name);
+    }
+    path
+}
+
+// Mở hộp thoại lưu file `.fsd` gốc của hệ điều hành và trả về đường dẫn đã chọn (hoặc `None` nếu hủy).
 #[tauri::command]
-pub async fn export_fsd_archive(
-    state: tauri::State<'_, AppState>,
-    board_id: String,
+pub async fn pick_save_fsd_path(
+    app: tauri::AppHandle,
+    default_name: String,
+) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let file_name = sanitize_default_fsd_filename(&default_name);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Lưu tệp .fsd")
+        .add_filter("DrawTeam FSD", &["fsd"])
+        .set_file_name(&file_name)
+        .save_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+
+    let picked = rx.await.map_err(|err| err.to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|err| format!("Đường dẫn lưu không hợp lệ: {err}"))?;
+    let final_path = ensure_fsd_extension(path);
+    Ok(Some(final_path.to_string_lossy().into_owned()))
+}
+
+// Mở hộp thoại chọn file `.fsd` gốc của hệ điều hành và trả về đường dẫn đã chọn (hoặc `None` nếu hủy).
+#[tauri::command]
+pub async fn pick_open_fsd_path(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.dialog()
+        .file()
+        .set_title("Mở tệp .fsd")
+        .add_filter("DrawTeam FSD", &["fsd"])
+        .pick_file(move |picked| {
+            let _ = tx.send(picked);
+        });
+
+    let picked = rx.await.map_err(|err| err.to_string())?;
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path = file_path
+        .into_path()
+        .map_err(|err| format!("Đường dẫn tệp không hợp lệ: {err}"))?;
+    Ok(Some(path.to_string_lossy().into_owned()))
+}
+
+fn export_error_message(err: &ExportFsdError) -> String {
+    match err {
+        ExportFsdError::Contract { message } | ExportFsdError::Io { message } => message.clone(),
+    }
+}
+
+async fn write_board_fsd_archive(
+    state: &AppState,
+    board_id: &str,
     dest_path: PathBuf,
-) -> Result<(), ExportFsdError> {
+) -> Result<PathBuf, ExportFsdError> {
+    let dest_path = ensure_fsd_extension(dest_path);
     let bundle = state
-        .build_fsd_bundle(&board_id)
+        .build_fsd_bundle(board_id)
         .await
         .map_err(|err| ExportFsdError::Io {
             message: err.to_string(),
@@ -585,10 +1115,11 @@ pub async fn export_fsd_archive(
     let manifest_json = serialize_pretty(&bundle.meta)?;
     let document_json = serialize_pretty(&bundle.document)?;
 
+    let out_path = dest_path.clone();
     // File I/O và nén ZIP chạy trong spawn_blocking để giữ nhịp phản hồi của Tauri.
     tauri::async_runtime::spawn_blocking(move || {
         write_fsd_zip_atomic(
-            &dest_path,
+            &out_path,
             &manifest_json,
             &document_json,
             &reference_assets,
@@ -600,6 +1131,35 @@ pub async fn export_fsd_archive(
         message: err.to_string(),
     })??;
 
+    Ok(dest_path)
+}
+
+// Lấy đường dẫn file `.fsd` đang liên kết với board (nếu có).
+#[tauri::command]
+pub async fn get_linked_fsd_path(
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+) -> Result<Option<String>, String> {
+    state
+        .get_linked_fsd_path(&board_id)
+        .await
+        .map(|opt| opt.map(|path| path.to_string_lossy().into_owned()))
+}
+
+// Xuất board hiện tại ra tệp `.fsd` (ZIP) trên luồng blocking và liên kết đường dẫn đích cho auto-sync.
+#[tauri::command]
+pub async fn export_fsd_archive(
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+    dest_path: PathBuf,
+) -> Result<(), ExportFsdError> {
+    // Hủy mọi tác vụ auto-sync đang debounce để tránh ghi đè dữ liệu cũ.
+    let _gen = state.next_sync_generation(&board_id);
+    let written_path = write_board_fsd_archive(&state, &board_id, dest_path).await?;
+    state
+        .set_linked_fsd_path(&board_id, written_path)
+        .await
+        .map_err(|message| ExportFsdError::Io { message })?;
     Ok(())
 }
 
@@ -612,7 +1172,7 @@ fn serialize_pretty<T: Serialize>(value: &T) -> Result<String, ExportFsdError> {
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum OpenFsdError {
-    Contract(String),
+    Contract { message: String },
     Security { message: String },
     Io { message: String },
 }
@@ -623,6 +1183,7 @@ pub async fn open_fsd_archive(
     state: tauri::State<'_, AppState>,
     archive_path: PathBuf,
 ) -> Result<OpenFsdResult, OpenFsdError> {
+    let linked_path = archive_path.clone();
     let storage_root = state.local_storage_root();
     let package = tauri::async_runtime::spawn_blocking(move || {
         extract_fsd_zip_staged(&archive_path, &storage_root)
@@ -632,10 +1193,17 @@ pub async fn open_fsd_archive(
         message: err.to_string(),
     })?
     .map_err(|err| match err {
-        ImportError::Contract(c) => OpenFsdError::Contract(c.to_string()),
+        ImportError::Contract(c) => OpenFsdError::Contract {
+            message: c.to_string(),
+        },
         ImportError::Security(message) => OpenFsdError::Security { message },
         ImportError::Io(message) => OpenFsdError::Io { message },
     })?;
+
+    if let Err(message) = validate_board_id(&package.meta.id) {
+        let _ = fs::remove_dir_all(&package.staging_dir);
+        return Err(OpenFsdError::Security { message });
+    }
 
     // Commit asset + lưu board record vào AppState.
     let board_assets_dir = state.boards_assets_dir(&package.meta.id);
@@ -654,7 +1222,13 @@ pub async fn open_fsd_archive(
 
     state
         .upsert_board(package.meta.clone(), package.document.clone())
-        .await;
+        .await
+        .map_err(|message| OpenFsdError::Io { message })?;
+
+    state
+        .set_linked_fsd_path(&package.meta.id, linked_path)
+        .await
+        .map_err(|message| OpenFsdError::Io { message })?;
 
     Ok(OpenFsdResult {
         snapshot,
@@ -673,9 +1247,18 @@ fn sync_loro_from_document(doc: &LoroDoc, document: &BoardDocument) -> Result<()
 }
 
 // Ghi snapshot ra đĩa ngoài RwLock để tránh giữ lock xuyên suốt I/O.
-pub fn schedule_persist_board(board_id: String, board_dir: PathBuf, doc: LoroDoc) {
+pub fn schedule_persist_board(
+    board_id: String,
+    board_dir: PathBuf,
+    meta: BoardMeta,
+    document: BoardDocument,
+    doc: LoroDoc,
+) {
     let loro_path = board_dir.join("document.loro");
     tauri::async_runtime::spawn(async move {
+        if let Err(err) = persist_board_files(&board_dir, &meta, &document) {
+            eprintln!("[fsd] lưu JSON thất bại ({board_id}): {err}");
+        }
         if let Err(err) = save_doc_to_disk(&doc, &loro_path).await {
             eprintln!("[fsd] lưu Loro thất bại ({board_id}): {err}");
         }
@@ -887,6 +1470,168 @@ mod tests {
         assert_eq!(snap.nodes[0].style.shadow_direction, Some(fsd_contract::ShadowDirection::TopLeft));
         assert_eq!(snap.nodes[0].style.vertical_align, Some(fsd_contract::VerticalAlign::Bottom));
         assert_eq!(delta.updated.len(), 1);
+    }
+
+    #[test]
+    fn boards_persist_across_restart_and_recover_legacy_loro() {
+        let root = std::env::temp_dir().join("fsd-test-persist-restart");
+        let _ = fs::remove_dir_all(&root);
+
+        {
+            let state = AppState::new(root.clone());
+            let created = state.open_board_sync("my-board").expect("open creates on disk");
+            assert_eq!(created.meta.id, "my-board");
+            state
+                .rename_board_sync("my-board", "Ke hoach Q1")
+                .expect("rename persists manifest");
+            let node = sample_node("n1", 10.0, 20.0);
+            let (snap, _) = state
+                .dispatch_command_with_delta("my-board", BoardCommand::CreateShape { node })
+                .expect("create shape");
+            let record = state
+                .boards
+                .try_read()
+                .expect("read lock")
+                .get("my-board")
+                .expect("record exists")
+                .clone();
+            persist_board_files(&record.board_dir, &record.meta, &record.document)
+                .expect("persist board files");
+            assert_eq!(snap.nodes.len(), 1);
+
+            // Simulate legacy board containing only document.loro (no manifest/document.json)
+            let legacy_dir = root.join("boards").join("legacy-1");
+            fs::create_dir_all(&legacy_dir).expect("create legacy dir");
+            let legacy_doc = LoroDoc::new();
+            sync_loro_from_document(&legacy_doc, &record.document).expect("sync legacy loro");
+            let snapshot_bytes = legacy_doc
+                .export(loro::ExportMode::Snapshot)
+                .expect("export loro snapshot");
+            fs::write(legacy_dir.join("document.loro"), snapshot_bytes)
+                .expect("write legacy loro");
+        }
+
+        let restarted = AppState::new(root.clone());
+        let listed = restarted.list_boards_sync().expect("list after restart");
+        let saved = listed
+            .iter()
+            .find(|m| m.id == "my-board")
+            .expect("my-board should persist");
+        assert_eq!(saved.title, "Ke hoach Q1");
+        assert!(listed.iter().any(|m| m.id == "legacy-1"));
+
+        let reopened = restarted.open_board_sync("my-board").expect("reopen my-board");
+        assert_eq!(reopened.meta.title, "Ke hoach Q1");
+        assert_eq!(reopened.nodes.len(), 1);
+        assert_eq!(reopened.nodes[0].id, "n1");
+
+        let legacy = restarted.open_board_sync("legacy-1").expect("reopen legacy-1");
+        assert_eq!(legacy.nodes.len(), 1);
+        assert_eq!(legacy.nodes[0].id, "n1");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn fsd_dialog_helpers_and_error_serialization() {
+        assert_eq!(sanitize_default_fsd_filename("My Board"), "My Board.fsd");
+        assert_eq!(sanitize_default_fsd_filename("My Board.fsd"), "My Board.fsd");
+        assert_eq!(sanitize_default_fsd_filename("a/b:c*d"), "a-b-c-d.fsd");
+        assert_eq!(sanitize_default_fsd_filename("   .fsd  "), "Untitled.fsd");
+
+        assert_eq!(
+            ensure_fsd_extension(PathBuf::from("/tmp/design")),
+            PathBuf::from("/tmp/design.fsd")
+        );
+        assert_eq!(
+            ensure_fsd_extension(PathBuf::from("/tmp/design.FSD")),
+            PathBuf::from("/tmp/design.FSD")
+        );
+        assert_eq!(
+            ensure_fsd_extension(PathBuf::from("/tmp/v1.2")),
+            PathBuf::from("/tmp/v1.2.fsd")
+        );
+
+        let export_json = serde_json::to_value(ExportFsdError::Contract {
+            message: "INVALID_FSD_MANIFEST".to_string(),
+        })
+        .expect("serialize ExportFsdError::Contract");
+        assert_eq!(export_json["kind"], "contract");
+        assert_eq!(export_json["message"], "INVALID_FSD_MANIFEST");
+
+        let open_json = serde_json::to_value(OpenFsdError::Contract {
+            message: "UNSUPPORTED_SCHEMA_VERSION".to_string(),
+        })
+        .expect("serialize OpenFsdError::Contract");
+        assert_eq!(open_json["kind"], "contract");
+        assert_eq!(open_json["message"], "UNSUPPORTED_SCHEMA_VERSION");
+    }
+
+    #[test]
+    fn linked_fsd_path_persists_and_delete_preserves_external_file() {
+        let root = std::env::temp_dir().join("fsd-test-linked-paths");
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(&root).expect("create temp root");
+        let external_file = root.join("external-design.fsd");
+        fs::write(&external_file, b"keep-me").expect("write external .fsd");
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("build tokio runtime");
+
+        rt.block_on(async {
+            let state = AppState::new(root.clone());
+            assert!(state.get_linked_fsd_path("../escape").await.is_err());
+            assert_eq!(
+                state
+                    .get_linked_fsd_path("linked-1")
+                    .await
+                    .expect("get initially none"),
+                None
+            );
+
+            state
+                .set_linked_fsd_path("linked-1", external_file.clone())
+                .await
+                .expect("set linked path");
+
+            let g1 = state.next_sync_generation("linked-1");
+            let g2 = state.next_sync_generation("linked-1");
+            assert!(g2 > g1);
+
+            let restarted = AppState::new(root.clone());
+            assert_eq!(
+                restarted
+                    .get_linked_fsd_path("linked-1")
+                    .await
+                    .expect("reload linked path"),
+                Some(external_file.clone())
+            );
+
+            restarted
+                .delete_board_sync("linked-1")
+                .expect("delete linked board");
+            assert_eq!(
+                restarted
+                    .get_linked_fsd_path("linked-1")
+                    .await
+                    .expect("link removed"),
+                None
+            );
+            assert!(external_file.is_file(), "external .fsd must not be deleted");
+
+            let reloaded_after_delete = AppState::new(root.clone());
+            assert_eq!(
+                reloaded_after_delete
+                    .get_linked_fsd_path("linked-1")
+                    .await
+                    .expect("link stays removed on restart"),
+                None
+            );
+        });
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
 

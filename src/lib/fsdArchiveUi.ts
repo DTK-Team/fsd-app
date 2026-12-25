@@ -62,3 +62,46 @@ export function notifyMissingAssets(missingAssets: string[], notify: (msg: strin
   const extra = missingAssets.length > 3 ? ` (+${missingAssets.length - 3} tệp)` : "";
   notify(`Thiếu ${missingAssets.length} asset trong gói .fsd: ${preview}${extra}.`);
 }
+
+const SAVED_FSD_PATHS_KEY = "fsd.workspace.savedPaths";
+
+function readSavedPathsMap(): Record<string, string> {
+  try {
+    const raw = localStorage.getItem(SAVED_FSD_PATHS_KEY);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    const result: Record<string, string> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === "string" && v.trim()) {
+        result[k] = v;
+      }
+    }
+    return result;
+  } catch {
+    return {};
+  }
+}
+
+export function getSavedFsdPath(boardId: string): string | null {
+  const map = readSavedPathsMap();
+  return map[boardId] ?? null;
+}
+
+export function setSavedFsdPath(boardId: string, filePath: string): void {
+  const trimmed = filePath.trim();
+  if (!boardId || !trimmed) return;
+  try {
+    const map = readSavedPathsMap();
+    map[boardId] = trimmed;
+    localStorage.setItem(SAVED_FSD_PATHS_KEY, JSON.stringify(map));
+  } catch {
+    // Bỏ qua khi storage không khả dụng (vẫn giữ luồng lưu tệp thành công).
+  }
+}
+
+export function extractFsdFileName(filePath: string): string {
+  const normalized = filePath.trim();
+  const base = normalized.split(/[\\/]/).pop();
+  return base || normalized;
+}

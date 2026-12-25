@@ -1,14 +1,7 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import {
-  ChevronDown,
-  LayoutGrid,
-  LayoutTemplate,
-  MoreHorizontal,
-  Plus,
-  RefreshCw,
-  Trash2,
-} from "lucide-vue-next";
+import { nextTick, ref } from "vue";
+import { ChevronDown, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-vue-next";
+import WorkspaceItemIcon from "./WorkspaceItemIcon.vue";
 import type {
   WorkspaceBoardItem,
   WorkspaceFilter,
@@ -27,24 +20,73 @@ defineProps<{
 
 const emit = defineEmits<{
   (e: "retry"): void;
-  (e: "open-board", item: WorkspaceBoardItem): void;
+  (e: "open-board", item: WorkspaceBoardItem, tabId?: string): void;
+  (e: "rename-board", item: WorkspaceBoardItem, nextTitle: string): void;
   (e: "delete-board", item: WorkspaceBoardItem): void;
-  (e: "create-team-board", groupName: string): void;
-  (e: "open-access", groupName: string): void;
+  (e: "create-team-tab", item: WorkspaceBoardItem): void;
+  (e: "delete-team-tab", item: WorkspaceBoardItem, tabId: string): void;
+  (e: "open-access", item: WorkspaceBoardItem): void;
 }>();
 
 const collapsedSpaces = ref<Record<string, boolean>>({});
+const editingBoardId = ref<string | null>(null);
+const editingTitle = ref("");
+const renameInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null);
+const isComposing = ref(false);
 
 function displayName(name: string): string {
   return name.replace(/\.fsd$/i, "");
 }
 
-function getGroupPeersCount(rows: readonly WorkspaceBoardItem[]): number {
-  return rows.reduce((sum, row) => sum + row.peersOnline, 0);
+function spaceTypeLabel(item: WorkspaceBoardItem): string {
+  return item.space === "team" ? "Team Space" : "Solo (Local)";
 }
 
-function toggleSpaceCollapse(groupName: string): void {
-  collapsedSpaces.value[groupName] = !collapsedSpaces.value[groupName];
+function toggleSpaceCollapse(boardId: string): void {
+  if (editingBoardId.value === boardId) return;
+  collapsedSpaces.value[boardId] = !collapsedSpaces.value[boardId];
+}
+
+function startRename(item: WorkspaceBoardItem): void {
+  editingBoardId.value = item.id;
+  editingTitle.value = displayName(item.name);
+  isComposing.value = false;
+  void nextTick(() => {
+    const input = Array.isArray(renameInputRef.value)
+      ? renameInputRef.value[0]
+      : renameInputRef.value;
+    input?.focus();
+    input?.select();
+  });
+}
+
+function cancelRename(): void {
+  editingBoardId.value = null;
+  editingTitle.value = "";
+  isComposing.value = false;
+}
+
+function commitRename(item: WorkspaceBoardItem): void {
+  if (editingBoardId.value !== item.id) return;
+  const nextTitle = editingTitle.value
+    .trim()
+    .replace(/\.fsd$/i, "")
+    .trim();
+  const currentBase = displayName(item.name).trim();
+  cancelRename();
+  if (!nextTitle || nextTitle === currentBase) return;
+  emit("rename-board", item, nextTitle);
+}
+
+function onRenameKeydown(event: KeyboardEvent, item: WorkspaceBoardItem): void {
+  if (event.isComposing || isComposing.value) return;
+  if (event.key === "Enter") {
+    event.preventDefault();
+    commitRename(item);
+  } else if (event.key === "Escape") {
+    event.preventDefault();
+    cancelRename();
+  }
 }
 </script>
 
@@ -74,72 +116,114 @@ function toggleSpaceCollapse(groupName: string): void {
   </div>
 
   <div v-else-if="filteredItems.length === 0" class="empty-state">
-    <div class="empty-title">Chưa có tệp .fsd phù hợp</div>
-    <div class="empty-desc">
-      Nhấn <strong>+ Trang mới</strong> để tạo board hoặc <strong>Tham gia</strong> bằng mã phòng
-      P2P.
-    </div>
+    <div class="empty-title">Chưa có tệp .fsd nào khớp</div>
+    <div class="empty-desc">Tạo tệp mới ở góc trên hoặc mở phòng P2P bằng mã mời.</div>
   </div>
 
   <div v-else-if="activeFilter === 'team'" class="space-grid">
     <section
-      v-for="[groupName, rows] in teamGroups"
-      :key="groupName"
+      v-for="item in filteredItems"
+      :key="item.id"
       class="space-node"
-      :class="{ collapsed: collapsedSpaces[groupName] }"
+      :class="{ collapsed: collapsedSpaces[item.id] }"
     >
       <div
         class="space-header"
         role="button"
         tabindex="0"
-        :aria-expanded="!collapsedSpaces[groupName]"
-        @click="toggleSpaceCollapse(groupName)"
-        @keydown.enter.self="toggleSpaceCollapse(groupName)"
-        @keydown.space.prevent.self="toggleSpaceCollapse(groupName)"
+        :aria-expanded="!collapsedSpaces[item.id]"
+        @click="toggleSpaceCollapse(item.id)"
+        @keydown.enter.self="toggleSpaceCollapse(item.id)"
+        @keydown.space.prevent.self="toggleSpaceCollapse(item.id)"
       >
         <div class="space-header-left">
           <span class="space-chevron" aria-hidden="true">
-            <ChevronDown class="h-3.5 w-3.5" />
+            <ChevronDown class="h-3.5 w-3.5" :stroke-width="1.75" />
           </span>
           <span class="space-box" aria-hidden="true">
-            <LayoutGrid class="h-3 w-3" />
+            <WorkspaceItemIcon :kind="collapsedSpaces[item.id] ? 'space' : 'space-open'" />
           </span>
-          <span class="space-title">{{ groupName }}</span>
-          <span class="space-meta-inline"
-            >{{ rows.length }} trang · {{ getGroupPeersCount(rows) }} online</span
+          <input
+            v-if="editingBoardId === item.id"
+            ref="renameInputRef"
+            v-model="editingTitle"
+            type="text"
+            aria-label="Đổi tên tệp Team Space"
+            class="space-title-input"
+            @click.stop
+            @compositionstart="isComposing = true"
+            @compositionend="isComposing = false"
+            @keydown="onRenameKeydown($event, item)"
+            @blur="commitRename(item)"
+          />
+          <button
+            v-else
+            type="button"
+            class="space-title cursor-pointer truncate border-0 bg-transparent p-0 text-left hover:underline"
+            :title="`Mở ${displayName(item.name)} — Nhấp đúp để đổi tên`"
+            @click.stop="emit('open-board', item, item.tabs[0]?.id)"
+            @dblclick.stop="startRename(item)"
           >
+            {{ displayName(item.name) }}
+          </button>
+          <span v-if="editingBoardId !== item.id" class="space-meta-inline">
+            {{ item.tabs.length }} tab ·
+            {{ item.peersOnline > 0 ? `${item.peersOnline} online` : "Chưa mở phòng" }}
+          </span>
         </div>
         <div class="space-header-actions">
+          <span class="role-badge mr-1" :class="{ edit: item.role === 'Can edit' }">{{
+            item.role
+          }}</span>
           <button
             type="button"
             class="space-add-btn"
-            :aria-label="`Tạo trang mới trong ${groupName}`"
-            :title="`Tạo trang mới trong ${groupName}`"
-            @click.stop="emit('create-team-board', groupName)"
+            :aria-label="`Đổi tên ${displayName(item.name)}`"
+            :title="`Đổi tên ${displayName(item.name)}`"
+            @click.stop="startRename(item)"
+          >
+            <Pencil class="h-3.5 w-3.5" />
+          </button>
+          <button
+            type="button"
+            class="space-add-btn"
+            :aria-label="`Thêm tab mới trong ${displayName(item.name)}`"
+            :title="`Thêm tab mới trong ${displayName(item.name)}`"
+            @click.stop="emit('create-team-tab', item)"
           >
             <Plus class="h-3.5 w-3.5" />
           </button>
           <button
             type="button"
             class="space-gear"
-            :aria-label="`Tùy chọn ${groupName}`"
-            @click.stop="emit('open-access', groupName)"
+            :aria-label="`Tùy chọn ${displayName(item.name)}`"
+            :title="`Quản lý quyền ${displayName(item.name)}`"
+            @click.stop="emit('open-access', item)"
           >
             <MoreHorizontal class="h-4 w-4" />
+          </button>
+          <button
+            type="button"
+            class="delete-btn"
+            :title="`Xóa ${displayName(item.name)}`"
+            :aria-label="`Xóa ${displayName(item.name)}`"
+            @click.stop="emit('delete-board', item)"
+          >
+            <Trash2 class="h-3.5 w-3.5" />
           </button>
         </div>
       </div>
 
       <div v-if="activeView === 'grid'" class="space-children space-children--grid">
         <div
-          v-for="item in rows"
-          :key="item.id"
+          v-for="(tab, idx) in item.tabs"
+          :key="tab.id"
           class="board-card"
           role="button"
           tabindex="0"
-          @click="emit('open-board', item)"
-          @keydown.enter="emit('open-board', item)"
-          @keydown.space.prevent="emit('open-board', item)"
+          @click="emit('open-board', item, tab.id)"
+          @keydown.enter="emit('open-board', item, tab.id)"
+          @keydown.space.prevent="emit('open-board', item, tab.id)"
         >
           <div class="board-preview" aria-hidden="true">
             <div class="wire-mock">
@@ -154,30 +238,26 @@ function toggleSpaceCollapse(groupName: string): void {
             <div class="board-top">
               <span class="file-cell">
                 <span class="file-icon" aria-hidden="true">
-                  <LayoutTemplate class="h-3 w-3" />
+                  <WorkspaceItemIcon kind="board" />
                 </span>
-                <span class="file-name">{{ displayName(item.name) }}</span>
+                <span class="file-name">{{ tab.title }}</span>
               </span>
-              <span class="role-badge" :class="{ edit: item.role === 'Can edit' }">{{
-                item.role
-              }}</span>
+              <button
+                v-if="item.tabs.length > 1"
+                type="button"
+                class="delete-btn"
+                :title="`Xóa tab ${tab.title}`"
+                :aria-label="`Xóa tab ${tab.title}`"
+                @click.stop="emit('delete-team-tab', item, tab.id)"
+              >
+                <X class="h-3.5 w-3.5" :stroke-width="1.75" />
+              </button>
             </div>
             <div class="board-foot">
-              <span>{{ item.spaceLabel }}</span>
-              <span class="card-foot-right">
-                <span class="peer live">
-                  <span class="peer-dot" />
-                  {{ item.peersOnline }} online
-                </span>
-                <button
-                  type="button"
-                  class="delete-btn"
-                  :title="`Xóa ${displayName(item.name)}`"
-                  :aria-label="`Xóa ${displayName(item.name)}`"
-                  @click.stop="emit('delete-board', item)"
-                >
-                  <Trash2 class="h-3.5 w-3.5" />
-                </button>
+              <span class="tabular-nums">Tab {{ idx + 1 }}</span>
+              <span class="peer" :class="{ live: item.peersOnline > 0 }">
+                <span class="peer-dot" />
+                {{ item.peersOnline > 0 ? `${item.peersOnline} online` : "Offline" }}
               </span>
             </div>
           </div>
@@ -186,37 +266,34 @@ function toggleSpaceCollapse(groupName: string): void {
 
       <div v-else class="space-children">
         <div
-          v-for="item in rows"
-          :key="item.id"
+          v-for="(tab, idx) in item.tabs"
+          :key="tab.id"
           class="space-doc-row"
           role="button"
           tabindex="0"
-          @click="emit('open-board', item)"
-          @keydown.enter="emit('open-board', item)"
-          @keydown.space.prevent="emit('open-board', item)"
+          @click="emit('open-board', item, tab.id)"
+          @keydown.enter="emit('open-board', item, tab.id)"
+          @keydown.space.prevent="emit('open-board', item, tab.id)"
         >
           <span class="file-cell">
             <span class="file-icon" aria-hidden="true">
-              <LayoutTemplate class="h-3 w-3" />
+              <WorkspaceItemIcon kind="board" />
             </span>
-            <span class="file-name">{{ displayName(item.name) }}</span>
+            <span class="file-name">{{ tab.title }}</span>
           </span>
           <span class="space-doc-right">
-            <span class="role-badge" :class="{ edit: item.role === 'Can edit' }">{{
-              item.role
-            }}</span>
-            <span class="peer live">
-              <span class="peer-dot" />
-              {{ item.peersOnline }} online
+            <span class="text-[11px] text-[var(--text-secondary)] tabular-nums">
+              Tab {{ idx + 1 }}
             </span>
             <button
+              v-if="item.tabs.length > 1"
               type="button"
               class="delete-btn"
-              :title="`Xóa ${displayName(item.name)}`"
-              :aria-label="`Xóa ${displayName(item.name)}`"
-              @click.stop="emit('delete-board', item)"
+              :title="`Xóa tab ${tab.title}`"
+              :aria-label="`Xóa tab ${tab.title}`"
+              @click.stop="emit('delete-team-tab', item, tab.id)"
             >
-              <Trash2 class="h-3.5 w-3.5" />
+              <X class="h-3.5 w-3.5" :stroke-width="1.75" />
             </button>
           </span>
         </div>
@@ -248,13 +325,13 @@ function toggleSpaceCollapse(groupName: string): void {
           <td>
             <div class="file-cell">
               <span class="file-icon" aria-hidden="true">
-                <LayoutTemplate class="h-3 w-3" />
+                <WorkspaceItemIcon :kind="item.space === 'team' ? 'space' : 'board'" />
               </span>
               <span class="file-name">{{ displayName(item.name) }}</span>
             </div>
           </td>
           <td>
-            <span class="space-tag">{{ item.spaceLabel }}</span>
+            <span class="space-tag">{{ spaceTypeLabel(item) }}</span>
           </td>
           <td>
             <span class="role-badge" :class="{ edit: item.role === 'Can edit' }">{{
@@ -266,9 +343,9 @@ function toggleSpaceCollapse(groupName: string): void {
               <span class="peer-dot" />
               Local
             </span>
-            <span v-else class="peer live">
+            <span v-else class="peer" :class="{ live: item.peersOnline > 0 }">
               <span class="peer-dot" />
-              {{ item.peersOnline }} online
+              {{ item.peersOnline > 0 ? `${item.peersOnline} online` : "Offline" }}
             </span>
           </td>
           <td class="updated-cell">{{ formatDateTime(item.updatedAt) }}</td>
@@ -316,7 +393,7 @@ function toggleSpaceCollapse(groupName: string): void {
           }}</span>
         </div>
         <div class="board-foot">
-          <span>{{ item.spaceLabel }}</span>
+          <span>{{ spaceTypeLabel(item) }}</span>
           <span class="card-foot-right">
             <span v-if="item.space === 'solo'" class="peer">
               <span class="peer-dot" />
@@ -375,11 +452,17 @@ function toggleSpaceCollapse(groupName: string): void {
   background: var(--bg-surface);
 }
 
+.space-header:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
 .space-header-left {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1;
 }
 
 .space-chevron {
@@ -390,7 +473,9 @@ function toggleSpaceCollapse(groupName: string): void {
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
-  transition: transform 120ms ease;
+  transition:
+    transform 120ms ease,
+    color 120ms ease;
 }
 
 .space-node.collapsed .space-chevron {
@@ -400,25 +485,51 @@ function toggleSpaceCollapse(groupName: string): void {
 .space-box {
   width: 20px;
   height: 20px;
-  border-radius: 5px;
-  border: 1px solid var(--border-default);
-  background: var(--bg-app);
   color: var(--text-primary);
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  transition: color 120ms ease;
+}
+
+.space-node.collapsed .space-box {
+  color: var(--text-secondary);
+}
+
+.space-header:hover .space-box,
+.space-header:hover .space-chevron {
+  color: var(--text-primary);
 }
 
 .space-title {
   font-size: 13.5px;
   font-weight: 600;
   color: var(--text-primary);
+  min-width: 0;
+}
+
+.space-title-input {
+  height: 26px;
+  min-width: 100px;
+  max-width: 240px;
+  flex: 1;
+  padding: 0 8px;
+  border: 1px solid var(--accent-primary);
+  border-radius: 6px;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-size: 13px;
+  font-weight: 600;
+  outline: none;
+  box-shadow: 0 0 0 2px var(--accent-soft);
 }
 
 .space-meta-inline {
   font-size: 11.5px;
   color: var(--text-secondary);
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .space-header-actions {
@@ -426,6 +537,20 @@ function toggleSpaceCollapse(groupName: string): void {
   align-items: center;
   gap: 2px;
   flex-shrink: 0;
+}
+
+.space-header-actions button {
+  opacity: 0.68;
+  transition:
+    opacity 120ms ease,
+    background-color 120ms ease,
+    color 120ms ease;
+}
+
+.space-header:hover .space-header-actions button,
+.space-header:focus-within .space-header-actions button,
+.space-header-actions button:focus-visible {
+  opacity: 1;
 }
 
 .space-add-btn,
@@ -487,6 +612,11 @@ function toggleSpaceCollapse(groupName: string): void {
   background: var(--bg-surface);
 }
 
+.space-doc-row:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
 .space-doc-right {
   display: inline-flex;
   align-items: center;
@@ -539,23 +669,32 @@ tbody tr:hover {
   background: var(--bg-surface);
 }
 
+tbody tr:focus-visible {
+  outline: 2px solid var(--accent-primary);
+  outline-offset: -2px;
+}
+
 .file-cell {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
 .file-icon {
-  width: 24px;
-  height: 24px;
-  border-radius: 6px;
-  border: 1px solid var(--border-default);
-  background: var(--bg-canvas);
+  width: 20px;
+  height: 20px;
   color: var(--text-secondary);
   display: grid;
   place-items: center;
   flex-shrink: 0;
+  transition: color 120ms ease;
+}
+
+.space-doc-row:hover .file-icon,
+tbody tr:hover .file-icon,
+.board-card:hover .file-icon {
+  color: var(--text-primary);
 }
 
 .file-name {
@@ -762,14 +901,15 @@ tbody tr:hover {
 }
 
 .empty-title {
-  font-size: 14px;
+  font-size: 13.5px;
   font-weight: 600;
+  letter-spacing: -0.01em;
   color: var(--text-primary);
 }
 
 .empty-desc {
-  margin-top: 6px;
-  font-size: 13px;
+  margin-top: 4px;
+  font-size: 12.5px;
   color: var(--text-secondary);
 }
 

@@ -15,6 +15,7 @@ import type {
 import type { BoardAccessRole } from "@drawteam/contract";
 
 const STORAGE_KEY = "fsd.dev.board-snapshot";
+const BOARDS_STORAGE_KEY = "fsd.dev.boards";
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null;
@@ -50,31 +51,55 @@ function isSnapshot(value: unknown): value is BoardSnapshot {
   );
 }
 
-function loadSnapshot(): BoardSnapshot | undefined {
+function loadSnapshots(): BoardSnapshot[] | undefined {
   try {
-    const raw = localStorage.getItem(STORAGE_KEY);
-    const parsed: unknown = raw ? JSON.parse(raw) : null;
-    return isSnapshot(parsed) ? parsed : undefined;
+    const rawList = localStorage.getItem(BOARDS_STORAGE_KEY);
+    if (rawList !== null) {
+      const parsed: unknown = JSON.parse(rawList);
+      if (Array.isArray(parsed)) {
+        return parsed.filter(isSnapshot);
+      }
+    }
+    const rawLegacy = localStorage.getItem(STORAGE_KEY);
+    if (rawLegacy) {
+      const parsed: unknown = JSON.parse(rawLegacy);
+      if (isSnapshot(parsed)) return [parsed];
+    }
+    return undefined;
   } catch {
-    return undefined; // dữ liệu hỏng hoặc localStorage bị chặn: bắt đầu từ board trống
+    return undefined;
   }
 }
 
-function saveSnapshot(snapshot: BoardSnapshot) {
+function saveSnapshotsMap(snapshots: Map<string, BoardSnapshot>): void {
   try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
+    localStorage.setItem(BOARDS_STORAGE_KEY, JSON.stringify(Array.from(snapshots.values())));
   } catch {
     // Hết dung lượng/bị chặn: bỏ qua, board vẫn chạy trong bộ nhớ.
   }
 }
 
 /**
- * Chỉ để dev: bọc MockAdapter (in-memory) và lưu board vào localStorage để F5 không mất dữ liệu.
+ * Chỉ để dev: bọc MockAdapter (in-memory) và lưu toàn bộ board vào localStorage để F5 không mất dữ liệu.
  * TODO(DRA-4): bỏ khi MockAdapter của DRA-2 có localStorage/BroadcastChannel như HLD mô tả.
  */
 export class PersistedMockAdapter implements BackendAdapter {
   readonly mode = "mock" as const;
-  private readonly inner = new MockAdapter(loadSnapshot());
+  private readonly inner: MockAdapter;
+  private readonly cache = new Map<string, BoardSnapshot>();
+
+  constructor() {
+    const initial = loadSnapshots() ?? [];
+    for (const snap of initial) {
+      this.cache.set(snap.meta.id, snap);
+    }
+    this.inner = new MockAdapter(initial);
+  }
+
+  private remember(snapshot: BoardSnapshot): void {
+    this.cache.set(snapshot.meta.id, snapshot);
+    saveSnapshotsMap(this.cache);
+  }
 
   listBoards(): Promise<BoardMeta[]> {
     return this.inner.listBoards();
@@ -84,19 +109,30 @@ export class PersistedMockAdapter implements BackendAdapter {
     return this.inner.openBoard(boardId);
   }
 
+  async createBoard(meta: BoardMeta): Promise<BoardSnapshot> {
+    const snapshot = await this.inner.createBoard(meta);
+    this.remember(snapshot);
+    return snapshot;
+  }
+
   async renameBoard(boardId: string, title: string): Promise<BoardMeta> {
     const meta = await this.inner.renameBoard(boardId, title);
     const snapshot = await this.inner.openBoard(boardId);
-    saveSnapshot(snapshot);
+    this.remember(snapshot);
     return meta;
   }
 
   async deleteBoard(boardId: string): Promise<void> {
     await this.inner.deleteBoard(boardId);
+    this.cache.delete(boardId);
+    saveSnapshotsMap(this.cache);
     try {
-      const saved = loadSnapshot();
-      if (saved?.meta.id === boardId) {
-        localStorage.removeItem(STORAGE_KEY);
+      const rawLegacy = localStorage.getItem(STORAGE_KEY);
+      if (rawLegacy) {
+        const parsed: unknown = JSON.parse(rawLegacy);
+        if (isSnapshot(parsed) && parsed.meta.id === boardId) {
+          localStorage.removeItem(STORAGE_KEY);
+        }
       }
     } catch {
       // Bỏ qua khi localStorage bị chặn.
@@ -105,7 +141,7 @@ export class PersistedMockAdapter implements BackendAdapter {
 
   async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
     const snapshot = await this.inner.dispatchCommand(boardId, command);
-    saveSnapshot(snapshot);
+    this.remember(snapshot);
     return snapshot;
   }
 
@@ -115,7 +151,7 @@ export class PersistedMockAdapter implements BackendAdapter {
 
   async openFsdArchive(archivePath: string) {
     const result = await this.inner.openFsdArchive(archivePath);
-    saveSnapshot(result.snapshot);
+    this.remember(result.snapshot);
     return result;
   }
 
@@ -138,8 +174,10 @@ export class PersistedMockAdapter implements BackendAdapter {
     return this.inner.createRoomInvite(boardId, displayName);
   }
 
-  joinRoom(boardId: string, joinCode: string, displayName?: string): Promise<void> {
-    return this.inner.joinRoom(boardId, joinCode, displayName);
+  async joinRoom(boardId: string, joinCode: string, displayName?: string): Promise<void> {
+    await this.inner.joinRoom(boardId, joinCode, displayName);
+    const snapshot = await this.inner.openBoard(boardId);
+    this.remember(snapshot);
   }
 
   closeRoom(boardId: string): Promise<RoomShareState> {
