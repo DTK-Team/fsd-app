@@ -22,7 +22,7 @@ use tokio::{
 };
 
 use crate::utils::fsd_archive::ExtractedFsdPackage;
-use crate::utils::{log_error, log_info};
+use crate::utils::{log_error, log_info, log_warn};
 
 use iroh_blobs::ALPN as BLOBS_ALPN;
 use iroh_gossip::ALPN as GOSSIP_ALPN;
@@ -354,7 +354,7 @@ impl FSDCore {
         in_editor: bool,
         display_name: Option<&str>,
     ) -> anyhow::Result<()> {
-        let (sender, presence) = {
+        let (sender, presence, sync_vv) = {
             let rooms = self.active_rooms.read().await;
             let Some(session) = rooms.get(topic_id) else {
                 return Ok(());
@@ -367,10 +367,20 @@ impl FSDCore {
                     guard.display_name = clean.to_string();
                 }
             }
-            (session.sender.clone(), guard.clone())
+            let vv = if in_editor {
+                Some(session.doc.oplog_vv().encode())
+            } else {
+                None
+            };
+            (session.sender.clone(), guard.clone(), vv)
         };
         if let Ok(pkt) = encode_presence(&presence) {
             sender.broadcast(pkt).await?;
+        }
+        if let Some(vv_bytes) = sync_vv {
+            let _ = sender
+                .broadcast_neighbors(encode_raw(MSG_SYNC_REQ, &vv_bytes))
+                .await;
         }
         Ok(())
     }
@@ -812,7 +822,7 @@ impl FSDCore {
         }
         if !delta_bytes.is_empty() {
             sender
-                .broadcast_neighbors(encode_raw(MSG_DELTA, &delta_bytes))
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
         }
 
@@ -1371,6 +1381,8 @@ impl FSDCore {
     ) -> JoinHandle<()> {
         tokio::spawn(async move {
             let my_id = endpoint.id().to_string();
+            let mut last_sync_req: Option<std::time::Instant> = None;
+            let sync_cooldown = Duration::from_secs(1);
             while let Some(event) = receiver.next().await {
                 match event {
                     Ok(Event::NeighborUp(peer_id)) => {
@@ -1380,13 +1392,14 @@ impl FSDCore {
 
                         let current_presence = my_presence.read().await.clone();
                         if let Ok(pkt) = encode_presence(&current_presence) {
-                            let _ = sender.broadcast_neighbors(pkt).await;
+                            let _ = sender.broadcast(pkt).await;
                         }
 
                         let vv_bytes = doc.oplog_vv().encode();
                         let _ = sender
                             .broadcast_neighbors(encode_raw(MSG_SYNC_REQ, &vv_bytes))
                             .await;
+                        last_sync_req = Some(std::time::Instant::now());
                     }
 
                     Ok(Event::NeighborDown(peer_id)) => {
@@ -1412,6 +1425,9 @@ impl FSDCore {
                                 let before = doc.oplog_frontiers();
 
                                 if let Err(e) = doc.import(&bytes) {
+                                    log_error(&format!(
+                                        "[SYNC RES] Import snapshot thất bại ({topic_id:?}): {e}"
+                                    ));
                                     let _ = event_tx.send(CoreEvent::SyncError {
                                         topic_id,
                                         message: format!("loro sync import failed: {e}"),
@@ -1463,7 +1479,23 @@ impl FSDCore {
                                 let sender_id = msg.delivered_from.to_string();
                                 let role = Self::get_peer_role_from_doc(&doc, &sender_id);
                                 if !role.can_edit() {
-                                    // Người gửi chỉ là ReadOnly -> bỏ qua gói vẽ này
+                                    let perms_empty = doc.get_map("permissions").is_empty();
+                                    log_warn(&format!(
+                                        "[DELTA DROP] Bỏ qua delta từ {sender_id} (perms_empty={perms_empty}, topic={topic_id:?})"
+                                    ));
+                                    if perms_empty
+                                        && last_sync_req
+                                            .is_none_or(|t| t.elapsed() >= sync_cooldown)
+                                    {
+                                        let vv_bytes = doc.oplog_vv().encode();
+                                        let _ = sender
+                                            .broadcast_neighbors(encode_raw(
+                                                MSG_SYNC_REQ,
+                                                &vv_bytes,
+                                            ))
+                                            .await;
+                                        last_sync_req = Some(std::time::Instant::now());
+                                    }
                                     continue;
                                 }
 
@@ -1471,6 +1503,9 @@ impl FSDCore {
                                 let before = doc.oplog_frontiers();
 
                                 if let Err(e) = doc.import(&bytes) {
+                                    log_error(&format!(
+                                        "[DELTA] Import thất bại ({topic_id:?}): {e}"
+                                    ));
                                     let _ = event_tx.send(CoreEvent::SyncError {
                                         topic_id,
                                         message: format!("loro import failed: {e}"),
@@ -1521,7 +1556,7 @@ impl FSDCore {
                                 // Gửi lại Presence mới nhất khi peer xin đồng bộ để phản ánh đúng tên và trạng thái đang mở file
                                 let current_presence = my_presence.read().await.clone();
                                 if let Ok(pkt) = encode_presence(&current_presence) {
-                                    let _ = sender.broadcast_neighbors(pkt).await;
+                                    let _ = sender.broadcast(pkt).await;
                                 }
 
                                 let diff = match VersionVector::decode(&vv_bytes) {
@@ -1543,6 +1578,17 @@ impl FSDCore {
                             Packet::Presence(presence) => {
                                 let _ = event_tx
                                     .send(CoreEvent::PresenceUpdated { topic_id, presence });
+                                // Nếu đã nhận được Presence nhưng chưa có bảng permissions (mất gói SyncReq/SyncRes ban đầu),
+                                // chủ động xin đồng bộ lại theo cooldown để không bị kẹt ở màn hình trống / Can view.
+                                if doc.get_map("permissions").is_empty()
+                                    && last_sync_req.is_none_or(|t| t.elapsed() >= sync_cooldown)
+                                {
+                                    let vv_bytes = doc.oplog_vv().encode();
+                                    let _ = sender
+                                        .broadcast_neighbors(encode_raw(MSG_SYNC_REQ, &vv_bytes))
+                                        .await;
+                                    last_sync_req = Some(std::time::Instant::now());
+                                }
                             }
 
                             Packet::Cursor(cursor) => {
@@ -2490,5 +2536,130 @@ mod crdt_sync_tests {
             Packet::Presence(decoded) => assert!(!decoded.in_editor),
             _ => panic!("expected Presence packet"),
         }
+    }
+
+    #[tokio::test]
+    async fn guest_receives_initial_doc_and_live_role_updates() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "fsd-role-sync-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let host_dir = base_dir.join("host");
+        let guest_dir = base_dir.join("guest");
+
+        let host_key = FSDCore::load_or_create_secret_key(&host_dir).unwrap();
+        let guest_key = FSDCore::load_or_create_secret_key(&guest_dir).unwrap();
+
+        let core_host = FSDCore::init(Some(host_key), host_dir.clone())
+            .await
+            .unwrap();
+        let core_guest = FSDCore::init(Some(guest_key), guest_dir.clone())
+            .await
+            .unwrap();
+
+        let host_id = core_host.endpoint.id().to_string();
+        let guest_id = core_guest.endpoint.id().to_string();
+
+        let (host_tx, _host_rx) = mpsc::unbounded_channel();
+        let topic_id = core_host
+            .create_room(
+                PeerPresence {
+                    peer_id: host_id.clone(),
+                    display_name: "Host".to_string(),
+                    color: "#000000".to_string(),
+                    in_editor: true,
+                },
+                host_tx,
+            )
+            .await
+            .unwrap();
+        let invite_code = core_host.create_invite_code(&topic_id).await.unwrap();
+
+        core_host
+            .seed_document_state(
+                &topic_id,
+                "Untitled-3",
+                vec![node_json("rect-1", "rect", 50.0, None, 0)],
+                vec![],
+                None,
+                vec![],
+            )
+            .await
+            .unwrap();
+
+        let (guest_tx, mut guest_rx) = mpsc::unbounded_channel();
+        core_guest
+            .join_room_by_invite(
+                &invite_code,
+                None,
+                PeerPresence {
+                    peer_id: guest_id.clone(),
+                    display_name: "Guest".to_string(),
+                    color: "#10b981".to_string(),
+                    in_editor: false,
+                },
+                guest_tx,
+            )
+            .await
+            .unwrap();
+
+        let _ = core_guest
+            .set_presence_in_editor(&topic_id, true, Some("Guest"))
+            .await;
+
+        let got_initial = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if let Some(state) = core_guest.get_document_state(&topic_id).await {
+                    let has_title = state.title.as_deref() == Some("Untitled-3");
+                    let has_node = state
+                        .document
+                        .get("nodes")
+                        .and_then(|v| v.as_array())
+                        .is_some_and(|arr| {
+                            arr.iter()
+                                .any(|n| n.get("id").and_then(|v| v.as_str()) == Some("rect-1"))
+                        });
+                    if has_title && has_node {
+                        return true;
+                    }
+                }
+                if guest_rx.recv().await.is_none() {
+                    return false;
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+        assert!(got_initial, "guest did not receive initial title and node");
+        assert_eq!(core_guest.get_my_role(&topic_id).await, RoomRole::ReadOnly);
+
+        core_host
+            .set_peer_role(&topic_id, &guest_id, RoomRole::Editor)
+            .await
+            .unwrap();
+
+        let got_editor = tokio::time::timeout(Duration::from_secs(20), async {
+            loop {
+                if core_guest.get_my_role(&topic_id).await == RoomRole::Editor {
+                    return true;
+                }
+                match guest_rx.recv().await {
+                    Some(CoreEvent::RoleChanged { new_role: RoomRole::Editor, .. }) => return true,
+                    Some(_) => {}
+                    None => return false,
+                }
+            }
+        })
+        .await
+        .unwrap_or(false);
+
+        core_host.shutdown().await;
+        core_guest.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base_dir);
+
+        assert!(got_editor, "guest did not receive Editor role update");
     }
 }

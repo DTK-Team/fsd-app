@@ -1,5 +1,9 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use anyhow::{Context, Result, bail};
 use bytes::Bytes;
+use serde::Serialize;
 
 use crate::core::types::{CursorUpdate, PeerPresence};
 
@@ -8,6 +12,16 @@ pub const MSG_SYNC_REQ: u8 = 2;
 pub const MSG_SYNC_RES: u8 = 3;
 pub const MSG_PRESENCE: u8 = 4;
 pub const MSG_CURSOR: u8 = 5;
+
+static PRESENCE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+#[derive(Serialize)]
+struct PresenceWire<'a> {
+    #[serde(flatten)]
+    presence: &'a PeerPresence,
+    // Tránh iroh-gossip (Plumtree) loại bỏ gói Presence giống hệt nhau trong 90 giây theo blake3 hash
+    seq: String,
+}
 
 pub enum Packet {
     Delta(Vec<u8>),
@@ -30,7 +44,16 @@ pub fn encode_raw(tag: u8, payload: &[u8]) -> Bytes {
 }
 
 pub fn encode_presence(presence: &PeerPresence) -> Result<Bytes> {
-    let json = serde_json::to_vec(presence).context("serialize PeerPresence failed")?;
+    let now_nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let seq_num = PRESENCE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let wire = PresenceWire {
+        presence,
+        seq: format!("{now_nanos}-{seq_num}"),
+    };
+    let json = serde_json::to_vec(&wire).context("serialize PeerPresence failed")?;
     Ok(encode_raw(MSG_PRESENCE, &json))
 }
 

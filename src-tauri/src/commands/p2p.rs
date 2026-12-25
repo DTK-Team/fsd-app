@@ -497,7 +497,9 @@ async fn apply_remote_delta_snapshot(
                 let doc = match serde_json::from_value::<BoardDocument>(state.document) {
                     Ok(parsed) => Some(parsed),
                     Err(err) => {
-                        eprintln!("[p2p] giải mã BoardDocument từ peer thất bại: {err}");
+                        fsd_core::utils::log_error(&format!(
+                            "[p2p] giải mã BoardDocument từ peer thất bại: {err}"
+                        ));
                         None
                     }
                 };
@@ -548,7 +550,9 @@ async fn apply_remote_delta_snapshot(
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    eprintln!("[p2p] cập nhật board từ peer thất bại ({board_id}): {err}");
+                    fsd_core::utils::log_error(&format!(
+                        "[p2p] cập nhật board từ peer thất bại ({board_id}): {err}"
+                    ));
                 }
             }
         }
@@ -575,7 +579,10 @@ async fn apply_remote_delta_snapshot(
                 match serde_json::from_value::<ShapeNode>(raw_node.clone()) {
                     Ok(node) => parsed_nodes.push(node),
                     Err(err) => {
-                        eprintln!("[p2p] giải mã node tab thất bại ({}): {err}", tab.id);
+                        fsd_core::utils::log_error(&format!(
+                            "[p2p] giải mã node tab thất bại ({}): {err}",
+                            tab.id
+                        ));
                     }
                 }
             }
@@ -591,7 +598,10 @@ async fn apply_remote_delta_snapshot(
                 }
                 Ok(None) => {}
                 Err(err) => {
-                    eprintln!("[p2p] cập nhật tab từ peer thất bại ({}): {err}", tab.id);
+                    fsd_core::utils::log_error(&format!(
+                        "[p2p] cập nhật tab từ peer thất bại ({}): {err}",
+                        tab.id
+                    ));
                 }
             }
             if !tab.title.trim().is_empty() {
@@ -797,7 +807,7 @@ pub fn spawn_core_event_forwarder(
                     room_state.persist_rooms().await;
                 }
                 CoreEvent::SyncError { message, .. } => {
-                    eprintln!("[p2p] sync error: {message}");
+                    fsd_core::utils::log_error(&format!("[p2p] sync error: {message}"));
                 }
                 _ => {}
             }
