@@ -1,6 +1,7 @@
 #![recursion_limit = "256"]
 
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager};
 
@@ -174,6 +175,38 @@ async fn dispatch_command(
     Ok(snapshot)
 }
 
+#[tauri::command]
+fn window_minimize(window: tauri::Window) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: tauri::Window) -> bool {
+    let next = !window.is_maximized().unwrap_or(false);
+    if next {
+        let _ = window.maximize();
+    } else {
+        let _ = window.unmaximize();
+    }
+    window.is_maximized().unwrap_or(next)
+}
+
+#[tauri::command]
+fn window_is_maximized(window: tauri::Window) -> bool {
+    window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+fn window_close(window: tauri::Window) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn window_start_dragging(window: tauri::Window) {
+    let _ = window.start_dragging();
+}
+
+#[cfg(target_os = "macos")]
 fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
     let file_new = MenuItem::with_id(app, "file_new", "New", true, Some("CmdOrCtrl+N"))?;
     let file_open = MenuItem::with_id(app, "file_open", "Open...", true, Some("CmdOrCtrl+O"))?;
@@ -185,7 +218,10 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
         true,
         Some("CmdOrCtrl+Shift+S"),
     )?;
-    let file_close = MenuItem::with_id(app, "file_close", "Close Board", true, Some("CmdOrCtrl+W"))?;
+    let file_export =
+        MenuItem::with_id(app, "file_export", "Export...", true, Some("CmdOrCtrl+E"))?;
+    let file_close =
+        MenuItem::with_id(app, "file_close", "Close Board", true, Some("CmdOrCtrl+W"))?;
     let file_menu = Submenu::with_items(
         app,
         "File",
@@ -197,50 +233,53 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
             &PredefinedMenuItem::separator(app)?,
             &file_save,
             &file_save_as,
+            &file_export,
             &PredefinedMenuItem::separator(app)?,
             &file_close,
             &PredefinedMenuItem::close_window(app, Some("Close Window"))?,
         ],
     )?;
 
-    let edit_menu = Submenu::with_items(
+    let settings_theme = MenuItem::with_id(
         app,
-        "Edit",
+        "settings_theme",
+        "Chuyển giao diện sáng / tối",
+        true,
+        None::<&str>,
+    )?;
+    let settings_shortcuts = MenuItem::with_id(
+        app,
+        "settings_shortcuts",
+        "Phím tắt",
+        true,
+        Some("CmdOrCtrl+/"),
+    )?;
+    let settings_menu = Submenu::with_items(
+        app,
+        "Settings",
         true,
         &[
-            &PredefinedMenuItem::undo(app, None)?,
-            &PredefinedMenuItem::redo(app, None)?,
+            &settings_theme,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::cut(app, None)?,
-            &PredefinedMenuItem::copy(app, None)?,
-            &PredefinedMenuItem::paste(app, None)?,
-            &PredefinedMenuItem::select_all(app, None)?,
+            &settings_shortcuts,
         ],
     )?;
 
-    #[cfg(target_os = "macos")]
-    {
-        let app_menu = Submenu::with_items(
-            app,
-            "DrawTeam",
-            true,
-            &[
-                &PredefinedMenuItem::about(app, None, None)?,
-                &PredefinedMenuItem::separator(app)?,
-                &PredefinedMenuItem::hide(app, None)?,
-                &PredefinedMenuItem::hide_others(app, None)?,
-                &PredefinedMenuItem::show_all(app, None)?,
-                &PredefinedMenuItem::separator(app)?,
-                &PredefinedMenuItem::quit(app, None)?,
-            ],
-        )?;
-        Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu])
-    }
-
-    #[cfg(not(target_os = "macos"))]
-    {
-        Menu::with_items(app, &[&file_menu, &edit_menu])
-    }
+    let app_menu = Submenu::with_items(
+        app,
+        "FSD",
+        true,
+        &[
+            &PredefinedMenuItem::about(app, None, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, None)?,
+        ],
+    )?;
+    Menu::with_items(app, &[&app_menu, &file_menu, &settings_menu])
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -250,9 +289,13 @@ struct FileDropEvent {
 }
 
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .menu(build_app_menu)
+        .plugin(tauri_plugin_notification::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(build_app_menu);
+
+    let app = builder
         .on_window_event(|window, event| {
             if let tauri::WindowEvent::DragDrop(drag_event) = event {
                 let payload = match drag_event {
@@ -297,7 +340,10 @@ pub fn run() {
                 "file_open" => Some("open"),
                 "file_save" => Some("save"),
                 "file_save_as" => Some("save_as"),
+                "file_export" => Some("export"),
                 "file_close" => Some("close"),
+                "settings_theme" => Some("toggle_theme"),
+                "settings_shortcuts" => Some("shortcuts"),
                 _ => None,
             };
             if let Some(action) = action {
@@ -305,6 +351,11 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            #[cfg(not(target_os = "macos"))]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_decorations(false);
+                let _ = window.set_shadow(true);
+            }
             let data_root = app
                 .path()
                 .app_data_dir()
@@ -371,7 +422,12 @@ pub fn run() {
             get_merge_conflicts,
             resolve_merge_conflicts,
             get_storage_warnings,
-            dismiss_storage_warning
+            dismiss_storage_warning,
+            window_minimize,
+            window_toggle_maximize,
+            window_is_maximized,
+            window_close,
+            window_start_dragging
         ])
         .build(tauri::generate_context!());
     match app {

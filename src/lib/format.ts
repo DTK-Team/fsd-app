@@ -17,6 +17,23 @@ export function formatDateTime(iso: string): string {
   });
 }
 
+export function formatRelativeTime(iso: string, nowMs = Date.now()): string {
+  const date = new Date(iso);
+  if (Number.isNaN(date.getTime())) return iso;
+  const diffMs = Math.max(0, nowMs - date.getTime());
+  if (diffMs < 60_000) return "Vừa xong";
+  const mins = Math.floor(diffMs / 60_000);
+  if (mins < 60) return `${mins} phút trước`;
+  const hours = Math.floor(mins / 60);
+  if (hours < 24) return `${hours} giờ trước`;
+  const days = Math.floor(hours / 24);
+  if (days === 1) return "Hôm qua";
+  if (days < 7) return `${days} ngày trước`;
+  const weeks = Math.floor(days / 7);
+  if (weeks < 5) return `${weeks} tuần trước`;
+  return formatDateTime(iso);
+}
+
 export function toColorPickerHex(value: string, fallback: string): string {
   return HEX_COLOR_RE.test(value) ? value : fallback;
 }

@@ -183,11 +183,10 @@ function onSubmitRename(): void {
         type="button"
         title="Về Trang chủ"
         aria-label="Về Trang chủ"
-        class="inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] px-2 text-xs font-medium transition hover:bg-[var(--bg-surface)]"
+        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md border border-[var(--border-default)] text-[var(--text-primary)] transition hover:bg-[var(--bg-surface)]"
         @click="emit('go-home')"
       >
-        <ArrowLeft class="h-3.5 w-3.5" />
-        <span class="hidden sm:inline">Trang chủ</span>
+        <ArrowLeft class="h-4 w-4" />
       </button>
 
       <button

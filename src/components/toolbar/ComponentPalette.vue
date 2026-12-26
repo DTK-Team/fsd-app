@@ -22,8 +22,8 @@ import {
   Type,
   Workflow,
 } from "lucide-vue-next";
-import { toast } from "vue-sonner";
-import { DRAG_DATA_TYPE, READ_ONLY_MESSAGE } from "../../lib/canvas/tokens";
+import { DRAG_DATA_TYPE } from "../../lib/canvas/tokens";
+import { notify } from "../../lib/notify";
 import {
   BLOCK_LIBRARIES,
   filterCategories,
@@ -99,7 +99,7 @@ function selectCategory(id: CategoryId) {
 
 function handleClick(blockId: string) {
   if (!props.canEdit) {
-    toast.warning(READ_ONLY_MESSAGE);
+    notify.readOnly();
     return;
   }
   emit("add-block", blockId);
@@ -108,7 +108,7 @@ function handleClick(blockId: string) {
 function handleDragStart(e: DragEvent, blockId: string) {
   if (!props.canEdit) {
     e.preventDefault();
-    toast.warning(READ_ONLY_MESSAGE);
+    notify.readOnly();
     return;
   }
   e.dataTransfer?.setData(DRAG_DATA_TYPE, blockId);
