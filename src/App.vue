@@ -15,11 +15,13 @@ import type {
   Unsubscribe,
 } from "./adapters/backendAdapter";
 import { setSavedFsdPath } from "./lib/fsdArchiveUi";
+import { useTheme } from "./composables/useTheme";
 
 const hasTauriRuntime = Boolean(
   (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke
 );
 const adapter: BackendAdapter = hasTauriRuntime ? new TauriAdapter() : new PersistedMockAdapter();
+const { toggleTheme } = useTheme();
 
 const SHARED_SPACE_STORAGE_KEY = "fsd.workspace.sharedSpaces";
 
@@ -165,6 +167,8 @@ function handleMenuAction(action: FileMenuAction): void {
     activeBoard.value = null;
   } else if (action === "shortcuts") {
     shortcutsOpen.value = true;
+  } else if (action === "toggle_theme") {
+    toggleTheme();
   }
 }
 
@@ -236,8 +240,9 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-full flex-col overflow-hidden">
     <WebMenuBar
+      v-if="!hasTauriRuntime"
       :has-active-board="Boolean(activeBoard)"
-      :is-desktop="hasTauriRuntime"
+      :is-desktop="false"
       @action="handleMenuAction"
     />
     <input

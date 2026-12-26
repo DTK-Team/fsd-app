@@ -30,7 +30,7 @@ withDefaults(
       <div
         class="absolute top-0 left-0"
         :class="[
-          size === 'lg' ? 'h-4 w-14 rounded-t-[10px]' : 'h-2.5 w-7 rounded-t-[6px]',
+          size === 'lg' ? 'h-[11px] w-14 rounded-t-[10px]' : 'h-[7px] w-7 rounded-t-[6px]',
           variant === 'team' ? 'bg-[#2563eb]' : 'bg-[#27272a]',
         ]"
       />
@@ -38,7 +38,9 @@ withDefaults(
       <div
         class="absolute inset-x-0 bottom-0"
         :class="[
-          size === 'lg' ? 'top-2.5 rounded-[14px]' : 'top-1.5 rounded-[8px]',
+          size === 'lg'
+            ? 'top-2.5 rounded-tr-[14px] rounded-b-[14px]'
+            : 'top-1.5 rounded-tr-[8px] rounded-b-[8px]',
           variant === 'team'
             ? 'bg-gradient-to-b from-[#2563eb] to-[#1d4ed8]'
             : 'bg-gradient-to-b from-[#27272a] to-[#18181b]',

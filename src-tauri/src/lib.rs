@@ -1,7 +1,6 @@
 #![recursion_limit = "256"]
 
 use std::path::PathBuf;
-#[cfg(target_os = "macos")]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager};
 
@@ -160,31 +159,6 @@ async fn dispatch_command(
     Ok(snapshot)
 }
 
-#[tauri::command]
-fn window_minimize(window: tauri::Window) {
-    let _ = window.minimize();
-}
-
-#[tauri::command]
-fn window_toggle_maximize(window: tauri::Window) {
-    if window.is_maximized().unwrap_or(false) {
-        let _ = window.unmaximize();
-    } else {
-        let _ = window.maximize();
-    }
-}
-
-#[tauri::command]
-fn window_close(window: tauri::Window) {
-    let _ = window.close();
-}
-
-#[tauri::command]
-fn window_start_dragging(window: tauri::Window) {
-    let _ = window.start_dragging();
-}
-
-#[cfg(target_os = "macos")]
 fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
     let file_new = MenuItem::with_id(app, "file_new", "New", true, Some("CmdOrCtrl+N"))?;
     let file_open = MenuItem::with_id(app, "file_open", "Open...", true, Some("CmdOrCtrl+O"))?;
@@ -218,6 +192,13 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
         ],
     )?;
 
+    let settings_theme = MenuItem::with_id(
+        app,
+        "settings_theme",
+        "Chuyển giao diện sáng / tối",
+        true,
+        None::<&str>,
+    )?;
     let settings_shortcuts = MenuItem::with_id(
         app,
         "settings_shortcuts",
@@ -225,23 +206,40 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
         true,
         Some("CmdOrCtrl+/"),
     )?;
-    let settings_menu = Submenu::with_items(app, "Settings", true, &[&settings_shortcuts])?;
-
-    let app_menu = Submenu::with_items(
+    let settings_menu = Submenu::with_items(
         app,
-        "DrawTeam",
+        "Settings",
         true,
         &[
-            &PredefinedMenuItem::about(app, None, None)?,
+            &settings_theme,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::hide(app, None)?,
-            &PredefinedMenuItem::hide_others(app, None)?,
-            &PredefinedMenuItem::show_all(app, None)?,
-            &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::quit(app, None)?,
+            &settings_shortcuts,
         ],
     )?;
-    Menu::with_items(app, &[&app_menu, &file_menu, &settings_menu])
+
+    #[cfg(target_os = "macos")]
+    {
+        let app_menu = Submenu::with_items(
+            app,
+            "DrawTeam",
+            true,
+            &[
+                &PredefinedMenuItem::about(app, None, None)?,
+                &PredefinedMenuItem::separator(app)?,
+                &PredefinedMenuItem::hide(app, None)?,
+                &PredefinedMenuItem::hide_others(app, None)?,
+                &PredefinedMenuItem::show_all(app, None)?,
+                &PredefinedMenuItem::separator(app)?,
+                &PredefinedMenuItem::quit(app, None)?,
+            ],
+        )?;
+        Menu::with_items(app, &[&app_menu, &file_menu, &settings_menu])
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    {
+        Menu::with_items(app, &[&file_menu, &settings_menu])
+    }
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -251,9 +249,9 @@ struct FileDropEvent {
 }
 
 pub fn run() {
-    let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
-    #[cfg(target_os = "macos")]
-    let builder = builder.menu(build_app_menu);
+    let builder = tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .menu(build_app_menu);
 
     let app = builder
         .on_window_event(|window, event| {
@@ -302,6 +300,7 @@ pub fn run() {
                 "file_save_as" => Some("save_as"),
                 "file_export" => Some("export"),
                 "file_close" => Some("close"),
+                "settings_theme" => Some("toggle_theme"),
                 "settings_shortcuts" => Some("shortcuts"),
                 _ => None,
             };
@@ -372,11 +371,7 @@ pub fn run() {
             set_p2p_room_active,
             set_p2p_peer_role,
             sync_p2p_tabs,
-            close_p2p_room,
-            window_minimize,
-            window_toggle_maximize,
-            window_close,
-            window_start_dragging
+            close_p2p_room
         ])
         .build(tauri::generate_context!());
     match app {
