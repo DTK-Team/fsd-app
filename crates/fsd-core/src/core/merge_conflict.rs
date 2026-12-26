@@ -209,6 +209,114 @@ pub fn collect_tab_ids(local_doc: &LoroDoc, remote_bytes: &[u8]) -> BTreeSet<Str
     ids
 }
 
+fn collect_tab_ids_from_doc(doc: &LoroDoc, out: &mut BTreeSet<String>) {
+    if let LoroValue::Map(entries) = doc.get_map("tabs").get_value() {
+        for key in entries.keys() {
+            out.insert(key.clone());
+        }
+    }
+}
+
+/// Single-pass 3-way conflict detection across root `nodes` and all tabs.
+/// Decodes `remote_bytes` and constructs `ancestor`/`remote` docs at most once
+/// instead of forking per tab, and exits early on fast-forward or already-merged blobs.
+pub fn detect_all_conflicts(
+    local_doc: &LoroDoc,
+    remote_bytes: &[u8],
+) -> anyhow::Result<Vec<NodeConflict>> {
+    if remote_bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    let meta = LoroDoc::decode_import_blob_meta(remote_bytes, false)?;
+    let local_frontiers = local_doc.oplog_frontiers();
+    let local_vv = local_doc.oplog_vv();
+
+    let (ancestor_doc, remote_doc) = match meta.mode {
+        EncodedBlobMode::Snapshot
+        | EncodedBlobMode::OutdatedSnapshot
+        | EncodedBlobMode::ShallowSnapshot => {
+            let remote_doc = LoroDoc::new();
+            remote_doc.import(remote_bytes)?;
+            let remote_vv = remote_doc.oplog_vv();
+            if local_vv == remote_vv {
+                return Ok(Vec::new());
+            }
+            let common_vv = local_vv.intersection(&remote_vv);
+            let ancestor_frontiers = local_doc.vv_to_frontiers(&common_vv);
+            if ancestor_frontiers == local_frontiers {
+                return Ok(Vec::new());
+            }
+            // Also skip when remote is strictly behind local (already merged).
+            let remote_frontiers = remote_doc.oplog_frontiers();
+            if ancestor_frontiers == remote_frontiers {
+                return Ok(Vec::new());
+            }
+            let ancestor_doc = if ancestor_frontiers.is_empty() {
+                None
+            } else {
+                Some(local_doc.fork_at(&ancestor_frontiers)?)
+            };
+            (ancestor_doc, remote_doc)
+        }
+        EncodedBlobMode::Updates | EncodedBlobMode::OutdatedRle => {
+            let ancestor_frontiers = meta.start_frontiers;
+            if ancestor_frontiers == local_frontiers {
+                return Ok(Vec::new());
+            }
+            // Skip duplicate/already-applied updates immediately before forking.
+            let Ok(Some(ancestor_vv)) = local_doc.try_frontiers_to_vv(&ancestor_frontiers) else {
+                return Ok(Vec::new());
+            };
+            let _ = ancestor_vv;
+            let ancestor_doc = if ancestor_frontiers.is_empty() {
+                None
+            } else {
+                Some(local_doc.fork_at(&ancestor_frontiers)?)
+            };
+            let remote_doc = match &ancestor_doc {
+                Some(anc) => anc.fork(),
+                None => LoroDoc::new(),
+            };
+            remote_doc.import(remote_bytes)?;
+            // If remote_bytes added nothing beyond ancestor, or local already has it all, skip.
+            let remote_vv = remote_doc.oplog_vv();
+            if remote_vv.iter().all(|(peer, cnt)| local_vv.get(peer).copied().unwrap_or(0) >= *cnt)
+            {
+                return Ok(Vec::new());
+            }
+            (ancestor_doc, remote_doc)
+        }
+    };
+
+    let mut all = Vec::new();
+    let root_ancestor = ancestor_doc
+        .as_ref()
+        .map(|d| extract_nodes_map_from_doc(d, None))
+        .unwrap_or_default();
+    let root_local = extract_nodes_map_from_doc(local_doc, None);
+    let root_remote = extract_nodes_map_from_doc(&remote_doc, None);
+    all.extend(detect_node_conflicts(&root_ancestor, &root_local, &root_remote, None));
+
+    let mut tab_ids = BTreeSet::new();
+    collect_tab_ids_from_doc(local_doc, &mut tab_ids);
+    collect_tab_ids_from_doc(&remote_doc, &mut tab_ids);
+    for tab_id in tab_ids {
+        let tab_ancestor = ancestor_doc
+            .as_ref()
+            .map(|d| extract_nodes_map_from_doc(d, Some(&tab_id)))
+            .unwrap_or_default();
+        let tab_local = extract_nodes_map_from_doc(local_doc, Some(&tab_id));
+        let tab_remote = extract_nodes_map_from_doc(&remote_doc, Some(&tab_id));
+        all.extend(detect_node_conflicts(
+            &tab_ancestor,
+            &tab_local,
+            &tab_remote,
+            Some(&tab_id),
+        ));
+    }
+    Ok(all)
+}
+
 fn opt_json_eq(a: Option<&JsonValue>, b: Option<&JsonValue>) -> bool {
     match (a,b) {
         (Some(va),Some(vb)) => json_values_equal(va, vb),
@@ -637,5 +745,90 @@ mod tests {
         assert_eq!(ancestor["n1"]["text"], json!("Init"));
         assert_eq!(local["n1"]["text"], json!("Alpha"));
         assert_eq!(remote["n1"]["text"], json!("Beta"));
+    }
+
+    #[test]
+    fn detect_all_conflicts_works_with_divergent_updates_blob_from_sync_res() {
+        let base = LoroDoc::new();
+        let n1 = base.get_map("nodes").ensure_mergeable_map("n1").expect("n1");
+        write_object_to_loro_map(
+            &n1,
+            node_json("n1", "Btn", 0.0, "Init", "#FFF")
+                .as_object()
+                .expect("obj"),
+        )
+        .expect("write base");
+        base.commit();
+
+        let peer_a = base.fork();
+        peer_a
+            .get_map("nodes")
+            .ensure_mergeable_map("n1")
+            .expect("a")
+            .insert("text", "Alpha")
+            .expect("insert a");
+        peer_a.commit();
+
+        let peer_b = base.fork();
+        peer_b
+            .get_map("nodes")
+            .ensure_mergeable_map("n1")
+            .expect("b")
+            .insert("text", "Beta")
+            .expect("insert b");
+        peer_b.commit();
+
+        let peer_a_vv = peer_a.oplog_vv();
+        let updates = peer_b
+            .export(ExportMode::updates(&peer_a_vv))
+            .expect("export updates");
+
+        let conflicts = detect_all_conflicts(&peer_a, &updates).expect("detect ok");
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].field, "text");
+        assert_eq!(conflicts[0].local_value, Some(json!("Alpha")));
+        assert_eq!(conflicts[0].remote_value, Some(json!("Beta")));
+
+        // After importing, re-running on the same blob must return empty (fast path).
+        peer_a.import(&updates).expect("import ok");
+        assert!(detect_all_conflicts(&peer_a, &updates).unwrap().is_empty());
+    }
+
+    #[test]
+    fn detect_all_conflicts_handles_multi_step_divergent_updates_blob() {
+        let base = LoroDoc::new();
+        let n1 = base.get_map("nodes").ensure_mergeable_map("n1").expect("n1");
+        write_object_to_loro_map(
+            &n1,
+            node_json("n1", "Btn", 0.0, "Init", "#FFF")
+                .as_object()
+                .expect("obj"),
+        )
+        .expect("write base");
+        base.commit();
+
+        let peer_a = base.fork();
+        let peer_b = base.fork();
+
+        // peer_a makes 2 offline edits
+        let na = peer_a.get_map("nodes").ensure_mergeable_map("n1").unwrap();
+        na.insert("text", "A1").unwrap();
+        peer_a.commit();
+        na.insert("text", "A2").unwrap();
+        peer_a.commit();
+
+        // peer_b makes 2 offline edits
+        let nb = peer_b.get_map("nodes").ensure_mergeable_map("n1").unwrap();
+        nb.insert("text", "B1").unwrap();
+        peer_b.commit();
+        nb.insert("text", "B2").unwrap();
+        peer_b.commit();
+
+        let base_vv = base.oplog_vv();
+        let updates_from_base = peer_b.export(ExportMode::updates(&base_vv)).unwrap();
+        let conflicts = detect_all_conflicts(&peer_a, &updates_from_base).expect("detect ok");
+        assert_eq!(conflicts.len(), 1);
+        assert_eq!(conflicts[0].local_value, Some(json!("A2")));
+        assert_eq!(conflicts[0].remote_value, Some(json!("B2")));
     }
 }

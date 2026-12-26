@@ -20,6 +20,7 @@ const props = withDefaults(
     canUndo?: boolean;
     canRedo?: boolean;
     isShared?: boolean;
+    isOffline?: boolean;
     collaborators?: CollaboratorAvatar[];
   }>(),
   {
@@ -29,6 +30,7 @@ const props = withDefaults(
     canUndo: false,
     canRedo: false,
     isShared: false,
+    isOffline: false,
     collaborators: () => [],
   }
 );
@@ -300,7 +302,9 @@ function onSubmitRename(): void {
         <span>Chia sẻ</span>
         <span
           v-if="isShared"
-          class="ml-0.5 h-1.5 w-1.5 rounded-full bg-[var(--success)]"
+          class="ml-0.5 h-1.5 w-1.5 rounded-full"
+          :class="isOffline ? 'bg-amber-400' : 'bg-[var(--success)]'"
+          :title="isOffline ? 'Đang mất kết nối với thành viên khác' : 'Đã kết nối phòng P2P'"
           aria-hidden="true"
         />
       </button>

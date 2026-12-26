@@ -849,11 +849,35 @@ let unsubscribeConflicts: (() => void) | null = null;
 let unsubscribeWarnings: (() => void) | null = null;
 let conflictsBindToken = 0;
 
-const isOfflineShared = computed(
+const isRoomDisconnected = computed(
   () =>
     roomIsShared.value &&
     roomConnectedPeerCount.value === 0 &&
     !roomPeers.value.some((p) => p.peerId !== "local" && p.online)
+);
+const isOfflineShared = ref(false);
+let offlineGraceTimer: ReturnType<typeof setTimeout> | null = null;
+const OFFLINE_BANNER_GRACE_MS = 4000;
+
+watch(
+  [isRoomDisconnected, roomIsShared],
+  ([disconnected, shared]) => {
+    if (offlineGraceTimer) {
+      clearTimeout(offlineGraceTimer);
+      offlineGraceTimer = null;
+    }
+    if (!shared || !disconnected) {
+      isOfflineShared.value = false;
+      return;
+    }
+    offlineGraceTimer = setTimeout(() => {
+      offlineGraceTimer = null;
+      if (isRoomDisconnected.value) {
+        isOfflineShared.value = true;
+      }
+    }, OFFLINE_BANNER_GRACE_MS);
+  },
+  { immediate: true }
 );
 
 const boardWarnings = computed(() =>
@@ -1003,6 +1027,10 @@ onBeforeUnmount(() => {
   invalidateViewportRect();
   clearCursorExpiryTimers();
   cursorElementRefs.clear();
+  if (offlineGraceTimer) {
+    clearTimeout(offlineGraceTimer);
+    offlineGraceTimer = null;
+  }
   unsubscribeEphemeral?.();
   unsubscribeEphemeral = null;
   unsubscribeRoomState?.();
@@ -1028,6 +1056,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       :can-edit="effectiveCanEdit"
       :renamable="effectiveCanEdit"
       :is-shared="roomIsShared"
+      :is-offline="isOfflineShared"
       :collaborators="collaborators"
       @go-home="emit('go-home')"
       @toggle-left="leftCollapsed = !leftCollapsed"

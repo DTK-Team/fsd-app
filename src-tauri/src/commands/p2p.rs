@@ -1017,6 +1017,48 @@ pub fn spawn_core_event_forwarder(
                     if should_persist {
                         room_state.persist_rooms().await;
                     }
+                    // Nếu còn chỉnh sửa offline chưa đẩy lên phòng (do lỗi trước đó hoặc lúc khởi động),
+                    // hợp nhất ngay khi có peer kết nối lại để gỡ khóa apply_remote_document và bật Diff View nếu có conflict.
+                    if let Some(core) = room_state.core.read().await.clone() {
+                        let dirty_boards: Vec<String> = {
+                            let guard = room_state.rooms_by_board.read().await;
+                            guard
+                                .iter()
+                                .filter(|(_, e)| e.topic_hex == hex)
+                                .map(|(board_id, _)| board_id.clone())
+                                .collect()
+                        };
+                        let mut merged_any = false;
+                        for board_id in dirty_boards {
+                            if let Some((local_doc, true)) =
+                                app_state.get_local_loro_snapshot(&board_id).await
+                            {
+                                match core.merge_local_doc_into_room(topic_id, &local_doc).await {
+                                    Ok(fresh_conflicts) => {
+                                        app_state.mark_board_dirty_offline(&board_id, false).await;
+                                        merged_any = true;
+                                        if !fresh_conflicts.is_empty() {
+                                            let _ = app.emit(
+                                                &format!("fsd://board/{board_id}/conflicts"),
+                                                &fresh_conflicts,
+                                            );
+                                        }
+                                    }
+                                    Err(err) => {
+                                        fsd_core::utils::log_warn(&format!(
+                                            "[p2p] merge local doc khi peer reconnect thất bại ({board_id}): {err}"
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        if merged_any {
+                            let mut guard = pending_topics.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.insert(hex);
+                            drop(guard);
+                            delta_notify.notify_one();
+                        }
+                    }
                 }
                 CoreEvent::PeerLeft { topic_id, peer_id } => {
                     let hex = FSDCore::topic_id_to_hex(topic_id);

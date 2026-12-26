@@ -33,10 +33,7 @@ use std::str::FromStr;
 use crate::{
     core::{
         ConflictResolutionEntry, NodeConflict, RoomInvite, RoomRole,
-        merge_conflict::{
-            apply_conflict_resolutions, collect_tab_ids, detect_node_conflicts,
-            extract_three_way_nodes,
-        },
+        merge_conflict::{apply_conflict_resolutions, detect_all_conflicts},
         protocol::{
             MSG_DELTA, MSG_SYNC_REQ, MSG_SYNC_RES, Packet, decode_packet, encode_cursor,
             encode_presence, encode_raw,
@@ -306,7 +303,7 @@ impl FSDCore {
             recovered.doc
         };
 
-        let topic = self.gossip.subscribe(topic_id, bootstrap_peers).await?;
+        let topic = self.gossip.subscribe(topic_id, bootstrap_peers.clone()).await?;
         let (sender, receiver) = topic.split();
 
         let my_presence = Arc::new(RwLock::new(my_presence));
@@ -326,6 +323,7 @@ impl FSDCore {
             wal_frames.clone(),
             pending_conflicts.clone(),
             trusted_bootstrap_peers,
+            bootstrap_peers,
         );
 
         // 4. Lưu đầy đủ vào RoomSession
@@ -1556,18 +1554,26 @@ impl FSDCore {
         wal_frames: Arc<AtomicUsize>,
         pending_conflicts: Arc<RwLock<Vec<NodeConflict>>>,
         trusted_bootstrap_peers: HashSet<EndpointId>,
+        bootstrap_peers: Vec<EndpointId>,
     ) -> JoinHandle<()> {
         tokio::spawn(async move {
-            let my_id = endpoint.id().to_string();
+            let my_endpoint_id = endpoint.id();
+            let my_id = my_endpoint_id.to_string();
             let mut last_sync_req: Option<std::time::Instant> = None;
             let sync_cooldown = Duration::from_secs(2);
             let mut last_presence_on_sync: Option<std::time::Instant> = None;
             let presence_sync_cooldown = Duration::from_secs(15);
+            let mut last_rejoin: Option<std::time::Instant> = None;
+            let rejoin_cooldown = Duration::from_secs(9);
             let mut sync_interval = tokio::time::interval(Duration::from_secs(3));
             sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             // Bỏ qua tick đầu tiên ngay lúc vừa subscribe để tránh spam trước khi NeighborUp
             sync_interval.tick().await;
             let mut known_neighbors: HashSet<EndpointId> = HashSet::new();
+            let mut reconnect_peers: HashSet<EndpointId> = bootstrap_peers
+                .into_iter()
+                .filter(|peer| *peer != my_endpoint_id)
+                .collect();
 
             loop {
                 let event = tokio::select! {
@@ -1578,10 +1584,24 @@ impl FSDCore {
                         ev
                     }
                     _ = sync_interval.tick() => {
+                        if known_neighbors.is_empty() {
+                            // Chủ động dial lại peer đã biết sau NeighborDown / rớt relay
+                            if !reconnect_peers.is_empty()
+                                && last_rejoin.is_none_or(|t| t.elapsed() >= rejoin_cooldown)
+                            {
+                                let peers: Vec<EndpointId> =
+                                    reconnect_peers.iter().copied().collect();
+                                if let Err(err) = sender.join_peers(peers).await {
+                                    log_warn(&format!(
+                                        "[P2P] Rejoin peers thất bại (topic={topic_id:?}): {err}"
+                                    ));
+                                }
+                                last_rejoin = Some(std::time::Instant::now());
+                            }
+                            continue;
+                        }
                         // Đồng bộ anti-entropy định kỳ khi có neighbor kết nối để tự hồi phục sau restart/mất gói/3-peer relay
-                        if !known_neighbors.is_empty()
-                            && last_sync_req.is_none_or(|t| t.elapsed() >= sync_cooldown)
-                        {
+                        if last_sync_req.is_none_or(|t| t.elapsed() >= sync_cooldown) {
                             let vv_bytes = doc.oplog_vv().encode();
                             if let Err(err) = sender
                                 .broadcast_neighbors(encode_raw(MSG_SYNC_REQ, &vv_bytes))
@@ -1601,6 +1621,9 @@ impl FSDCore {
                 match event {
                     Ok(Event::NeighborUp(peer_id)) => {
                         known_neighbors.insert(peer_id);
+                        if peer_id != my_endpoint_id {
+                            reconnect_peers.insert(peer_id);
+                        }
                         log_info(&format!(
                             "[P2P] NeighborUp peer={peer_id} topic={topic_id:?} (neighbors={})",
                             known_neighbors.len()
@@ -1929,16 +1952,24 @@ impl FSDCore {
                                     _ => doc.export(ExportMode::snapshot()),
                                 };
 
-                                if let Ok(bytes) = diff
-                                    && !bytes.is_empty()
-                                    && let Err(err) = sender
-                                        .broadcast_neighbors(encode_raw(MSG_SYNC_RES, &bytes))
-                                        .await
-                                {
-                                    log_error(&format!(
-                                        "[SYNC RES] Gửi thất bại ({} byte, topic={topic_id:?}): {err}",
-                                        bytes.len()
-                                    ));
+                                match diff {
+                                    Ok(bytes) if !bytes.is_empty() => {
+                                        if let Err(err) = sender
+                                            .broadcast_neighbors(encode_raw(MSG_SYNC_RES, &bytes))
+                                            .await
+                                        {
+                                            log_error(&format!(
+                                                "[SYNC RES] Gửi thất bại ({} byte, topic={topic_id:?}): {err}",
+                                                bytes.len()
+                                            ));
+                                        }
+                                    }
+                                    Ok(_) => {}
+                                    Err(err) => {
+                                        log_error(&format!(
+                                            "[SYNC RES] Xuất diff thất bại (topic={topic_id:?}): {err}"
+                                        ));
+                                    }
                                 }
                             }
 
@@ -2035,34 +2066,16 @@ impl FSDCore {
 
     /// Tách 3-way conflict cho root `nodes` và toàn bộ tab phụ trước khi import gói remote.
     fn detect_conflicts_against_doc(doc: &LoroDoc, remote_bytes: &[u8]) -> Vec<NodeConflict> {
-        let mut all = Vec::new();
-        match extract_three_way_nodes(doc, remote_bytes, None) {
-            Ok(Some((ancestor, local, remote))) => {
-                all.extend(detect_node_conflicts(&ancestor, &local, &remote, None));
-            }
-            Ok(None) => return all,
+        if doc.get_map("nodes").is_empty() && doc.get_map("tabs").is_empty() {
+            return Vec::new();
+        }
+        match detect_all_conflicts(doc, remote_bytes) {
+            Ok(conflicts) => conflicts,
             Err(err) => {
-                log_warn(&format!("[CONFLICT] Bỏ qua phân tích root nodes: {err}"));
-                return all;
+                log_warn(&format!("[CONFLICT] Bỏ qua phân tích conflict: {err}"));
+                Vec::new()
             }
         }
-        for tab_id in collect_tab_ids(doc, remote_bytes) {
-            match extract_three_way_nodes(doc, remote_bytes, Some(&tab_id)) {
-                Ok(Some((ancestor, local, remote))) => {
-                    all.extend(detect_node_conflicts(
-                        &ancestor,
-                        &local,
-                        &remote,
-                        Some(&tab_id),
-                    ));
-                }
-                Ok(None) => {}
-                Err(err) => {
-                    log_warn(&format!("[CONFLICT] Bỏ qua phân tích tab '{tab_id}': {err}"));
-                }
-            }
-        }
-        all
     }
 
     /// Gộp conflict mới vào danh sách đang chờ (khử trùng theo `id`).
