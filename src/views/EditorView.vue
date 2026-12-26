@@ -886,6 +886,14 @@ const boardWarnings = computed(() =>
   )
 );
 
+const conflictTabLabels = computed<Record<string, string>>(() => {
+  const map: Record<string, string> = {};
+  for (const tab of tabs.value) {
+    map[tab.id] = tab.title.replace(/\.fsd$/i, "").trim() || "Trang";
+  }
+  return map;
+});
+
 // Khóa thao tác chỉnh sửa trên canvas và sidebar khi modal Diff View đang mở (spec 4A).
 const effectiveCanEdit = computed(() => canEdit.value && mergeConflicts.value.length === 0);
 
@@ -1220,6 +1228,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       :can-edit="canEdit"
       :resolving="resolvingConflicts"
       :error="conflictError"
+      :tab-labels="conflictTabLabels"
       @resolve="handleResolveConflicts"
       @auto-merge-all="handleAutoMergeAllConflicts"
     />
