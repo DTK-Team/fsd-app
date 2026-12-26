@@ -1563,7 +1563,7 @@ pub async fn pick_save_fsd_path(
         .dialog()
         .file()
         .set_title("Lưu tệp .fsd")
-        .add_filter("DrawTeam FSD", &["fsd"])
+        .add_filter("FSD", &["fsd"])
         .set_file_name(&file_name);
     if let Some(parent) = linked_path.as_deref().and_then(Path::parent) {
         if parent.is_dir() {
@@ -1594,7 +1594,7 @@ pub async fn pick_open_fsd_path(app: tauri::AppHandle) -> Result<Option<String>,
     app.dialog()
         .file()
         .set_title("Mở tệp .fsd")
-        .add_filter("DrawTeam FSD", &["fsd"])
+        .add_filter("FSD", &["fsd"])
         .pick_file(move |picked| {
             let _ = tx.send(picked);
         });

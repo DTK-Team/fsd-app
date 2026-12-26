@@ -252,7 +252,7 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
 
     let app_menu = Submenu::with_items(
         app,
-        "DrawTeam",
+        "FSD",
         true,
         &[
             &PredefinedMenuItem::about(app, None, None)?,

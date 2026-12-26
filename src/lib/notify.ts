@@ -46,7 +46,7 @@ function show(
   const cleanDescription = opts.description?.trim() || undefined;
 
   if (!isBrowser()) {
-    if (kind === "error") console.error(`[DrawTeam] ${cleanTitle}`, cleanDescription ?? "");
+    if (kind === "error") console.error(`[FSD] ${cleanTitle}`, cleanDescription ?? "");
     return undefined;
   }
 

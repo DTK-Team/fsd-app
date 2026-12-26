@@ -40,7 +40,7 @@ const displayTitle = computed(() => {
     ?.trim()
     .replace(/\.fsd$/i, "")
     .trim();
-  return clean || "DrawTeam";
+  return clean || "FSD";
 });
 
 function invokeWindowCommand<T = unknown>(command: string): Promise<T | undefined> {
@@ -140,20 +140,15 @@ onBeforeUnmount(() => {
     <!-- Left: Logo + flat SaaS menu items -->
     <div class="flex h-full min-w-0 items-center gap-0.5 pl-2.5">
       <div
-        class="mr-1.5 flex items-center gap-2 pr-1"
+        class="mr-1.5 flex items-center"
         @mousedown="handleDragStart"
         @dblclick="handleToggleMaximize"
       >
         <img
           :src="isDark ? '/brand/logo-dark.png' : '/brand/logo-light-bg.png'"
-          alt="DrawTeam"
+          alt="FSD"
           class="h-5 w-5 shrink-0 rounded-[5px] object-contain ring-1 ring-[var(--border-default)]/80"
         />
-        <span
-          class="hidden text-[12px] font-semibold tracking-[-0.015em] text-[var(--text-primary)] sm:inline"
-        >
-          DrawTeam
-        </span>
       </div>
 
       <span class="mr-1 h-3.5 w-px shrink-0 bg-[var(--border-default)]" aria-hidden="true" />
