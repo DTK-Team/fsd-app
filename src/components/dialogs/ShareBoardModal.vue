@@ -15,6 +15,7 @@ const props = defineProps<{
   isShared: boolean;
   joinCode: string;
   localRole: BoardAccessRole;
+  localIsOwner?: boolean;
   peers: readonly RoomPeerPresence[];
   creating?: boolean;
   closing?: boolean;
@@ -38,7 +39,7 @@ const nameError = ref<string | null>(null);
 const copied = ref(false);
 let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
-const canManageRoles = computed(() => props.localRole === "can_edit");
+const canManageRoles = computed(() => Boolean(props.localIsOwner));
 
 const sortedPeers = computed(() =>
   [...props.peers].sort((a, b) => {
@@ -350,7 +351,13 @@ onBeforeUnmount(() => {
                     v-if="peer.peerId === 'local'"
                     class="inline-flex h-8 items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)]"
                   >
-                    {{ localRole === "can_edit" ? "Chủ phòng" : "Chỉ xem" }}
+                    {{ localIsOwner ? "Chủ phòng" : localRole === "can_edit" ? "Edit" : "View" }}
+                  </span>
+                  <span
+                    v-else-if="peer.isOwner"
+                    class="inline-flex h-8 items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)]"
+                  >
+                    Chủ phòng
                   </span>
                   <PeerRoleMenu
                     v-else-if="canManageRoles"

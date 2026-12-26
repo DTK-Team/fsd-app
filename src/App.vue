@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
+import { FileUp } from "lucide-vue-next";
 import { CURRENT_SCHEMA_VERSION, type BoardMeta } from "@drawteam/contract";
 import HomeView from "./views/HomeView.vue";
 import EditorView from "./views/EditorView.vue";
@@ -7,7 +8,12 @@ import WebMenuBar from "./components/layout/WebMenuBar.vue";
 import ShortcutsModal from "./components/dialogs/ShortcutsModal.vue";
 import { PersistedMockAdapter } from "./lib/canvas/persistedMockAdapter";
 import { TauriAdapter } from "./adapters/tauriAdapter";
-import type { BackendAdapter, FileMenuAction, Unsubscribe } from "./adapters/backendAdapter";
+import type {
+  BackendAdapter,
+  FileDropEvent,
+  FileMenuAction,
+  Unsubscribe,
+} from "./adapters/backendAdapter";
 import { setSavedFsdPath } from "./lib/fsdArchiveUi";
 
 const hasTauriRuntime = Boolean(
@@ -48,7 +54,7 @@ function persistSharedSpace(
     entries[boardId] = {
       spaceLabel,
       role: "Can edit",
-      peersOnline: Math.max(1, peersOnline),
+      peersOnline: Math.max(0, peersOnline),
     };
     localStorage.setItem(SHARED_SPACE_STORAGE_KEY, JSON.stringify(entries));
   } catch {
@@ -75,11 +81,22 @@ const activeInitialTabId = ref<string | null>(null);
 const shortcutsOpen = ref(false);
 const editorRef = ref<InstanceType<typeof EditorView> | null>(null);
 const archiveInputRef = ref<HTMLInputElement | null>(null);
+const isDraggingFsd = ref(false);
 let unsubscribeMenu: Unsubscribe | null = null;
+let unsubscribeFileDrop: Unsubscribe | null = null;
 
 function openBoardWithTab(board: BoardMeta, tabId?: string): void {
   activeInitialTabId.value = tabId ?? null;
   activeBoard.value = board;
+}
+
+function handleBoardRenamed(payload: { boardId: string; title: string }): void {
+  if (activeBoard.value?.id === payload.boardId && activeBoard.value.title !== payload.title) {
+    activeBoard.value = {
+      ...activeBoard.value,
+      title: payload.title,
+    };
+  }
 }
 
 async function createUntitledBoard(): Promise<void> {
@@ -179,16 +196,40 @@ function handleGlobalShortcut(e: KeyboardEvent): void {
   }
 }
 
+function handleFileDropEvent(event: FileDropEvent): void {
+  if (event.kind === "leave") {
+    isDraggingFsd.value = false;
+    return;
+  }
+  const fsdPaths = event.paths.filter((p) => /\.fsd$/i.test(p));
+  if (event.kind === "enter") {
+    isDraggingFsd.value = fsdPaths.length > 0;
+    return;
+  }
+  isDraggingFsd.value = false;
+  if (fsdPaths.length === 0) return;
+  void openFsdAtPath(fsdPaths[0]);
+}
+
 onMounted(async () => {
   window.addEventListener("keydown", handleGlobalShortcut);
-  if (!adapter.subscribeFileMenu) return;
-  unsubscribeMenu = await adapter.subscribeFileMenu(handleMenuAction).catch(() => null);
+  if (adapter.subscribeFileMenu) {
+    unsubscribeMenu = await adapter.subscribeFileMenu(handleMenuAction).catch(() => null);
+  }
+  if (adapter.subscribeFileDrop) {
+    unsubscribeFileDrop = await adapter.subscribeFileDrop(handleFileDropEvent).catch((err) => {
+      console.error("[drag-drop] không đăng ký được fsd://file-drop:", err);
+      return null;
+    });
+  }
 });
 
 onBeforeUnmount(() => {
   window.removeEventListener("keydown", handleGlobalShortcut);
   unsubscribeMenu?.();
   unsubscribeMenu = null;
+  unsubscribeFileDrop?.();
+  unsubscribeFileDrop = null;
 });
 </script>
 
@@ -219,11 +260,25 @@ onBeforeUnmount(() => {
           activeInitialTabId = null;
           activeBoard = null;
         "
+        @board-renamed="handleBoardRenamed"
         @board-shared="
           persistSharedSpace($event.boardId, $event.joinCode, $event.peersOnline, $event.title)
         "
         @board-unshared="clearSharedSpace($event)"
       />
+    </div>
+  </div>
+  <div
+    v-if="isDraggingFsd"
+    class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-[var(--bg-app)]/80 p-6 backdrop-blur-sm"
+    aria-hidden="true"
+  >
+    <div
+      class="flex flex-col items-center gap-2 rounded-2xl border-2 border-dashed border-[var(--accent-primary)] bg-[var(--bg-surface)] px-10 py-8 text-center shadow-lg"
+    >
+      <FileUp class="h-8 w-8 text-[var(--accent-primary)]" />
+      <p class="text-base font-semibold text-[var(--text-primary)]">Thả tệp .fsd để mở</p>
+      <p class="text-xs text-[var(--text-secondary)]">Tệp sẽ được mở và liên kết tự động lưu</p>
     </div>
   </div>
   <ShortcutsModal :open="shortcutsOpen" @close="shortcutsOpen = false" />

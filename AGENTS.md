@@ -8,7 +8,8 @@
   - Local-first storage (offline-capable, crash-safe), `.fsd` ZIP export/import (`manifest.json` with `schemaVersion`, `document.json` with optional `tabs` / `activeTabId`, `assets/`).
   - **Team Space** (opens a `.fsd` archive and surfaces its internal `tab_file` entries; note: current repo doc/spec also mentions shared multi-`.fsd` folders, so align `GLOSSARY.md`/ADR before P2P sync rollout) + P2P Room/Mesh (`iroh`) + CRDT sync (`loro` with Shallow Snapshot and a GitHub-style Diff View for conflicts), `joinCode` auth/discovery, folder-level `Can view` / `Can edit` roles (default `Can edit` for local opens; RBAC enforced on Team Space entry), cursor `< 100ms` / data `< 1s` / LAN `< 50ms`.
   - Vietnamese IME (`Telex` / `VNI`), Hybrid Undo/Redo + Snapshot history, PDF export, Dark Mode, Tauri Updater (`minisign`).
-- **Out of scope for v1**: `select`, `checkbox`, `sidebar`, `table`, `line`, MCP server, mobile, Linux/macOS Intel, paid code signing. Target platforms: Windows & macOS Apple Silicon.
+  - **MCP Server (v1)**: Expose local `.fsd` / `BoardDocument` read tools and RBAC-guarded write tools (`Can edit` required; mutations routed through `BoardCommand` / `loro` CRDT and snapshot history).
+- **Out of scope for v1**: `select`, `checkbox`, `sidebar`, `table`, `line`, MCP client (external tool calls inside app), mobile, Linux/macOS Intel, paid code signing. Target platforms: Windows & macOS Apple Silicon.
 
 ## Engineering & code quality
 

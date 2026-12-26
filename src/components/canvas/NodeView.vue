@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from "vue";
-import type Konva from "konva";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import Konva from "konva";
 import type { Context } from "konva/lib/Context";
 import type { Shape } from "konva/lib/Shape";
 import type { VueKonvaRef } from "vue-konva";
@@ -60,6 +60,25 @@ const NAV_BRAND_FONT_BOOST = 4;
 
 const groupRef = ref<VueKonvaRef<Konva.Group> | null>(null);
 const boxRef = ref<VueKonvaRef<Konva.Rect> | null>(null);
+let activeTween: Konva.Tween | null = null;
+let pendingGlide: {
+  fromX: number;
+  fromY: number;
+  fromR: number;
+  toX: number;
+  toY: number;
+  toR: number;
+} | null = null;
+
+const REMOTE_GLIDE_SECONDS = 0.14;
+const REMOTE_GLIDE_MIN_PX = 0.75;
+const REMOTE_GLIDE_MIN_DEG = 0.5;
+
+function stopTween() {
+  if (!activeTween) return;
+  activeTween.destroy();
+  activeTween = null;
+}
 
 // Khung Transformer/marquee chỉ tính theo rect nền, không tính nhãn frame nằm ngoài khối.
 onMounted(() => {
@@ -68,6 +87,62 @@ onMounted(() => {
   if (!group || !box) return;
   group.getClientRect = (config) => box.getClientRect(config);
 });
+
+onBeforeUnmount(() => {
+  pendingGlide = null;
+  stopTween();
+});
+
+// Chụp vị trí đang hiển thị trước khi vue-konva ghi đè prop để chỉ glide khi khối thực sự nhảy do đồng bộ/peer.
+watch(
+  () => [props.node.x, props.node.y, props.node.rotation] as const,
+  ([toX, toY, toR]) => {
+    const group = groupRef.value?.getNode();
+    if (!group || group.isDragging()) {
+      pendingGlide = null;
+      return;
+    }
+    const fromX = group.x();
+    const fromY = group.y();
+    const fromR = group.rotation();
+    if (
+      Math.hypot(toX - fromX, toY - fromY) < REMOTE_GLIDE_MIN_PX &&
+      Math.abs(toR - fromR) < REMOTE_GLIDE_MIN_DEG
+    ) {
+      pendingGlide = null;
+      return;
+    }
+    stopTween();
+    pendingGlide = { fromX, fromY, fromR, toX, toY, toR };
+  },
+  { flush: "pre" }
+);
+
+watch(
+  () => [props.node.x, props.node.y, props.node.rotation] as const,
+  () => {
+    const glide = pendingGlide;
+    pendingGlide = null;
+    if (!glide) return;
+    const group = groupRef.value?.getNode();
+    if (!group || group.isDragging()) return;
+    group.position({ x: glide.fromX, y: glide.fromY });
+    group.rotation(glide.fromR);
+    activeTween = new Konva.Tween({
+      node: group,
+      duration: REMOTE_GLIDE_SECONDS,
+      easing: Konva.Easings.EaseOut,
+      x: glide.toX,
+      y: glide.toY,
+      rotation: glide.toR,
+      onFinish: () => {
+        stopTween();
+      },
+    });
+    activeTween.play();
+  },
+  { flush: "post" }
+);
 
 const groupConfig = computed(() => ({
   id: props.node.id,
@@ -436,7 +511,7 @@ const imageDiagonalConfigs = computed(() => {
 </script>
 
 <template>
-  <v-group ref="groupRef" :config="groupConfig">
+  <v-group ref="groupRef" :config="groupConfig" @dragstart="stopTween">
     <v-group :config="flipGroupConfig">
       <v-rect ref="boxRef" :config="boxConfig" />
       <v-text v-if="node.kind === 'frame'" :config="frameLabelConfig" />

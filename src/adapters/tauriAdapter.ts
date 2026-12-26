@@ -11,6 +11,7 @@ import type {
   BackendAdapter,
   BoardDeltaListener,
   EphemeralListener,
+  FileDropEvent,
   FileMenuAction,
   FsdSyncEvent,
   RoomShareState,
@@ -124,12 +125,19 @@ export class TauriAdapter implements BackendAdapter {
     return listenTauriEvent<FileMenuAction>("fsd://menu/file", listener);
   }
 
+  async subscribeFileDrop(listener: (event: FileDropEvent) => void): Promise<Unsubscribe> {
+    return listenTauriEvent<FileDropEvent>("fsd://file-drop", listener);
+  }
+
   async getLinkedFsdPath(boardId: string): Promise<string | null> {
     return getTauriInvoke()<string | null>("get_linked_fsd_path", { boardId });
   }
 
-  async pickSaveFsdPath(defaultName: string): Promise<string | null> {
-    return getTauriInvoke()<string | null>("pick_save_fsd_path", { defaultName });
+  async pickSaveFsdPath(defaultName: string, boardId?: string): Promise<string | null> {
+    return getTauriInvoke()<string | null>("pick_save_fsd_path", {
+      defaultName,
+      boardId: boardId ?? null,
+    });
   }
 
   async pickOpenFsdPath(): Promise<string | null> {
@@ -178,13 +186,17 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<RoomShareState>("close_p2p_room", { boardId });
   }
 
-  async publishCursor(boardId: string, payload: EphemeralPayload): Promise<void> {
+  async publishCursor(
+    boardId: string,
+    payload: EphemeralPayload & { sheetId?: string | null }
+  ): Promise<void> {
     const cursorPayload = {
       peerId: payload.peerId,
       peerName: payload.peerName,
       x: payload.cursor?.x ?? 0,
       y: payload.cursor?.y ?? 0,
       selectedIds: payload.selectedIds,
+      sheetId: payload.sheetId ?? null,
     };
     await getTauriInvoke()<void>("update_p2p_cursor", {
       boardId,
@@ -194,6 +206,14 @@ export class TauriAdapter implements BackendAdapter {
 
   async getRoomShareState(boardId: string): Promise<RoomShareState> {
     return getTauriInvoke()<RoomShareState>("get_p2p_room_state", { boardId });
+  }
+
+  async setRoomActive(boardId: string, active: boolean, displayName?: string): Promise<void> {
+    await getTauriInvoke()<void>("set_p2p_room_active", {
+      boardId,
+      active,
+      displayName: displayName?.trim() || null,
+    });
   }
 
   async setPeerRole(

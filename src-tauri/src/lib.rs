@@ -13,7 +13,8 @@ pub use commands::fsd::{
 };
 pub use commands::p2p::{
     close_p2p_room, create_p2p_invite, get_p2p_room_state, join_p2p_room, set_p2p_peer_role,
-    sync_p2p_tabs, update_p2p_cursor, P2pRoomState, RoomPeerPresence, RoomShareState, RoomTabMeta,
+    set_p2p_room_active, sync_p2p_tabs, update_p2p_cursor, P2pRoomState, RoomPeerPresence,
+    RoomShareState, RoomTabMeta,
 };
 
 pub fn list_boards_impl(state: &AppState) -> Result<Vec<fsd_contract::BoardMeta>, String> {
@@ -49,13 +50,29 @@ async fn open_board(
 }
 
 #[tauri::command]
-fn rename_board(
+async fn rename_board(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     board_id: String,
     title: String,
 ) -> Result<fsd_contract::BoardMeta, String> {
-    let meta = state.rename_board_sync(&board_id, &title)?;
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
+    let (meta, linked_path) = state
+        .rename_board_and_linked_file(&board_id, &title)
+        .await?;
+    if let Some(path) = linked_path {
+        let event = FsdSyncEvent {
+            board_id: board_id.clone(),
+            path: path.to_string_lossy().into_owned(),
+            ok: true,
+            error: None,
+            title: Some(meta.title.clone()),
+            renamed_from_finder: None,
+        };
+        let _ = app.emit(&format!("fsd://board/{board_id}/fsd-sync"), event);
+    }
     state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
     if let Some(room_state) = app.try_state::<P2pRoomState>() {
         let room_state = room_state.inner().clone();
@@ -68,8 +85,16 @@ fn rename_board(
 }
 
 #[tauri::command]
-fn delete_board(state: tauri::State<'_, AppState>, board_id: String) -> Result<(), String> {
-    state.delete_board_sync(&board_id)
+async fn delete_board(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+) -> Result<(), String> {
+    state.delete_board_sync(&board_id)?;
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.remove_board_room(&board_id).await;
+    }
+    Ok(())
 }
 
 pub fn dispatch_command_with_persist(
@@ -78,6 +103,9 @@ pub fn dispatch_command_with_persist(
     board_id: String,
     command: fsd_contract::BoardCommand,
 ) -> Result<fsd_contract::BoardSnapshot, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit_sync(&board_id)?;
+    }
     let (snapshot, delta) = state.dispatch_command_with_delta(&board_id, command)?;
     let has_changes =
         !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
@@ -112,6 +140,9 @@ async fn dispatch_command(
     board_id: String,
     command: fsd_contract::BoardCommand,
 ) -> Result<fsd_contract::BoardSnapshot, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
     let (snapshot, delta, persist_args) = state
         .dispatch_command_with_delta_async(&board_id, command)
         .await?;
@@ -213,12 +244,56 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
     Menu::with_items(app, &[&app_menu, &file_menu, &settings_menu])
 }
 
+#[derive(Clone, serde::Serialize)]
+struct FileDropEvent {
+    kind: &'static str,
+    paths: Vec<String>,
+}
+
 pub fn run() {
     let builder = tauri::Builder::default().plugin(tauri_plugin_dialog::init());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(build_app_menu);
 
     let app = builder
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(drag_event) = event {
+                let payload = match drag_event {
+                    tauri::DragDropEvent::Enter { paths, .. } => Some(FileDropEvent {
+                        kind: "enter",
+                        paths: paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect(),
+                    }),
+                    tauri::DragDropEvent::Drop { paths, .. } => Some(FileDropEvent {
+                        kind: "drop",
+                        paths: paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect(),
+                    }),
+                    tauri::DragDropEvent::Leave => Some(FileDropEvent {
+                        kind: "leave",
+                        paths: Vec::new(),
+                    }),
+                    _ => None,
+                };
+                if let Some(payload) = payload {
+                    fsd_core::utils::log_info(&format!(
+                        "[drag-drop] window={} kind={} paths={:?}",
+                        window.label(),
+                        payload.kind,
+                        payload.paths
+                    ));
+                    if let Err(err) = window.emit("fsd://file-drop", payload) {
+                        fsd_core::utils::log_error(&format!(
+                            "[drag-drop] emit fsd://file-drop thất bại: {err}"
+                        ));
+                    }
+                }
+            }
+        })
         .on_menu_event(|app, event| {
             let action = match event.id().as_ref() {
                 "file_new" => Some("new"),
@@ -239,20 +314,41 @@ pub fn run() {
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from(".fsd-data"));
-            app.manage(AppState::new(data_root.clone()));
-            app.manage(P2pRoomState::default());
+            if let Err(err) = fsd_core::utils::init_file_logger(
+                &data_root.join("logs"),
+                fsd_core::utils::DEFAULT_MAX_LOG_BYTES,
+                fsd_core::utils::DEFAULT_MAX_BACKUP_FILES,
+            ) {
+                eprintln!("[logger] không khởi tạo được file log: {err}");
+            }
+            let app_state = AppState::new(data_root.clone());
+            app.manage(app_state.clone());
+            app_state.spawn_linked_fsd_watcher(app.handle().clone());
+            let room_state = P2pRoomState::with_data_root(&data_root);
+            app.manage(room_state.clone());
             let core_root = data_root.join("p2p");
             let handle = app.handle().clone();
-            let room_state = app.state::<P2pRoomState>().inner().clone();
             tauri::async_runtime::spawn(async move {
-                match fsd_core::core::FSDCore::init(None, core_root).await {
+                let secret_key = match fsd_core::core::FSDCore::load_or_create_secret_key(&core_root) {
+                    Ok(key) => Some(key),
+                    Err(err) => {
+                        fsd_core::utils::log_error(&format!(
+                            "[p2p] không tải được secret.key ({err}); bỏ qua khởi tạo để tránh đổi EndpointId."
+                        ));
+                        return;
+                    }
+                };
+                match fsd_core::core::FSDCore::init(secret_key, core_root).await {
                     Ok(core) => {
                         let arc = std::sync::Arc::new(core);
                         room_state.set_core(arc.clone()).await;
                         handle.manage(arc);
+                        room_state.restore_persisted_rooms(handle, app_state).await;
                     }
                     Err(err) => {
-                        eprintln!("[p2p] khởi tạo FSDCore thất bại: {err}");
+                        fsd_core::utils::log_error(&format!(
+                            "[p2p] khởi tạo FSDCore thất bại: {err}"
+                        ));
                     }
                 }
             });
@@ -273,6 +369,7 @@ pub fn run() {
             join_p2p_room,
             update_p2p_cursor,
             get_p2p_room_state,
+            set_p2p_room_active,
             set_p2p_peer_role,
             sync_p2p_tabs,
             close_p2p_room,
@@ -281,8 +378,26 @@ pub fn run() {
             window_close,
             window_start_dragging
         ])
-        .run(tauri::generate_context!());
-    if let Err(err) = app {
-        eprintln!("Failed to run Tauri application: {err}");
+        .build(tauri::generate_context!());
+    match app {
+        Ok(built) => {
+            built.run(|app_handle, event| {
+                if matches!(event, tauri::RunEvent::Exit) {
+                    if let Some(core) = app_handle.try_state::<std::sync::Arc<fsd_core::core::FSDCore>>() {
+                        let core = core.inner().clone();
+                        tauri::async_runtime::block_on(async move {
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(2),
+                                core.shutdown(),
+                            )
+                            .await;
+                        });
+                    }
+                }
+            });
+        }
+        Err(err) => {
+            eprintln!("Failed to run Tauri application: {err}");
+        }
     }
 }

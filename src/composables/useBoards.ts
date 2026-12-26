@@ -1,6 +1,6 @@
 import { computed, ref } from "vue";
 import type { BoardMeta } from "@drawteam/contract";
-import type { BackendAdapter, RoomPeerPresence } from "../adapters/backendAdapter";
+import type { BackendAdapter, RoomPeerPresence, RoomShareState } from "../adapters/backendAdapter";
 import { validateBoardName } from "../lib/home/boardValidation";
 import {
   addBoardTab,
@@ -250,6 +250,32 @@ export function useBoards(adapter: BackendAdapter) {
     return fallback;
   }
 
+  function countRemoteOnlinePeers(peers: readonly RoomPeerPresence[]): number {
+    return peers.filter((peer) => peer.peerId !== "local" && peer.online).length;
+  }
+
+  function isPlaceholderBoardTitle(boardId: string, rawTitle: string): boolean {
+    const title = rawTitle
+      .trim()
+      .replace(/\.fsd$/i, "")
+      .trim();
+    if (!title || title === boardId || title === `Board ${boardId}`) return true;
+    if (boardId.startsWith("p2p-") && title === `room-${boardId.slice(4)}`) return true;
+    return false;
+  }
+
+  function resolveRoomDisplayTitle(item: WorkspaceBoardItem, state: RoomShareState): string {
+    const remoteTitle =
+      state.boardTitle
+        ?.trim()
+        .replace(/\.fsd$/i, "")
+        .trim() || "";
+    if (remoteTitle && !isPlaceholderBoardTitle(item.id, remoteTitle)) {
+      return remoteTitle;
+    }
+    return item.name.replace(/\.fsd$/i, "").trim() || item.id;
+  }
+
   async function enrichWithRoomState(item: WorkspaceBoardItem): Promise<WorkspaceBoardItem> {
     const sheetTabs = await readBoardSheetTabs(item.id, item.tabs);
     const withSheets = { ...item, tabs: sheetTabs };
@@ -261,8 +287,8 @@ export function useBoards(adapter: BackendAdapter) {
       if (!isShared) {
         return withSheets.space === "team" ? { ...withSheets, peersOnline: 0 } : withSheets;
       }
-      const onlineCount = state.peers.filter((peer) => peer.online).length;
-      const baseName = withSheets.name.replace(/\.fsd$/i, "").trim() || withSheets.id;
+      const onlineCount = countRemoteOnlinePeers(state.peers);
+      const baseName = resolveRoomDisplayTitle(withSheets, state);
       const nextTabs =
         sheetTabs.length > 1
           ? sheetTabs
@@ -271,11 +297,17 @@ export function useBoards(adapter: BackendAdapter) {
             : sheetTabs;
       return {
         ...withSheets,
+        name: `${baseName}.fsd`,
         space: "team",
         spaceLabel: baseName,
         role: formatPeerRole(state.role),
-        peersOnline: Math.max(1, onlineCount),
+        isOwner: state.isOwner ?? withSheets.isOwner,
+        peersOnline: onlineCount,
         peers: state.peers,
+        meta:
+          withSheets.meta.title === baseName
+            ? withSheets.meta
+            : { ...withSheets.meta, title: baseName },
         tabs: nextTabs,
       };
     } catch {
@@ -296,7 +328,7 @@ export function useBoards(adapter: BackendAdapter) {
           .map(async (board) => {
             const base = mapBoardMetaToItem(board, sharedEntries);
             const enriched = await enrichWithRoomState(base);
-            if (enriched.space === "team" && enriched.peersOnline > 0) {
+            if (enriched.space === "team") {
               sharedEntries[board.id] = {
                 spaceLabel: enriched.name.replace(/\.fsd$/i, "").trim() || board.id,
                 role: enriched.role === "Can view" ? "Can view" : "Can edit",
@@ -477,12 +509,17 @@ export function useBoards(adapter: BackendAdapter) {
     }
 
     let role: "Can edit" | "Can view" = "Can view";
-    let peersOnline = 1;
+    let peersOnline = 0;
+    let remoteTitle: string | undefined;
     if (adapter.getRoomShareState) {
       try {
         const state = await adapter.getRoomShareState(parsed.boardId);
         role = formatPeerRole(state.role);
-        peersOnline = Math.max(1, state.peers.filter((peer) => peer.online).length);
+        peersOnline = countRemoteOnlinePeers(state.peers);
+        remoteTitle = state.boardTitle
+          ?.trim()
+          .replace(/\.fsd$/i, "")
+          .trim();
       } catch {
         // Giữ mặc định Can view khi backend chưa trả danh sách peer.
       }
@@ -490,10 +527,15 @@ export function useBoards(adapter: BackendAdapter) {
 
     const existing = items.value.find((item) => item.id === parsed.boardId);
     const title =
-      cleanCustomName || (existing ? existing.name.replace(/\.fsd$/i, "") : parsed.title);
+      cleanCustomName ||
+      (remoteTitle && !isPlaceholderBoardTitle(parsed.boardId, remoteTitle)
+        ? remoteTitle
+        : existing
+          ? existing.name.replace(/\.fsd$/i, "")
+          : parsed.title);
     const fileName = /\.fsd$/i.test(title) ? title : `${title}.fsd`;
     const baseTitle = fileName.replace(/\.fsd$/i, "");
-    if (adapter.renameBoard && (cleanCustomName || !existing)) {
+    if (adapter.renameBoard && cleanCustomName) {
       await adapter.renameBoard(parsed.boardId, baseTitle).catch(() => undefined);
     }
     const meta: BoardMeta = existing?.meta
@@ -589,7 +631,7 @@ export function useBoards(adapter: BackendAdapter) {
   function markBoardShared(
     boardId: string,
     spaceLabel?: string,
-    peersOnline = 1,
+    peersOnline = 0,
     isOwner = true
   ): void {
     const entries = readSharedSpaces();
@@ -615,6 +657,61 @@ export function useBoards(adapter: BackendAdapter) {
             isOwner,
             peersOnline: resolvedPeers,
             updatedAt: "Vừa chia sẻ",
+          }
+        : item
+    );
+  }
+
+  function applyRoomShareUpdate(boardId: string, state: RoomShareState): void {
+    const isShared =
+      state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
+    const current = items.value.find((item) => item.id === boardId);
+    if (!current) return;
+
+    if (!isShared) {
+      if (current.space === "team" && current.peersOnline !== 0) {
+        items.value = items.value.map((item) =>
+          item.id === boardId ? { ...item, peersOnline: 0 } : item
+        );
+      }
+      return;
+    }
+
+    const onlineCount = countRemoteOnlinePeers(state.peers);
+    const nextRole = formatPeerRole(state.role);
+    const nextTabs =
+      Array.isArray(state.tabs) && state.tabs.length > 0
+        ? setBoardTabs(boardId, state.tabs)
+        : current.tabs;
+    const baseName = resolveRoomDisplayTitle(current, state);
+
+    const entries = readSharedSpaces();
+    const prevEntry = entries[boardId];
+    if (
+      !prevEntry ||
+      prevEntry.spaceLabel !== baseName ||
+      prevEntry.role !== nextRole ||
+      prevEntry.peersOnline !== onlineCount
+    ) {
+      entries[boardId] = {
+        spaceLabel: baseName,
+        role: nextRole,
+        peersOnline: onlineCount,
+      };
+      writeSharedSpaces(entries);
+    }
+
+    items.value = items.value.map((item) =>
+      item.id === boardId
+        ? {
+            ...item,
+            name: `${baseName}.fsd`,
+            space: "team",
+            spaceLabel: baseName,
+            role: nextRole,
+            peersOnline: onlineCount,
+            meta: item.meta.title === baseName ? item.meta : { ...item.meta, title: baseName },
+            tabs: nextTabs,
           }
         : item
     );
@@ -658,6 +755,7 @@ export function useBoards(adapter: BackendAdapter) {
     deleteTabInBoard,
     joinRoomWithBackend,
     markBoardShared,
+    applyRoomShareUpdate,
     markBoardUnshared,
   };
 }

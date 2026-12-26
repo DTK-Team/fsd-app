@@ -8,9 +8,14 @@ import type {
   OpenFsdResult,
 } from "@drawteam/contract";
 
+export type EphemeralEvent = EphemeralPayload & { sheetId?: string | null };
 export type BoardDeltaListener = (delta: BoardDelta) => void;
-export type EphemeralListener = (payload: EphemeralPayload) => void;
+export type EphemeralListener = (payload: EphemeralEvent) => void;
 export type FileMenuAction = "new" | "open" | "save" | "save_as" | "export" | "close" | "shortcuts";
+export interface FileDropEvent {
+  kind: "enter" | "drop" | "leave";
+  paths: string[];
+}
 export type Unsubscribe = () => void;
 
 export interface FsdSyncEvent {
@@ -18,6 +23,8 @@ export interface FsdSyncEvent {
   path: string;
   ok: boolean;
   error?: string;
+  title?: string;
+  renamedFromFinder?: boolean;
 }
 
 export interface RoomTabMeta {
@@ -31,6 +38,7 @@ export interface RoomPeerPresence {
   displayName: string;
   role: BoardAccessRole;
   online: boolean;
+  isOwner?: boolean;
 }
 
 export interface RoomShareState {
@@ -38,6 +46,7 @@ export interface RoomShareState {
   role: BoardAccessRole;
   peers: RoomPeerPresence[];
   isShared?: boolean;
+  isOwner?: boolean;
   boardTitle?: string;
   tabs?: RoomTabMeta[];
 }
@@ -58,8 +67,9 @@ export interface BackendAdapter {
   ): Promise<Unsubscribe>;
   subscribeFsdSync?(boardId: string, listener: (event: FsdSyncEvent) => void): Promise<Unsubscribe>;
   subscribeFileMenu?(listener: (action: FileMenuAction) => void): Promise<Unsubscribe>;
+  subscribeFileDrop?(listener: (event: FileDropEvent) => void): Promise<Unsubscribe>;
   getLinkedFsdPath?(boardId: string): Promise<string | null>;
-  pickSaveFsdPath?(defaultName: string): Promise<string | null>;
+  pickSaveFsdPath?(defaultName: string, boardId?: string): Promise<string | null>;
   pickOpenFsdPath?(): Promise<string | null>;
   exportFsdArchive?(boardId: string, destPath: string): Promise<void>;
   openFsdArchive?(archivePath: string): Promise<OpenFsdResult>;
@@ -73,7 +83,8 @@ export interface BackendAdapter {
   ): Promise<void>;
   syncRoomTabs?(boardId: string, tabs: RoomTabMeta[]): Promise<void>;
   closeRoom?(boardId: string): Promise<RoomShareState>;
-  publishCursor?(boardId: string, payload: EphemeralPayload): Promise<void>;
+  publishCursor?(boardId: string, payload: EphemeralEvent): Promise<void>;
   getRoomShareState?(boardId: string): Promise<RoomShareState>;
+  setRoomActive?(boardId: string, active: boolean, displayName?: string): Promise<void>;
   setPeerRole?(boardId: string, peerId: string, role: BoardAccessRole): Promise<RoomShareState>;
 }
