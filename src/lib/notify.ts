@@ -1,4 +1,9 @@
 import { toast } from "vue-sonner";
+import {
+  isPermissionGranted,
+  requestPermission,
+  sendNotification,
+} from "@tauri-apps/plugin-notification";
 
 export type NotificationKind = "info" | "success" | "warning" | "error";
 
@@ -12,6 +17,11 @@ export interface NotifyOptions {
   duration?: number;
   id?: string | number;
   action?: NotifyAction;
+  /**
+   * `true`: luôn gửi notification hệ thống (lỗi lưu/WAL, xung đột hợp nhất).
+   * `"unfocused"`: chỉ gửi notification hệ thống khi cửa sổ đang ẩn hoặc mất focus.
+   */
+  system?: boolean | "unfocused";
 }
 
 const DEFAULT_DURATIONS: Record<NotificationKind, number> = {
@@ -21,8 +31,71 @@ const DEFAULT_DURATIONS: Record<NotificationKind, number> = {
   error: 5400,
 };
 
+let cachedPermissionGranted: boolean | null = null;
+let permissionPromptRequested = false;
+let permissionInFlight: Promise<boolean> | null = null;
+
 function isBrowser(): boolean {
   return typeof window !== "undefined" && typeof document !== "undefined";
+}
+
+function isTauriRuntime(): boolean {
+  return Boolean(
+    (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke
+  );
+}
+
+function isWindowUnfocused(): boolean {
+  return isBrowser() && (document.hidden || !document.hasFocus());
+}
+
+async function ensureSystemPermission(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  if (cachedPermissionGranted === true) return true;
+  if (permissionInFlight) return permissionInFlight;
+
+  permissionInFlight = (async () => {
+    try {
+      const granted = await isPermissionGranted();
+      if (granted) {
+        cachedPermissionGranted = true;
+        return true;
+      }
+      if (permissionPromptRequested) {
+        cachedPermissionGranted = false;
+        return false;
+      }
+      permissionPromptRequested = true;
+      const permission = await requestPermission();
+      const allowed = permission === "granted";
+      cachedPermissionGranted = allowed;
+      return allowed;
+    } catch {
+      return false;
+    } finally {
+      permissionInFlight = null;
+    }
+  })();
+
+  return permissionInFlight;
+}
+
+async function dispatchSystemNotification(
+  mode: boolean | "unfocused" | undefined,
+  title: string,
+  body?: string
+): Promise<void> {
+  if (!mode || !isTauriRuntime()) return;
+  if (mode === "unfocused" && !isWindowUnfocused()) return;
+
+  const allowed = await ensureSystemPermission();
+  if (!allowed) return;
+
+  try {
+    sendNotification(body ? { title, body } : { title });
+  } catch {
+    // Không chặn luồng chính nếu hệ điều hành từ chối hoặc thiếu daemon thông báo.
+  }
 }
 
 function normalizeOptions(options?: string | NotifyOptions): NotifyOptions {
@@ -44,6 +117,8 @@ function show(
 
   const opts = normalizeOptions(options);
   const cleanDescription = opts.description?.trim() || undefined;
+
+  void dispatchSystemNotification(opts.system, cleanTitle, cleanDescription);
 
   if (!isBrowser()) {
     if (kind === "error") console.error(`[FSD] ${cleanTitle}`, cleanDescription ?? "");
@@ -69,6 +144,7 @@ function show(
 }
 
 export const notify = {
+  ensureSystemPermission,
   info(title: string, options?: string | NotifyOptions): string | number | undefined {
     return show("info", title, options);
   },

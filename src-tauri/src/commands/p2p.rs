@@ -30,6 +30,16 @@ pub struct RoomTabMeta {
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
+pub struct MergeConflictsResolvedPayload {
+    pub resolved_count: usize,
+    pub resolved_by: String,
+    pub resolver_name: String,
+    pub resolved_by_is_local: bool,
+    pub concurrent: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
 pub struct RoomPeerPresence {
     pub peer_id: String,
     pub display_name: String,
@@ -1100,6 +1110,67 @@ pub fn spawn_core_event_forwarder(
                         let _ = app.emit(&format!("fsd://board/{board_id}/conflicts"), conflicts);
                     }
                 }
+                CoreEvent::ConflictsResolved {
+                    topic_id,
+                    remaining,
+                    resolved_count,
+                    resolved_by,
+                    resolver_name,
+                    concurrent,
+                } => {
+                    let hex = FSDCore::topic_id_to_hex(topic_id);
+                    let my_id = room_state
+                        .core
+                        .read()
+                        .await
+                        .as_ref()
+                        .map(|c| c.endpoint.id().to_string())
+                        .unwrap_or_default();
+                    let resolved_by_is_local =
+                        !resolved_by.is_empty() && resolved_by.as_str() == my_id.as_str();
+                    let target_boards: Vec<(String, String)> = {
+                        let guard = room_state.rooms_by_board.read().await;
+                        guard
+                            .iter()
+                            .filter(|(_, e)| e.topic_hex == hex)
+                            .map(|(board_id, entry)| {
+                                let name = if !resolver_name.trim().is_empty()
+                                    && resolver_name != "You"
+                                    && resolver_name != "Peer"
+                                {
+                                    resolver_name.clone()
+                                } else if resolved_by_is_local {
+                                    entry
+                                        .peers
+                                        .get("local")
+                                        .map(|p| p.display_name.clone())
+                                        .unwrap_or_else(|| resolver_name.clone())
+                                } else {
+                                    entry
+                                        .peers
+                                        .get(resolved_by)
+                                        .map(|p| p.display_name.clone())
+                                        .unwrap_or_else(|| resolver_name.clone())
+                                };
+                                (board_id.clone(), name)
+                            })
+                            .collect()
+                    };
+                    for (board_id, display_name) in target_boards {
+                        let _ = app.emit(&format!("fsd://board/{board_id}/conflicts"), remaining);
+                        let payload = MergeConflictsResolvedPayload {
+                            resolved_count: *resolved_count,
+                            resolved_by: resolved_by.clone(),
+                            resolver_name: display_name,
+                            resolved_by_is_local,
+                            concurrent: *concurrent,
+                        };
+                        let _ = app.emit(
+                            &format!("fsd://board/{board_id}/conflicts-resolved"),
+                            &payload,
+                        );
+                    }
+                }
                 CoreEvent::RoomRecovered {
                     topic_id,
                     source,
@@ -1128,15 +1199,9 @@ pub fn spawn_core_event_forwarder(
                             recorded_any = true;
                         }
                         if *wal_frames_replayed > 0 {
-                            app_state.record_warning(StorageWarning {
-                                board_id: board_id.clone(),
-                                kind: StorageWarningKind::RecoveredFromWal,
-                                message: format!(
-                                    "Đã khôi phục {wal_frames_replayed} thay đổi chưa kịp lưu của phòng từ WAL."
-                                ),
-                                detail: None,
-                            });
-                            recorded_any = true;
+                            fsd_core::utils::log_info(&format!(
+                                "[recovery] phòng '{board_id}' ({hex}): đã khôi phục {wal_frames_replayed} frame hợp lệ từ WAL"
+                            ));
                         }
                         if *wal_truncated {
                             app_state.record_warning(StorageWarning {

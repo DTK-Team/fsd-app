@@ -176,6 +176,89 @@ async fn dispatch_command(
 }
 
 #[tauri::command]
+async fn list_snapshots(
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+) -> Result<Vec<commands::fsd::SnapshotSummary>, String> {
+    state.list_snapshots_async(&board_id).await
+}
+
+#[tauri::command]
+async fn create_snapshot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+    label: Option<String>,
+    is_auto: Option<bool>,
+) -> Result<Option<commands::fsd::SnapshotSummary>, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
+    let (summary, persist_args) = state
+        .create_snapshot_async(&board_id, label, is_auto.unwrap_or(false))
+        .await?;
+    if let Some((board_dir, meta, document, doc)) = persist_args {
+        state.schedule_persist(board_id.clone(), board_dir, meta, document, doc);
+        state.schedule_sync_linked_fsd(board_id, Some(app));
+    }
+    Ok(summary)
+}
+
+#[tauri::command]
+async fn restore_snapshot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+    snapshot_id: String,
+) -> Result<fsd_contract::BoardSnapshot, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
+    let (snapshot, delta, persist_args) = state
+        .restore_snapshot_async(&board_id, &snapshot_id)
+        .await?;
+    if let Some((board_dir, meta, document, doc)) = persist_args {
+        let _ = app.emit(&format!("fsd://board/{board_id}/delta"), &delta);
+        state.schedule_persist(board_id.clone(), board_dir, meta, document, doc);
+        state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
+        if let Some(room_state) = app.try_state::<P2pRoomState>() {
+            let room_state = room_state.inner().clone();
+            let app_state = state.inner().clone();
+            tauri::async_runtime::spawn(async move {
+                commands::p2p::broadcast_board_delta_and_ack(
+                    room_state,
+                    Some(app_state),
+                    board_id,
+                    delta,
+                )
+                .await;
+            });
+        }
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn delete_snapshot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+    snapshot_id: String,
+) -> Result<(), String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
+    if let Some((board_dir, meta, document, doc)) = state
+        .delete_snapshot_async(&board_id, &snapshot_id)
+        .await?
+    {
+        state.schedule_persist(board_id.clone(), board_dir, meta, document, doc);
+        state.schedule_sync_linked_fsd(board_id, Some(app));
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn window_minimize(window: tauri::Window) {
     let _ = window.minimize();
 }
@@ -406,6 +489,10 @@ pub fn run() {
             rename_board,
             delete_board,
             dispatch_command,
+            list_snapshots,
+            create_snapshot,
+            restore_snapshot,
+            delete_snapshot,
             get_linked_fsd_path,
             pick_save_fsd_path,
             pick_open_fsd_path,

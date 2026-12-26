@@ -20,6 +20,7 @@ import type {
   BoardDeltaListener,
   EphemeralListener,
   RoomShareState,
+  SnapshotSummary,
   Unsubscribe,
 } from "./backendAdapter";
 
@@ -105,6 +106,7 @@ export class MockAdapter implements BackendAdapter {
   private readonly ephemeralListeners = new Set<EphemeralListener>();
   private readonly roomStates = new Map<string, RoomShareState>();
   private readonly roomListeners = new Map<string, Set<(state: RoomShareState) => void>>();
+  private readonly snapshotPayloads = new Map<string, { nodes: ShapeNode[]; isAuto: boolean }>();
 
   constructor(initial?: BoardSnapshot | BoardSnapshot[]) {
     if (Array.isArray(initial)) {
@@ -450,5 +452,116 @@ export class MockAdapter implements BackendAdapter {
     _kind: StorageWarningKind
   ): Promise<boolean> {
     return true;
+  }
+
+  async listSnapshots(boardId: string): Promise<SnapshotSummary[]> {
+    const board = this.snapshots.get(boardId);
+    if (!board) return [];
+    return board.snapshots
+      .map((entry) => {
+        const payload = this.snapshotPayloads.get(`${boardId}::${entry.id}`);
+        return {
+          id: entry.id,
+          createdAt: entry.createdAt,
+          label: entry.label ?? null,
+          nodeCount: payload?.nodes.length ?? 0,
+          isAuto: payload?.isAuto ?? !entry.label,
+          hasPayload: Boolean(payload),
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  }
+
+  async createSnapshot(
+    boardId: string,
+    label?: string | null,
+    isAuto = false
+  ): Promise<SnapshotSummary | null> {
+    const board = this.snapshots.get(boardId);
+    if (!board) return null;
+    const cleanLabel = label?.trim() || null;
+    if (cleanLabel && cleanLabel.length > 60) {
+      throw new Error("Tên bản snapshot không được vượt quá 60 ký tự.");
+    }
+    if (isAuto && board.snapshots.length > 0) {
+      const latest = board.snapshots[board.snapshots.length - 1];
+      const prev = this.snapshotPayloads.get(`${boardId}::${latest.id}`);
+      if (prev && JSON.stringify(prev.nodes) === JSON.stringify(board.nodes)) {
+        return null;
+      }
+    }
+    const id = `snap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const createdAt = new Date().toISOString();
+    const clonedNodes = board.nodes.map((node) => ({ ...node, style: { ...node.style } }));
+    this.snapshotPayloads.set(`${boardId}::${id}`, { nodes: clonedNodes, isAuto });
+    const nextSnaps = [...board.snapshots, { id, createdAt, label: cleanLabel }];
+    this.snapshots.set(boardId, { ...board, snapshots: nextSnaps });
+    return {
+      id,
+      createdAt,
+      label: cleanLabel,
+      nodeCount: clonedNodes.length,
+      isAuto,
+      hasPayload: true,
+    };
+  }
+
+  async restoreSnapshot(boardId: string, snapshotId: string): Promise<BoardSnapshot> {
+    const board = this.snapshots.get(boardId);
+    if (!board) throw new Error("Không tìm thấy board.");
+    const payload = this.snapshotPayloads.get(`${boardId}::${snapshotId}`);
+    if (!payload) throw new Error("Bản snapshot này chưa có dữ liệu cục bộ để khôi phục.");
+
+    const prevMap = new Map(board.nodes.map((n) => [n.id, n]));
+    const nextIds = new Set(payload.nodes.map((n) => n.id));
+    const added: ShapeNode[] = [];
+    const updated: ShapeNode[] = [];
+    const removedIds: string[] = [];
+    for (const node of payload.nodes) {
+      const old = prevMap.get(node.id);
+      if (!old) added.push(node);
+      else if (JSON.stringify(old) !== JSON.stringify(node)) updated.push(node);
+    }
+    for (const old of board.nodes) {
+      if (!nextIds.has(old.id)) removedIds.push(old.id);
+    }
+
+    let nextSnaps = board.snapshots;
+    if (added.length > 0 || updated.length > 0 || removedIds.length > 0) {
+      const backupId = `snap-${Date.now()}-bak`;
+      this.snapshotPayloads.set(`${boardId}::${backupId}`, {
+        nodes: board.nodes.map((node) => ({ ...node, style: { ...node.style } })),
+        isAuto: true,
+      });
+      nextSnaps = [
+        ...nextSnaps,
+        { id: backupId, createdAt: new Date().toISOString(), label: "Trước khi khôi phục" },
+      ];
+    }
+
+    const updatedBoard: BoardSnapshot = {
+      ...board,
+      meta: { ...board.meta, updatedAt: new Date().toISOString() },
+      nodes: payload.nodes.map((node) => ({ ...node, style: { ...node.style } })),
+      snapshots: nextSnaps,
+    };
+    this.snapshots.set(boardId, updatedBoard);
+    if (added.length > 0 || updated.length > 0 || removedIds.length > 0) {
+      const delta: BoardDelta = { added, updated, removedIds };
+      for (const listener of this.deltaListeners) {
+        listener(delta);
+      }
+    }
+    return updatedBoard;
+  }
+
+  async deleteSnapshot(boardId: string, snapshotId: string): Promise<void> {
+    const board = this.snapshots.get(boardId);
+    if (!board) return;
+    this.snapshotPayloads.delete(`${boardId}::${snapshotId}`);
+    this.snapshots.set(boardId, {
+      ...board,
+      snapshots: board.snapshots.filter((s) => s.id !== snapshotId),
+    });
   }
 }

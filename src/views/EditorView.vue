@@ -1,16 +1,16 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { AlertTriangle, WifiOff, X } from "lucide-vue-next";
-import { toast } from "vue-sonner";
+import { AlertTriangle, X } from "lucide-vue-next";
 import type {
   BoardAccessRole,
   BoardMeta,
   ConflictResolutionEntry,
   EphemeralPayload,
   NodeConflict,
+  ShapeNode,
   StorageWarning,
 } from "@drawteam/contract";
-import type { BackendAdapter, RoomPeerPresence } from "../adapters/backendAdapter";
+import type { BackendAdapter, RoomPeerPresence, SnapshotSummary } from "../adapters/backendAdapter";
 import {
   extractFsdFileName,
   formatFsdErrorMessage,
@@ -27,13 +27,17 @@ import {
 } from "../lib/canvas/sheets";
 import CanvasStage from "../components/canvas/CanvasStage.vue";
 import SheetTabs from "../components/canvas/SheetTabs.vue";
-import AppTopbar, { type CollaboratorAvatar } from "../components/layout/AppTopbar.vue";
+import AppTopbar, {
+  type AutoSaveState,
+  type CollaboratorAvatar,
+} from "../components/layout/AppTopbar.vue";
 import LeftSidebar from "../components/layout/LeftSidebar.vue";
 import LayersPanel from "../components/layout/LayersPanel.vue";
 import RightSidebar from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
 import ShareBoardModal from "../components/dialogs/ShareBoardModal.vue";
 import MergeDiffModal from "../components/dialogs/MergeDiffModal.vue";
+import SnapshotsDrawer from "../components/dialogs/SnapshotsDrawer.vue";
 
 const props = defineProps<{
   adapter: BackendAdapter;
@@ -266,9 +270,79 @@ const activeBoardTitle = computed(
   () => activeTab.value?.title ?? formatDocTitle(props.board.title)
 );
 
+// ---------- Trạng thái tự động lưu ----------
+const autoSaveState = ref<AutoSaveState>("saved");
+const lastSavedAt = ref<string | null>(null);
+let inFlightAutoSaveCount = 0;
+let autoSaveSettleTimer: ReturnType<typeof setTimeout> | null = null;
+
+function formatSavedTime(): string {
+  return new Intl.DateTimeFormat("vi-VN", {
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: false,
+  }).format(new Date());
+}
+
+function clearAutoSaveSettleTimer(): void {
+  if (autoSaveSettleTimer) {
+    clearTimeout(autoSaveSettleTimer);
+    autoSaveSettleTimer = null;
+  }
+}
+
+const trackedAdapter = computed<BackendAdapter>(() => {
+  const base = props.adapter;
+  return new Proxy(base, {
+    get(target, prop, receiver) {
+      if (prop === "dispatchCommand") {
+        return async (
+          boardId: string,
+          command: Parameters<BackendAdapter["dispatchCommand"]>[1]
+        ) => {
+          inFlightAutoSaveCount += 1;
+          clearAutoSaveSettleTimer();
+          autoSaveState.value = "saving";
+          try {
+            const snapshot = await target.dispatchCommand(boardId, command);
+            scheduleAutoSnapshot(boardId);
+            inFlightAutoSaveCount = Math.max(0, inFlightAutoSaveCount - 1);
+            if (inFlightAutoSaveCount === 0) {
+              const settleMs = roomIsShared.value ? 600 : 450;
+              autoSaveSettleTimer = setTimeout(() => {
+                autoSaveSettleTimer = null;
+                if (inFlightAutoSaveCount === 0) {
+                  autoSaveState.value = "saved";
+                  lastSavedAt.value = formatSavedTime();
+                }
+              }, settleMs);
+            }
+            return snapshot;
+          } catch (err) {
+            inFlightAutoSaveCount = Math.max(0, inFlightAutoSaveCount - 1);
+            clearAutoSaveSettleTimer();
+            autoSaveState.value = "error";
+            throw err;
+          }
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === "function" ? value.bind(target) : value;
+    },
+  });
+});
+
+watch(activeBoardId, () => {
+  inFlightAutoSaveCount = 0;
+  clearAutoSaveSettleTimer();
+  autoSaveState.value = "saved";
+  lastSavedAt.value = null;
+});
+
 // ---------- Sheet ----------
 const activeSheetId = ref(loadActiveSheet(props.board.id));
-const sheetAdapter = computed(() => createSheetView(props.adapter, activeSheetId.value));
+const sheetAdapter = computed(() => createSheetView(trackedAdapter.value, activeSheetId.value));
 /** Mỗi sheet một canvas riêng; sheet đầu giữ khóa cũ để không mất góc nhìn đã lưu. */
 const sheetKey = computed(() =>
   activeSheetId.value === MAIN_SHEET_ID
@@ -393,6 +467,10 @@ async function exportBoardToPath(boardId: string, destPath: string): Promise<voi
     }
     const targetTab = tabs.value.find((t) => t.id === boardId);
     if (targetTab) targetTab.dirty = false;
+    lastSavedAt.value = formatSavedTime();
+    if (autoSaveState.value === "error") {
+      autoSaveState.value = "saved";
+    }
     const savedName = extractFsdFileName(destPath);
     applyBoardTitle(boardId, savedName);
     notify.success("Đã lưu tệp", {
@@ -403,6 +481,7 @@ async function exportBoardToPath(boardId: string, destPath: string): Promise<voi
     console.error("Không thể lưu tệp .fsd:", err);
     notify.error("Không thể lưu tệp", {
       description: formatFsdErrorMessage(err, "Kiểm tra quyền ghi thư mục và thử lại."),
+      system: true,
     });
   } finally {
     exportingArchive.value = false;
@@ -809,6 +888,10 @@ async function bindFsdSync(boardId: string): Promise<void> {
         if (targetTab && !event.renamedFromFinder) {
           targetTab.dirty = false;
         }
+        lastSavedAt.value = formatSavedTime();
+        if (autoSaveState.value === "error") {
+          autoSaveState.value = "saved";
+        }
         if (props.adapter.mode === "tauri") {
           setSavedFsdPath(event.boardId, event.path);
         }
@@ -824,10 +907,12 @@ async function bindFsdSync(boardId: string): Promise<void> {
         return;
       }
       if (!event.ok) {
+        autoSaveState.value = "error";
         console.warn("Tự động đồng bộ tệp .fsd thất bại:", event.path, event.error);
         notify.warning("Tự động lưu tệp .fsd thất bại", {
           description: event.error || "Kiểm tra lại vị trí tệp trên đĩa.",
           id: "fsd-autosync-err",
+          system: true,
         });
       }
     });
@@ -846,6 +931,7 @@ const resolvingConflicts = ref(false);
 const conflictError = ref<string | null>(null);
 const storageWarnings = ref<StorageWarning[]>([]);
 let unsubscribeConflicts: (() => void) | null = null;
+let unsubscribeConflictsResolved: (() => void) | null = null;
 let unsubscribeWarnings: (() => void) | null = null;
 let conflictsBindToken = 0;
 
@@ -858,22 +944,38 @@ const isRoomDisconnected = computed(
 const isOfflineShared = ref(false);
 let offlineGraceTimer: ReturnType<typeof setTimeout> | null = null;
 const OFFLINE_BANNER_GRACE_MS = 4000;
+const notifiedWarningKeys = new Set<string>();
 
 watch(
   [isRoomDisconnected, roomIsShared],
   ([disconnected, shared]) => {
+    if (shared) {
+      void notify.ensureSystemPermission();
+    }
     if (offlineGraceTimer) {
       clearTimeout(offlineGraceTimer);
       offlineGraceTimer = null;
     }
     if (!shared || !disconnected) {
+      if (isOfflineShared.value && shared) {
+        notify.success("Đã kết nối lại phòng P2P", {
+          description: "Thay đổi sẽ được đồng bộ tự động.",
+          id: "p2p-connection",
+          system: "unfocused",
+        });
+      }
       isOfflineShared.value = false;
       return;
     }
     offlineGraceTimer = setTimeout(() => {
       offlineGraceTimer = null;
-      if (isRoomDisconnected.value) {
+      if (isRoomDisconnected.value && !isOfflineShared.value) {
         isOfflineShared.value = true;
+        notify.warning("Mất kết nối phòng P2P", {
+          description: "Thay đổi vẫn được lưu cục bộ và sẽ tự hợp nhất khi có mạng lại.",
+          id: "p2p-connection",
+          system: "unfocused",
+        });
       }
     }, OFFLINE_BANNER_GRACE_MS);
   },
@@ -886,6 +988,44 @@ const boardWarnings = computed(() =>
   )
 );
 
+watch(
+  boardWarnings,
+  (warnings) => {
+    const activeKeys = new Set<string>();
+    for (const warning of warnings) {
+      const key = `${warning.boardId}:${warning.kind}`;
+      activeKeys.add(key);
+      if (!notifiedWarningKeys.has(key)) {
+        notifiedWarningKeys.add(key);
+        notify.warning(warning.message, {
+          description: warning.detail || undefined,
+          id: `storage-warning:${key}`,
+          system: true,
+        });
+      }
+    }
+    for (const key of notifiedWarningKeys) {
+      if (!activeKeys.has(key)) {
+        notifiedWarningKeys.delete(key);
+      }
+    }
+  },
+  { immediate: true }
+);
+
+watch(
+  () => mergeConflicts.value.length,
+  (nextCount, prevCount = 0) => {
+    if (nextCount > 0 && prevCount === 0) {
+      notify.warning("Phát hiện xung đột khi hợp nhất", {
+        description: `Có ${nextCount} thay đổi cần bạn chọn phiên bản giữ lại.`,
+        id: "merge-conflicts",
+        system: true,
+      });
+    }
+  }
+);
+
 const conflictTabLabels = computed<Record<string, string>>(() => {
   const map: Record<string, string> = {};
   for (const tab of tabs.value) {
@@ -894,13 +1034,52 @@ const conflictTabLabels = computed<Record<string, string>>(() => {
   return map;
 });
 
+const conflictBaseNodes = ref<Record<string, ShapeNode>>({});
+let conflictNodesToken = 0;
+
+watch(
+  () => [activeBoardId.value, mergeConflicts.value.length > 0] as const,
+  async ([boardId, hasConflicts]) => {
+    const token = ++conflictNodesToken;
+    if (!hasConflicts) {
+      conflictBaseNodes.value = {};
+      return;
+    }
+    try {
+      const snapshot = await props.adapter.openBoard(boardId);
+      if (token !== conflictNodesToken) return;
+      const map: Record<string, ShapeNode> = {};
+      for (const node of snapshot.nodes) {
+        map[`root::${node.id}`] = node;
+      }
+      for (const tab of snapshot.tabs ?? []) {
+        for (const node of tab.nodes) {
+          map[`${tab.id}::${node.id}`] = node;
+        }
+      }
+      conflictBaseNodes.value = map;
+    } catch {
+      if (token === conflictNodesToken) {
+        conflictBaseNodes.value = {};
+      }
+    }
+  },
+  { immediate: true }
+);
+
 // Khóa thao tác chỉnh sửa trên canvas và sidebar khi modal Diff View đang mở (spec 4A).
 const effectiveCanEdit = computed(() => canEdit.value && mergeConflicts.value.length === 0);
+
+const onlineConflictEditors = computed<RoomPeerPresence[]>(() =>
+  roomPeers.value.filter((peer) => peer.online && peer.role === "can_edit")
+);
 
 async function bindMergeConflicts(boardId: string): Promise<void> {
   const token = ++conflictsBindToken;
   unsubscribeConflicts?.();
   unsubscribeConflicts = null;
+  unsubscribeConflictsResolved?.();
+  unsubscribeConflictsResolved = null;
   conflictError.value = null;
   if (props.adapter.getMergeConflicts) {
     try {
@@ -914,21 +1093,59 @@ async function bindMergeConflicts(boardId: string): Promise<void> {
   } else {
     mergeConflicts.value = [];
   }
-  if (!props.adapter.subscribeMergeConflicts) return;
-  try {
-    const unsub = await props.adapter.subscribeMergeConflicts(boardId, (conflicts) => {
-      mergeConflicts.value = conflicts;
-      if (conflicts.length === 0) {
-        conflictError.value = null;
+  if (props.adapter.subscribeMergeConflicts) {
+    try {
+      const unsub = await props.adapter.subscribeMergeConflicts(boardId, (conflicts) => {
+        mergeConflicts.value = conflicts;
+        if (conflicts.length === 0) {
+          conflictError.value = null;
+        }
+      });
+      if (token !== conflictsBindToken) {
+        unsub();
+        return;
       }
-    });
-    if (token !== conflictsBindToken) {
-      unsub();
-      return;
+      unsubscribeConflicts = unsub;
+    } catch {
+      // Không chặn mở editor nếu không đăng ký được listener conflict.
     }
-    unsubscribeConflicts = unsub;
-  } catch {
-    // Không chặn mở editor nếu không đăng ký được listener conflict.
+  }
+  if (props.adapter.subscribeMergeConflictsResolved) {
+    try {
+      const unsubResolved = await props.adapter.subscribeMergeConflictsResolved(
+        boardId,
+        (event) => {
+          if (event.concurrent) {
+            const description = event.resolvedByIsLocal
+              ? "Hai máy vừa áp dụng cùng lúc — đã giữ bản lựa chọn của bạn."
+              : event.resolverName
+                ? `Hai máy vừa áp dụng cùng lúc — đã đồng bộ theo bản của ${event.resolverName}.`
+                : "Hai máy vừa áp dụng cùng lúc — cả phòng đã hội tụ về cùng một bản.";
+            notify.info("Đã đồng bộ xung đột", {
+              description,
+              id: "merge-conflict-resolved",
+            });
+          } else {
+            const actor = event.resolverName?.trim();
+            const countText =
+              event.resolvedCount > 0 ? `${event.resolvedCount} xung đột` : "xung đột";
+            notify.info("Xung đột đã được hợp nhất", {
+              description: actor
+                ? `${actor} đã xử lý ${countText} cho cả phòng.`
+                : `Một thành viên trong phòng đã xử lý ${countText}.`,
+              id: "merge-conflict-resolved",
+            });
+          }
+        }
+      );
+      if (token !== conflictsBindToken) {
+        unsubResolved();
+        return;
+      }
+      unsubscribeConflictsResolved = unsubResolved;
+    } catch {
+      // Không chặn mở editor nếu không đăng ký được listener thông báo giải quyết conflict.
+    }
   }
 }
 
@@ -959,7 +1176,10 @@ async function handleResolveConflicts(choices: ConflictResolutionEntry[]): Promi
   try {
     await props.adapter.resolveMergeConflicts(activeBoardId.value, choices);
     mergeConflicts.value = [];
-    toast.success("Đã áp dụng lựa chọn hợp nhất.");
+    notify.success("Đã áp dụng lựa chọn hợp nhất", {
+      description: "Các thành viên khác trong phòng sẽ tự động đồng bộ theo bản này.",
+      id: "merge-conflict-resolved",
+    });
   } catch (err: unknown) {
     conflictError.value =
       typeof err === "string"
@@ -1024,9 +1244,135 @@ onMounted(() => {
   void bindStorageWarnings();
 });
 
+const AUTO_SNAPSHOT_IDLE_MS = 5500;
+const showSnapshotsDrawer = ref(false);
+const snapshotsList = ref<SnapshotSummary[]>([]);
+const snapshotsLoading = ref(false);
+const snapshotsCreating = ref(false);
+const snapshotsRestoringId = ref<string | null>(null);
+const snapshotsDeletingId = ref<string | null>(null);
+const snapshotsError = ref<string | null>(null);
+let autoSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
+let snapshotsLoadToken = 0;
+
+function clearAutoSnapshotTimer(): void {
+  if (autoSnapshotTimer) {
+    clearTimeout(autoSnapshotTimer);
+    autoSnapshotTimer = null;
+  }
+}
+
+async function loadSnapshots(boardId = activeBoardId.value): Promise<void> {
+  if (!props.adapter.listSnapshots) {
+    snapshotsList.value = [];
+    return;
+  }
+  const token = ++snapshotsLoadToken;
+  snapshotsLoading.value = true;
+  snapshotsError.value = null;
+  try {
+    const items = await props.adapter.listSnapshots(boardId);
+    if (token === snapshotsLoadToken) {
+      snapshotsList.value = items;
+    }
+  } catch (err: unknown) {
+    if (token === snapshotsLoadToken) {
+      snapshotsError.value = formatFsdErrorMessage(err, "Không thể tải danh sách snapshot.");
+    }
+  } finally {
+    if (token === snapshotsLoadToken) {
+      snapshotsLoading.value = false;
+    }
+  }
+}
+
+function scheduleAutoSnapshot(boardId: string): void {
+  if (!props.adapter.createSnapshot || !effectiveCanEdit.value) return;
+  clearAutoSnapshotTimer();
+  autoSnapshotTimer = setTimeout(async () => {
+    autoSnapshotTimer = null;
+    if (!effectiveCanEdit.value || activeBoardId.value !== boardId) return;
+    try {
+      const created = await props.adapter.createSnapshot?.(boardId, null, true);
+      if (created && showSnapshotsDrawer.value && activeBoardId.value === boardId) {
+        await loadSnapshots(boardId);
+      }
+    } catch {
+      // Auto-snapshot chạy nền, không làm gián đoạn thao tác vẽ nếu thất bại tạm thời.
+    }
+  }, AUTO_SNAPSHOT_IDLE_MS);
+}
+
+function handleToggleSnapshots(): void {
+  showSnapshotsDrawer.value = !showSnapshotsDrawer.value;
+  if (showSnapshotsDrawer.value) {
+    void loadSnapshots(activeBoardId.value);
+  }
+}
+
+async function handleCreateSnapshot(label: string | null): Promise<void> {
+  if (!props.adapter.createSnapshot || !canEdit.value || snapshotsCreating.value) return;
+  snapshotsCreating.value = true;
+  snapshotsError.value = null;
+  try {
+    await props.adapter.createSnapshot(activeBoardId.value, label, false);
+    await loadSnapshots(activeBoardId.value);
+    notify.success("Đã lưu bản snapshot", {
+      description: label || "Mốc thời gian mới đã được ghi lại.",
+      id: "snapshot-create",
+    });
+  } catch (err: unknown) {
+    snapshotsError.value = formatFsdErrorMessage(err, "Không thể lưu bản snapshot.");
+  } finally {
+    snapshotsCreating.value = false;
+  }
+}
+
+async function handleRestoreSnapshot(snapshotId: string): Promise<void> {
+  if (!props.adapter.restoreSnapshot || !canEdit.value || snapshotsRestoringId.value) return;
+  snapshotsRestoringId.value = snapshotId;
+  snapshotsError.value = null;
+  clearAutoSnapshotTimer();
+  try {
+    await props.adapter.restoreSnapshot(activeBoardId.value, snapshotId);
+    await loadSnapshots(activeBoardId.value);
+    notify.success("Đã khôi phục bản snapshot", {
+      description: "Hệ thống đã tự lưu mốc 'Trước khi khôi phục' để bạn quay lại nếu cần.",
+      id: "snapshot-restore",
+    });
+  } catch (err: unknown) {
+    snapshotsError.value = formatFsdErrorMessage(err, "Không thể khôi phục bản snapshot.");
+  } finally {
+    snapshotsRestoringId.value = null;
+  }
+}
+
+async function handleDeleteSnapshot(snapshotId: string): Promise<void> {
+  if (!props.adapter.deleteSnapshot || !canEdit.value || snapshotsDeletingId.value) return;
+  snapshotsDeletingId.value = snapshotId;
+  snapshotsError.value = null;
+  try {
+    await props.adapter.deleteSnapshot(activeBoardId.value, snapshotId);
+    snapshotsList.value = snapshotsList.value.filter((item) => item.id !== snapshotId);
+    notify.success("Đã xóa bản snapshot", { id: "snapshot-delete" });
+  } catch (err: unknown) {
+    snapshotsError.value = formatFsdErrorMessage(err, "Không thể xóa bản snapshot.");
+  } finally {
+    snapshotsDeletingId.value = null;
+  }
+}
+
+watch(activeBoardId, (nextId) => {
+  clearAutoSnapshotTimer();
+  if (showSnapshotsDrawer.value) {
+    void loadSnapshots(nextId);
+  }
+});
+
 onBeforeUnmount(() => {
   fsdSyncBindToken += 1;
   conflictsBindToken += 1;
+  snapshotsLoadToken += 1;
   void props.adapter.setRoomActive?.(props.board.id, false).catch(() => undefined);
   window.removeEventListener("keydown", onKeyDown);
   window.removeEventListener("resize", invalidateViewportRect);
@@ -1039,6 +1385,8 @@ onBeforeUnmount(() => {
     clearTimeout(offlineGraceTimer);
     offlineGraceTimer = null;
   }
+  clearAutoSaveSettleTimer();
+  clearAutoSnapshotTimer();
   unsubscribeEphemeral?.();
   unsubscribeEphemeral = null;
   unsubscribeRoomState?.();
@@ -1047,6 +1395,8 @@ onBeforeUnmount(() => {
   unsubscribeFsdSync = null;
   unsubscribeConflicts?.();
   unsubscribeConflicts = null;
+  unsubscribeConflictsResolved?.();
+  unsubscribeConflictsResolved = null;
   unsubscribeWarnings?.();
   unsubscribeWarnings = null;
 });
@@ -1065,23 +1415,18 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       :renamable="effectiveCanEdit"
       :is-shared="roomIsShared"
       :is-offline="isOfflineShared"
+      :snapshots-open="showSnapshotsDrawer"
+      :auto-save-state="autoSaveState"
+      :last-saved-at="lastSavedAt"
       :collaborators="collaborators"
       @go-home="emit('go-home')"
       @toggle-left="leftCollapsed = !leftCollapsed"
       @toggle-right="rightCollapsed = !rightCollapsed"
       @share="handleShare"
       @export="handleExport"
+      @toggle-snapshots="handleToggleSnapshots"
       @rename="handleRenameBoard"
     />
-
-    <div
-      v-if="isOfflineShared"
-      class="flex items-center justify-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs font-medium text-amber-800"
-      role="status"
-    >
-      <WifiOff class="h-3.5 w-3.5 shrink-0" />
-      <span>Đang offline — thay đổi sẽ tự merge khi có mạng lại</span>
-    </div>
 
     <div
       v-for="warning in boardWarnings"
@@ -1165,7 +1510,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
         </div>
         <SheetTabs
           :key="activeBoardId"
-          :adapter="adapter"
+          :adapter="trackedAdapter"
           :board-id="activeBoardId"
           :active-id="activeSheetId"
           :can-edit="effectiveCanEdit"
@@ -1223,14 +1568,33 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
     />
 
     <MergeDiffModal
-      :open="mergeConflicts.length > 0"
+      :open="mergeConflicts.length > 0 && canEdit"
       :conflicts="mergeConflicts"
       :can-edit="canEdit"
       :resolving="resolvingConflicts"
       :error="conflictError"
       :tab-labels="conflictTabLabels"
+      :base-nodes="conflictBaseNodes"
+      :online-editors="onlineConflictEditors"
       @resolve="handleResolveConflicts"
       @auto-merge-all="handleAutoMergeAllConflicts"
+    />
+
+    <SnapshotsDrawer
+      :open="showSnapshotsDrawer"
+      :snapshots="snapshotsList"
+      :can-edit="effectiveCanEdit"
+      :is-shared="roomIsShared"
+      :loading="snapshotsLoading"
+      :creating="snapshotsCreating"
+      :restoring-id="snapshotsRestoringId"
+      :deleting-id="snapshotsDeletingId"
+      :error="snapshotsError"
+      @close="showSnapshotsDrawer = false"
+      @create="handleCreateSnapshot"
+      @restore="handleRestoreSnapshot"
+      @delete="handleDeleteSnapshot"
+      @clear-error="snapshotsError = null"
     />
   </div>
 </template>

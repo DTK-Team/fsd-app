@@ -4,7 +4,69 @@ pub use fsd_contract::{
     ConflictKind, ConflictResolution, ConflictResolutionEntry, NodeConflict,
 };
 use loro::{EncodedBlobMode, Frontiers, LoroDoc, LoroMap, LoroValue};
+use serde::{Deserialize, Serialize};
 use serde_json::{Map as JsonMap, Value as JsonValue};
+
+/// Root `LoroMap` key storing atomic JSON resolution stamps per `conflict_id`.
+/// Synchronizing resolution stamps inside `LoroDoc` ensures every peer automatically
+/// closes its conflict modal (including on `AutoMergeAll`) and suppresses ping-pong
+/// conflicts when two editors resolve simultaneously.
+pub const CONFLICT_RESOLUTIONS_MAP: &str = "_conflict_resolutions";
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ConflictResolutionStamp {
+    pub resolved_by: String,
+    pub resolver_name: String,
+    pub resolved_at: u64,
+    pub nonce: u64,
+    pub mode: String,
+}
+
+#[derive(Debug, Default)]
+pub struct ConflictAnalysis {
+    /// True conflicts to present to an editor (excludes simultaneous-resolve ping-pong).
+    pub conflicts: Vec<NodeConflict>,
+    /// Conflict IDs where both local and remote wrote a fresh resolution stamp since
+    /// the common ancestor (true simultaneous resolve race).
+    pub concurrent_resolved_ids: BTreeSet<String>,
+}
+
+/// Read all resolution stamps from `LoroMap("_conflict_resolutions")` as raw JSON strings.
+pub fn read_resolution_stamps(doc: &LoroDoc) -> BTreeMap<String, String> {
+    let mut out = BTreeMap::new();
+    if let LoroValue::Map(entries) = doc.get_map(CONFLICT_RESOLUTIONS_MAP).get_value() {
+        for (key, value) in entries.iter() {
+            if let LoroValue::String(s) = value {
+                out.insert(key.clone(), s.as_str().to_string());
+            }
+        }
+    }
+    out
+}
+
+/// Parse a raw JSON resolution stamp written by `write_conflict_resolution_stamps`.
+pub fn parse_resolution_stamp(raw: &str) -> Option<ConflictResolutionStamp> {
+    serde_json::from_str::<ConflictResolutionStamp>(raw).ok()
+}
+
+/// Write atomic JSON resolution stamps into `LoroMap("_conflict_resolutions")` and commit.
+/// Returns the number of stamps written.
+pub fn write_conflict_resolution_stamps(
+    doc: &LoroDoc,
+    conflict_ids: &[String],
+    stamp: &ConflictResolutionStamp,
+) -> anyhow::Result<usize> {
+    if conflict_ids.is_empty() {
+        return Ok(0);
+    }
+    let raw = serde_json::to_string(stamp)?;
+    let map = doc.get_map(CONFLICT_RESOLUTIONS_MAP);
+    for id in conflict_ids {
+        map.insert(id, raw.as_str())?;
+    }
+    doc.commit();
+    Ok(conflict_ids.len())
+}
 
 /// Tạo mã định danh conflict ổn định, deterministic.
 pub fn make_conflict_id(tab_id: Option<&str>, node_id: &str, field: &str) -> String {
@@ -217,15 +279,16 @@ fn collect_tab_ids_from_doc(doc: &LoroDoc, out: &mut BTreeSet<String>) {
     }
 }
 
-/// Single-pass 3-way conflict detection across root `nodes` and all tabs.
+/// Single-pass 3-way conflict analysis across root `nodes`, all tabs, and `_conflict_resolutions`.
 /// Decodes `remote_bytes` and constructs `ancestor`/`remote` docs at most once
-/// instead of forking per tab, and exits early on fast-forward or already-merged blobs.
-pub fn detect_all_conflicts(
+/// instead of forking per tab, exits early on fast-forward or already-merged blobs,
+/// and suppresses ping-pong conflicts when two peers resolve the same conflict simultaneously.
+pub fn analyze_incoming_conflicts(
     local_doc: &LoroDoc,
     remote_bytes: &[u8],
-) -> anyhow::Result<Vec<NodeConflict>> {
+) -> anyhow::Result<ConflictAnalysis> {
     if remote_bytes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(ConflictAnalysis::default());
     }
     let meta = LoroDoc::decode_import_blob_meta(remote_bytes, false)?;
     let local_frontiers = local_doc.oplog_frontiers();
@@ -239,17 +302,17 @@ pub fn detect_all_conflicts(
             remote_doc.import(remote_bytes)?;
             let remote_vv = remote_doc.oplog_vv();
             if local_vv == remote_vv {
-                return Ok(Vec::new());
+                return Ok(ConflictAnalysis::default());
             }
             let common_vv = local_vv.intersection(&remote_vv);
             let ancestor_frontiers = local_doc.vv_to_frontiers(&common_vv);
             if ancestor_frontiers == local_frontiers {
-                return Ok(Vec::new());
+                return Ok(ConflictAnalysis::default());
             }
             // Also skip when remote is strictly behind local (already merged).
             let remote_frontiers = remote_doc.oplog_frontiers();
             if ancestor_frontiers == remote_frontiers {
-                return Ok(Vec::new());
+                return Ok(ConflictAnalysis::default());
             }
             let ancestor_doc = if ancestor_frontiers.is_empty() {
                 None
@@ -261,11 +324,11 @@ pub fn detect_all_conflicts(
         EncodedBlobMode::Updates | EncodedBlobMode::OutdatedRle => {
             let ancestor_frontiers = meta.start_frontiers;
             if ancestor_frontiers == local_frontiers {
-                return Ok(Vec::new());
+                return Ok(ConflictAnalysis::default());
             }
             // Skip duplicate/already-applied updates immediately before forking.
             let Ok(Some(ancestor_vv)) = local_doc.try_frontiers_to_vv(&ancestor_frontiers) else {
-                return Ok(Vec::new());
+                return Ok(ConflictAnalysis::default());
             };
             let _ = ancestor_vv;
             let ancestor_doc = if ancestor_frontiers.is_empty() {
@@ -282,11 +345,27 @@ pub fn detect_all_conflicts(
             let remote_vv = remote_doc.oplog_vv();
             if remote_vv.iter().all(|(peer, cnt)| local_vv.get(peer).copied().unwrap_or(0) >= *cnt)
             {
-                return Ok(Vec::new());
+                return Ok(ConflictAnalysis::default());
             }
             (ancestor_doc, remote_doc)
         }
     };
+
+    let ancestor_stamps = ancestor_doc
+        .as_ref()
+        .map(read_resolution_stamps)
+        .unwrap_or_default();
+    let local_stamps = read_resolution_stamps(local_doc);
+    let remote_stamps = read_resolution_stamps(&remote_doc);
+
+    let mut concurrent_resolved_ids = BTreeSet::new();
+    for (id, r_val) in &remote_stamps {
+        let a_val = ancestor_stamps.get(id);
+        let l_val = local_stamps.get(id);
+        if Some(r_val) != a_val && l_val != a_val && l_val.is_some() {
+            concurrent_resolved_ids.insert(id.clone());
+        }
+    }
 
     let mut all = Vec::new();
     let root_ancestor = ancestor_doc
@@ -314,7 +393,30 @@ pub fn detect_all_conflicts(
             Some(&tab_id),
         ));
     }
-    Ok(all)
+
+    if !concurrent_resolved_ids.is_empty() {
+        all.retain(|c| {
+            !concurrent_resolved_ids.contains(&c.id)
+                && !concurrent_resolved_ids.contains(&make_conflict_id(
+                    c.tab_id.as_deref(),
+                    &c.node_id,
+                    "*",
+                ))
+        });
+    }
+
+    Ok(ConflictAnalysis {
+        conflicts: all,
+        concurrent_resolved_ids,
+    })
+}
+
+/// Single-pass 3-way conflict detection across root `nodes` and all tabs.
+pub fn detect_all_conflicts(
+    local_doc: &LoroDoc,
+    remote_bytes: &[u8],
+) -> anyhow::Result<Vec<NodeConflict>> {
+    Ok(analyze_incoming_conflicts(local_doc, remote_bytes)?.conflicts)
 }
 
 fn opt_json_eq(a: Option<&JsonValue>, b: Option<&JsonValue>) -> bool {
@@ -830,5 +932,233 @@ mod tests {
         assert_eq!(conflicts.len(), 1);
         assert_eq!(conflicts[0].local_value, Some(json!("A2")));
         assert_eq!(conflicts[0].remote_value, Some(json!("B2")));
+    }
+
+    #[test]
+    fn resolution_stamp_on_auto_merge_all_produces_delta_for_peer_auto_close() {
+        let base = LoroDoc::new();
+        let n1 = base.get_map("nodes").ensure_mergeable_map("n1").expect("n1");
+        write_object_to_loro_map(
+            &n1,
+            node_json("n1", "Btn", 0.0, "Init", "#FFF")
+                .as_object()
+                .expect("obj"),
+        )
+        .expect("write base");
+        base.commit();
+
+        let peer_a = base.fork();
+        let peer_b = base.fork();
+        peer_a
+            .get_map("nodes")
+            .ensure_mergeable_map("n1")
+            .unwrap()
+            .insert("text", "A")
+            .unwrap();
+        peer_a.commit();
+        peer_b
+            .get_map("nodes")
+            .ensure_mergeable_map("n1")
+            .unwrap()
+            .insert("text", "B")
+            .unwrap();
+        peer_b.commit();
+
+        // Both peers exchange divergent edits and detect the same conflict
+        let a_snap = peer_a.export(ExportMode::Snapshot).unwrap();
+        let b_snap = peer_b.export(ExportMode::Snapshot).unwrap();
+        let conflicts_a = detect_all_conflicts(&peer_a, &b_snap).unwrap();
+        let conflicts_b = detect_all_conflicts(&peer_b, &a_snap).unwrap();
+        assert_eq!(conflicts_a.len(), 1);
+        assert_eq!(conflicts_b.len(), 1);
+        peer_a.import(&b_snap).unwrap();
+        peer_b.import(&a_snap).unwrap();
+
+        // Peer A clicks AutoMergeAll -> nodes unchanged, but resolution stamp creates a non-empty delta
+        let before_vv = peer_a.oplog_vv();
+        let applied = apply_conflict_resolutions(
+            &peer_a,
+            &conflicts_a,
+            &[ConflictResolutionEntry {
+                conflict_id: conflicts_a[0].id.clone(),
+                choice: ConflictResolution::AutoMergeAll,
+            }],
+        )
+        .unwrap();
+        assert_eq!(applied, 0);
+        let stamp = ConflictResolutionStamp {
+            resolved_by: "peer-a".to_string(),
+            resolver_name: "Alice".to_string(),
+            resolved_at: 1_700_000_000_000,
+            nonce: 1,
+            mode: "auto".to_string(),
+        };
+        write_conflict_resolution_stamps(&peer_a, &[conflicts_a[0].id.clone()], &stamp).unwrap();
+        let delta = peer_a.export(ExportMode::updates(&before_vv)).unwrap();
+        assert!(!delta.is_empty(), "AutoMergeAll with stamp must emit a delta");
+
+        // Peer B imports delta -> sees newly stamped conflict ID -> modal auto-closes
+        let stamps_before = read_resolution_stamps(&peer_b);
+        let analysis = analyze_incoming_conflicts(&peer_b, &delta).unwrap();
+        assert!(analysis.conflicts.is_empty());
+        peer_b.import(&delta).unwrap();
+        let stamps_after = read_resolution_stamps(&peer_b);
+        let id = &conflicts_b[0].id;
+        assert_ne!(stamps_before.get(id), stamps_after.get(id));
+        let parsed = parse_resolution_stamp(stamps_after.get(id).unwrap()).unwrap();
+        assert_eq!(parsed.resolved_by, "peer-a");
+        assert_eq!(parsed.resolver_name, "Alice");
+    }
+
+    #[test]
+    fn simultaneous_conflicting_resolutions_converge_without_ping_pong() {
+        let base = LoroDoc::new();
+        let n1 = base.get_map("nodes").ensure_mergeable_map("n1").expect("n1");
+        write_object_to_loro_map(
+            &n1,
+            node_json("n1", "Btn", 0.0, "Init", "#FFF")
+                .as_object()
+                .expect("obj"),
+        )
+        .expect("write base");
+        base.commit();
+
+        let peer_a = base.fork();
+        let peer_b = base.fork();
+        peer_a
+            .get_map("nodes")
+            .ensure_mergeable_map("n1")
+            .unwrap()
+            .insert("text", "Alpha")
+            .unwrap();
+        peer_a.commit();
+        peer_b
+            .get_map("nodes")
+            .ensure_mergeable_map("n1")
+            .unwrap()
+            .insert("text", "Beta")
+            .unwrap();
+        peer_b.commit();
+
+        let a_snap = peer_a.export(ExportMode::Snapshot).unwrap();
+        let b_snap = peer_b.export(ExportMode::Snapshot).unwrap();
+        let conflicts_a = detect_all_conflicts(&peer_a, &b_snap).unwrap();
+        let conflicts_b = detect_all_conflicts(&peer_b, &a_snap).unwrap();
+        peer_a.import(&b_snap).unwrap();
+        peer_b.import(&a_snap).unwrap();
+        let cid = conflicts_a[0].id.clone();
+
+        // Both peers click Resolve at the exact same instant with opposite choices
+        let a_vv = peer_a.oplog_vv();
+        apply_conflict_resolutions(
+            &peer_a,
+            &conflicts_a,
+            &[ConflictResolutionEntry {
+                conflict_id: cid.clone(),
+                choice: ConflictResolution::KeepLocal,
+            }],
+        )
+        .unwrap();
+        write_conflict_resolution_stamps(
+            &peer_a,
+            &[cid.clone()],
+            &ConflictResolutionStamp {
+                resolved_by: "peer-a".to_string(),
+                resolver_name: "Alice".to_string(),
+                resolved_at: 1000,
+                nonce: 1,
+                mode: "manual".to_string(),
+            },
+        )
+        .unwrap();
+        let delta_a = peer_a.export(ExportMode::updates(&a_vv)).unwrap();
+
+        let b_vv = peer_b.oplog_vv();
+        apply_conflict_resolutions(
+            &peer_b,
+            &conflicts_b,
+            &[ConflictResolutionEntry {
+                conflict_id: cid.clone(),
+                choice: ConflictResolution::KeepLocal,
+            }],
+        )
+        .unwrap();
+        write_conflict_resolution_stamps(
+            &peer_b,
+            &[cid.clone()],
+            &ConflictResolutionStamp {
+                resolved_by: "peer-b".to_string(),
+                resolver_name: "Bob".to_string(),
+                resolved_at: 1001,
+                nonce: 2,
+                mode: "manual".to_string(),
+            },
+        )
+        .unwrap();
+        let delta_b = peer_b.export(ExportMode::updates(&b_vv)).unwrap();
+
+        // Exchange resolution deltas: neither side should open a ping-pong conflict modal
+        let analysis_on_a = analyze_incoming_conflicts(&peer_a, &delta_b).unwrap();
+        let analysis_on_b = analyze_incoming_conflicts(&peer_b, &delta_a).unwrap();
+        assert!(analysis_on_a.conflicts.is_empty());
+        assert!(analysis_on_b.conflicts.is_empty());
+        assert!(analysis_on_a.concurrent_resolved_ids.contains(&cid));
+        assert!(analysis_on_b.concurrent_resolved_ids.contains(&cid));
+
+        peer_a.import(&delta_b).unwrap();
+        peer_b.import(&delta_a).unwrap();
+        let nodes_a = extract_nodes_map_from_doc(&peer_a, None);
+        let nodes_b = extract_nodes_map_from_doc(&peer_b, None);
+        assert!(json_values_equal(&nodes_a["n1"], &nodes_b["n1"]));
+        assert_eq!(read_resolution_stamps(&peer_a), read_resolution_stamps(&peer_b));
+    }
+
+    #[test]
+    fn subsequent_conflict_on_same_field_is_still_detected_after_earlier_stamp() {
+        let base = LoroDoc::new();
+        let n1 = base.get_map("nodes").ensure_mergeable_map("n1").expect("n1");
+        write_object_to_loro_map(
+            &n1,
+            node_json("n1", "Btn", 0.0, "ResolvedV1", "#FFF")
+                .as_object()
+                .expect("obj"),
+        )
+        .expect("write base");
+        write_conflict_resolution_stamps(
+            &base,
+            &[make_conflict_id(None, "n1", "text")],
+            &ConflictResolutionStamp {
+                resolved_by: "peer-a".to_string(),
+                resolver_name: "Alice".to_string(),
+                resolved_at: 1000,
+                nonce: 1,
+                mode: "manual".to_string(),
+            },
+        )
+        .unwrap();
+
+        let peer_a = base.fork();
+        let peer_b = base.fork();
+        peer_a
+            .get_map("nodes")
+            .ensure_mergeable_map("n1")
+            .unwrap()
+            .insert("text", "V2-A")
+            .unwrap();
+        peer_a.commit();
+        peer_b
+            .get_map("nodes")
+            .ensure_mergeable_map("n1")
+            .unwrap()
+            .insert("text", "V2-B")
+            .unwrap();
+        peer_b.commit();
+
+        let b_snap = peer_b.export(ExportMode::Snapshot).unwrap();
+        let analysis = analyze_incoming_conflicts(&peer_a, &b_snap).unwrap();
+        assert_eq!(analysis.conflicts.len(), 1);
+        assert!(analysis.concurrent_resolved_ids.is_empty());
+        assert_eq!(analysis.conflicts[0].local_value, Some(json!("V2-A")));
+        assert_eq!(analysis.conflicts[0].remote_value, Some(json!("V2-B")));
     }
 }

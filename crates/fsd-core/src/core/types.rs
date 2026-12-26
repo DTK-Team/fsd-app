@@ -76,6 +76,14 @@ pub enum CoreEvent {
         topic_id: TopicId,
         conflicts: Vec<fsd_contract::NodeConflict>,
     },
+    ConflictsResolved {
+        topic_id: TopicId,
+        remaining: Vec<fsd_contract::NodeConflict>,
+        resolved_count: usize,
+        resolved_by: String,
+        resolver_name: String,
+        concurrent: bool,
+    },
     RoomRecovered {
         topic_id: TopicId,
         source: String,

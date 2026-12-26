@@ -18,8 +18,10 @@ import type {
   FileDropEvent,
   FileMenuAction,
   FsdSyncEvent,
+  MergeConflictsResolvedEvent,
   RoomShareState,
   RoomTabMeta,
+  SnapshotSummary,
   Unsubscribe,
 } from "./backendAdapter";
 
@@ -235,6 +237,16 @@ export class TauriAdapter implements BackendAdapter {
     return listenTauriEvent<NodeConflict[]>(`fsd://board/${boardId}/conflicts`, listener);
   }
 
+  async subscribeMergeConflictsResolved(
+    boardId: string,
+    listener: (event: MergeConflictsResolvedEvent) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<MergeConflictsResolvedEvent>(
+      `fsd://board/${boardId}/conflicts-resolved`,
+      listener
+    );
+  }
+
   async subscribeStorageWarnings(
     listener: (warnings: StorageWarning[]) => void
   ): Promise<Unsubscribe> {
@@ -258,5 +270,29 @@ export class TauriAdapter implements BackendAdapter {
 
   async dismissStorageWarning(boardId: string, kind: StorageWarningKind): Promise<boolean> {
     return getTauriInvoke()<boolean>("dismiss_storage_warning", { boardId, kind });
+  }
+
+  async listSnapshots(boardId: string): Promise<SnapshotSummary[]> {
+    return getTauriInvoke()<SnapshotSummary[]>("list_snapshots", { boardId });
+  }
+
+  async createSnapshot(
+    boardId: string,
+    label?: string | null,
+    isAuto = false
+  ): Promise<SnapshotSummary | null> {
+    return getTauriInvoke()<SnapshotSummary | null>("create_snapshot", {
+      boardId,
+      label: label?.trim() || null,
+      isAuto,
+    });
+  }
+
+  async restoreSnapshot(boardId: string, snapshotId: string): Promise<BoardSnapshot> {
+    return getTauriInvoke()<BoardSnapshot>("restore_snapshot", { boardId, snapshotId });
+  }
+
+  async deleteSnapshot(boardId: string, snapshotId: string): Promise<void> {
+    await getTauriInvoke()<void>("delete_snapshot", { boardId, snapshotId });
   }
 }

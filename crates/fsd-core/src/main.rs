@@ -133,6 +133,23 @@ async fn main() -> Result<()> {
                         conflicts.len()
                     );
                 }
+                CoreEvent::ConflictsResolved {
+                    topic_id,
+                    remaining,
+                    resolved_count,
+                    resolver_name,
+                    concurrent,
+                    ..
+                } => {
+                    println!(
+                        "\n[CONFLICT RESOLVED] topic={} resolved={} remaining={} by={} concurrent={}",
+                        topic_id,
+                        resolved_count,
+                        remaining.len(),
+                        resolver_name,
+                        concurrent
+                    );
+                }
                 CoreEvent::RoomRecovered {
                     topic_id,
                     source,

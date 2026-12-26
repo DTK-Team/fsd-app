@@ -1591,15 +1591,10 @@ fn recovery_warnings_for_board(
         });
     }
     if recovered.wal_frames_replayed > 0 {
-        warnings.push(StorageWarning {
-            board_id: board_id.to_string(),
-            kind: StorageWarningKind::RecoveredFromWal,
-            message: format!(
-                "Đã khôi phục {} thay đổi chưa kịp lưu từ nhật ký an toàn (WAL).",
-                recovered.wal_frames_replayed
-            ),
-            detail: None,
-        });
+        fsd_core::utils::log_info(&format!(
+            "[recovery] board '{board_id}': đã khôi phục {} frame hợp lệ từ WAL",
+            recovered.wal_frames_replayed
+        ));
     }
     if recovered.wal_truncated {
         warnings.push(StorageWarning {
@@ -2215,6 +2210,304 @@ pub fn dismiss_storage_warning(
     kind: StorageWarningKind,
 ) -> bool {
     state.dismiss_storage_warning(&board_id, kind)
+}
+
+const MAX_SNAPSHOT_LABEL_CHARS: usize = 60;
+const MAX_AUTO_SNAPSHOTS: usize = 20;
+const SNAPSHOT_LABEL_TOO_LONG_MSG: &str = "Tên bản snapshot không được vượt quá 60 ký tự.";
+
+static SNAPSHOT_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotSummary {
+    pub id: String,
+    pub created_at: String,
+    pub label: Option<String>,
+    pub node_count: usize,
+    pub is_auto: bool,
+    pub has_payload: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SnapshotPayloadFile {
+    nodes: Vec<fsd_contract::ShapeNode>,
+    #[serde(default)]
+    is_auto: bool,
+}
+
+fn validate_snapshot_id(snapshot_id: &str) -> Result<(), String> {
+    if snapshot_id.is_empty()
+        || snapshot_id.len() > 80
+        || !snapshot_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("Mã bản snapshot không hợp lệ.".to_string());
+    }
+    Ok(())
+}
+
+fn normalize_snapshot_label(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(text) = raw else {
+        return Ok(None);
+    };
+    let trimmed = text.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > MAX_SNAPSHOT_LABEL_CHARS {
+        return Err(SNAPSHOT_LABEL_TOO_LONG_MSG.to_string());
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn snapshot_payload_path(board_dir: &Path, snapshot_id: &str) -> PathBuf {
+    board_dir
+        .join("snapshots")
+        .join(format!("{snapshot_id}.json"))
+}
+
+fn next_snapshot_id() -> String {
+    let millis = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis();
+    let seq = SNAPSHOT_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    format!("snap-{millis}-{seq}")
+}
+
+fn read_snapshot_payload(board_dir: &Path, snapshot_id: &str) -> Option<SnapshotPayloadFile> {
+    let path = snapshot_payload_path(board_dir, snapshot_id);
+    let raw = fs::read_to_string(path).ok()?;
+    serde_json::from_str(&raw).ok()
+}
+
+fn write_snapshot_payload(
+    board_dir: &Path,
+    snapshot_id: &str,
+    payload: &SnapshotPayloadFile,
+) -> Result<(), String> {
+    let dir = board_dir.join("snapshots");
+    fs::create_dir_all(&dir).map_err(|e| format!("Không thể tạo thư mục snapshot: {e}"))?;
+    let json = serde_json::to_string(payload).map_err(|e| e.to_string())?;
+    write_file_atomic(&snapshot_payload_path(board_dir, snapshot_id), &json)
+}
+
+fn build_snapshot_summary(board_dir: &Path, entry: &fsd_contract::DocumentSnapshot) -> SnapshotSummary {
+    match read_snapshot_payload(board_dir, &entry.id) {
+        Some(payload) => SnapshotSummary {
+            id: entry.id.clone(),
+            created_at: entry.created_at.clone(),
+            label: entry.label.clone(),
+            node_count: payload.nodes.len(),
+            is_auto: payload.is_auto,
+            has_payload: true,
+        },
+        None => SnapshotSummary {
+            id: entry.id.clone(),
+            created_at: entry.created_at.clone(),
+            label: entry.label.clone(),
+            node_count: 0,
+            is_auto: entry.label.is_none(),
+            has_payload: false,
+        },
+    }
+}
+
+fn persist_args_for_record(
+    record: &StoredBoardRecord,
+) -> (PathBuf, BoardMeta, BoardDocument, LoroDoc) {
+    (
+        record.board_dir.clone(),
+        record.meta.clone(),
+        record.document.clone(),
+        record.doc.clone(),
+    )
+}
+
+fn prune_excess_auto_snapshots(record: &mut StoredBoardRecord) {
+    let mut auto_indices: Vec<usize> = record
+        .document
+        .snapshots
+        .iter()
+        .enumerate()
+        .filter_map(|(idx, snap)| {
+            let payload = read_snapshot_payload(&record.board_dir, &snap.id)?;
+            (payload.is_auto && snap.label.is_none()).then_some(idx)
+        })
+        .collect();
+
+    if auto_indices.len() <= MAX_AUTO_SNAPSHOTS {
+        return;
+    }
+
+    let remove_count = auto_indices.len() - MAX_AUTO_SNAPSHOTS;
+    auto_indices.truncate(remove_count);
+    for idx in auto_indices.into_iter().rev() {
+        let removed = record.document.snapshots.remove(idx);
+        let _ = fs::remove_file(snapshot_payload_path(&record.board_dir, &removed.id));
+    }
+}
+
+impl AppState {
+    pub async fn list_snapshots_async(&self, board_id: &str) -> Result<Vec<SnapshotSummary>, String> {
+        validate_board_id(board_id)?;
+        let mut guard = self.boards.write().await;
+        let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+        let mut items: Vec<SnapshotSummary> = record
+            .document
+            .snapshots
+            .iter()
+            .map(|entry| build_snapshot_summary(&record.board_dir, entry))
+            .collect();
+        items.sort_by(|a, b| b.created_at.cmp(&a.created_at).then_with(|| b.id.cmp(&a.id)));
+        Ok(items)
+    }
+
+    pub async fn create_snapshot_async(
+        &self,
+        board_id: &str,
+        label: Option<String>,
+        is_auto: bool,
+    ) -> Result<
+        (
+            Option<SnapshotSummary>,
+            Option<(PathBuf, BoardMeta, BoardDocument, LoroDoc)>,
+        ),
+        String,
+    > {
+        validate_board_id(board_id)?;
+        let clean_label = normalize_snapshot_label(label)?;
+        let mut guard = self.boards.write().await;
+        let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+
+        // Auto-snapshot skips saving duplicate state matching the most recent snapshot payload.
+        if is_auto {
+            if let Some(latest) = record.document.snapshots.last() {
+                if let Some(prev_payload) = read_snapshot_payload(&record.board_dir, &latest.id) {
+                    if prev_payload.nodes == record.document.nodes {
+                        return Ok((None, None));
+                    }
+                }
+            }
+        }
+
+        let id = next_snapshot_id();
+        let payload = SnapshotPayloadFile {
+            nodes: record.document.nodes.clone(),
+            is_auto,
+        };
+        write_snapshot_payload(&record.board_dir, &id, &payload)?;
+
+        let entry = fsd_contract::DocumentSnapshot {
+            id: id.clone(),
+            created_at: now_iso_utc(),
+            label: clean_label,
+        };
+        let summary = SnapshotSummary {
+            id: entry.id.clone(),
+            created_at: entry.created_at.clone(),
+            label: entry.label.clone(),
+            node_count: payload.nodes.len(),
+            is_auto,
+            has_payload: true,
+        };
+        record.document.snapshots.push(entry);
+        if is_auto {
+            prune_excess_auto_snapshots(record);
+        }
+        sync_loro_from_document(&record.doc, &record.document)?;
+        let persist_args = persist_args_for_record(record);
+        Ok((Some(summary), Some(persist_args)))
+    }
+
+    pub async fn restore_snapshot_async(
+        &self,
+        board_id: &str,
+        snapshot_id: &str,
+    ) -> Result<
+        (
+            BoardSnapshot,
+            fsd_contract::BoardDelta,
+            Option<(PathBuf, BoardMeta, BoardDocument, LoroDoc)>,
+        ),
+        String,
+    > {
+        validate_board_id(board_id)?;
+        validate_snapshot_id(snapshot_id)?;
+        let mut guard = self.boards.write().await;
+        let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+
+        let exists = record
+            .document
+            .snapshots
+            .iter()
+            .any(|entry| entry.id == snapshot_id);
+        if !exists {
+            return Err("Không tìm thấy bản snapshot đã chọn.".to_string());
+        }
+        let payload = read_snapshot_payload(&record.board_dir, snapshot_id)
+            .ok_or_else(|| "Bản snapshot này chưa có dữ liệu cục bộ để khôi phục.".to_string())?;
+
+        let prev_nodes = record.document.nodes.clone();
+        let delta = diff_nodes(&prev_nodes, &payload.nodes).unwrap_or_default();
+        let has_changes =
+            !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
+
+        if has_changes {
+            // Save a safety checkpoint so accidental restores can always be reverted.
+            let backup_id = next_snapshot_id();
+            let backup_payload = SnapshotPayloadFile {
+                nodes: prev_nodes,
+                is_auto: true,
+            };
+            if write_snapshot_payload(&record.board_dir, &backup_id, &backup_payload).is_ok() {
+                record.document.snapshots.push(fsd_contract::DocumentSnapshot {
+                    id: backup_id,
+                    created_at: now_iso_utc(),
+                    label: Some("Trước khi khôi phục".to_string()),
+                });
+            }
+
+            record.document.nodes = payload.nodes;
+            record.meta.updated_at = now_iso_utc();
+            record.dirty_offline = true;
+            sync_loro_from_document(&record.doc, &record.document)?;
+            commit_record_wal_sync(record)?;
+        }
+
+        let snapshot = BoardSnapshot {
+            meta: record.meta.clone(),
+            nodes: record.document.nodes.clone(),
+            snapshots: record.document.snapshots.clone(),
+            tabs: record.document.tabs.clone(),
+            active_tab_id: record.document.active_tab_id.clone(),
+        };
+        let persist_args = has_changes.then(|| persist_args_for_record(record));
+        Ok((snapshot, delta, persist_args))
+    }
+
+    pub async fn delete_snapshot_async(
+        &self,
+        board_id: &str,
+        snapshot_id: &str,
+    ) -> Result<Option<(PathBuf, BoardMeta, BoardDocument, LoroDoc)>, String> {
+        validate_board_id(board_id)?;
+        validate_snapshot_id(snapshot_id)?;
+        let mut guard = self.boards.write().await;
+        let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+        let before = record.document.snapshots.len();
+        record.document.snapshots.retain(|s| s.id != snapshot_id);
+        let removed = record.document.snapshots.len() < before;
+        let _ = fs::remove_file(snapshot_payload_path(&record.board_dir, snapshot_id));
+        if !removed {
+            return Ok(None);
+        }
+        sync_loro_from_document(&record.doc, &record.document)?;
+        Ok(Some(persist_args_for_record(record)))
+    }
 }
 
 fn ensure_child_map(parent: &LoroMap, key: &str) -> Result<LoroMap, String> {
@@ -3134,6 +3427,134 @@ mod tests {
         assert!(validate_board_id("foo\0bar").is_err());
         assert!(validate_board_id("   ").is_err());
         assert!(validate_board_id("valid-board_1").is_ok());
+    }
+
+    #[test]
+    fn snapshot_validation_enforces_id_and_60_char_label_limit() {
+        assert!(validate_snapshot_id("../evil").is_err());
+        assert!(validate_snapshot_id("snap/1").is_err());
+        assert!(validate_snapshot_id("").is_err());
+        assert!(validate_snapshot_id("snap-123_abc").is_ok());
+
+        let exact_60: String = "ă".repeat(60);
+        let over_60: String = "ă".repeat(61);
+        assert_eq!(normalize_snapshot_label(Some(exact_60.clone())).unwrap(), Some(exact_60));
+        assert_eq!(
+            normalize_snapshot_label(Some(over_60)).unwrap_err(),
+            SNAPSHOT_LABEL_TOO_LONG_MSG
+        );
+        assert_eq!(normalize_snapshot_label(Some("   ".to_string())).unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn snapshot_lifecycle_create_dedup_restore_and_delete() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fsd-snap-test-{nanos}"));
+        let state = AppState::new(root.clone());
+        let board_id = "board-snap";
+
+        let node_v1 = fsd_contract::ShapeNode {
+            id: "n1".to_string(),
+            kind: fsd_contract::ShapeKind::Rect,
+            x: 10.0,
+            y: 20.0,
+            width: 100.0,
+            height: 60.0,
+            rotation: 0.0,
+            z_index: 0,
+            style: fsd_contract::ShapeStyle {
+                fill: Some("#111111".to_string()),
+                gradient_enabled: false,
+                gradient_direction: None,
+                gradient_color: None,
+                stroke: None,
+                stroke_style: None,
+                stroke_width: 1.0,
+                border_radius: 4.0,
+                shadow: false,
+                shadow_direction: None,
+                sketch: false,
+                font_family: None,
+                font_size: 14.0,
+                font_bold: false,
+                font_italic: false,
+                text_underline: false,
+                text_strikethrough: false,
+                text_align: None,
+                vertical_align: None,
+                word_wrap: None,
+                color: None,
+                text_bg_color: None,
+                text_border_color: None,
+                flip_h: false,
+                flip_v: false,
+                opacity: 1.0,
+            },
+            locked: false,
+            visible: true,
+            group_id: None,
+            name: "Rect 1".to_string(),
+            text: Some("v1".to_string()),
+            asset_ref: None,
+        };
+
+        state
+            .dispatch_command_with_delta_async(
+                board_id,
+                fsd_contract::BoardCommand::CreateShape { node: node_v1.clone() },
+            )
+            .await
+            .unwrap();
+
+        let (snap_v1, _) = state
+            .create_snapshot_async(board_id, Some("Mốc 1".to_string()), false)
+            .await
+            .unwrap();
+        let snap_v1 = snap_v1.expect("manual snapshot created");
+        assert_eq!(snap_v1.node_count, 1);
+        assert!(snap_v1.has_payload);
+        assert!(!snap_v1.is_auto);
+
+        // Auto-snapshot with identical state should be skipped (dedup)
+        let (dup_auto, _) = state
+            .create_snapshot_async(board_id, None, true)
+            .await
+            .unwrap();
+        assert!(dup_auto.is_none());
+
+        // Mutate node, then restore snap_v1
+        let mut node_v2 = node_v1.clone();
+        node_v2.text = Some("v2".to_string());
+        state
+            .dispatch_command_with_delta_async(
+                board_id,
+                fsd_contract::BoardCommand::CreateShape { node: node_v2 },
+            )
+            .await
+            .unwrap();
+
+        let (restored, delta, _) = state
+            .restore_snapshot_async(board_id, &snap_v1.id)
+            .await
+            .unwrap();
+        assert_eq!(restored.nodes[0].text.as_deref(), Some("v1"));
+        assert_eq!(delta.updated.len(), 1);
+
+        let listed = state.list_snapshots_async(board_id).await.unwrap();
+        assert_eq!(listed.len(), 2, "must include safety checkpoint before restore");
+        assert!(listed.iter().any(|s| s.label.as_deref() == Some("Trước khi khôi phục")));
+
+        // Delete removes both metadata entry and payload file
+        state
+            .delete_snapshot_async(board_id, &snap_v1.id)
+            .await
+            .unwrap();
+        let after_del = state.list_snapshots_async(board_id).await.unwrap();
+        assert!(!after_del.iter().any(|s| s.id == snap_v1.id));
+        let _ = fs::remove_dir_all(&root);
     }
 }
 

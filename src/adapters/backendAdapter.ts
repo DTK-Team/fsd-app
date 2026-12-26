@@ -46,6 +46,14 @@ export interface RoomPeerPresence {
   isOwner?: boolean;
 }
 
+export interface MergeConflictsResolvedEvent {
+  resolvedCount: number;
+  resolvedBy: string;
+  resolverName: string;
+  resolvedByIsLocal: boolean;
+  concurrent: boolean;
+}
+
 export interface RoomShareState {
   joinCode: string;
   role: BoardAccessRole;
@@ -78,6 +86,10 @@ export interface BackendAdapter {
     boardId: string,
     listener: (conflicts: NodeConflict[]) => void
   ): Promise<Unsubscribe>;
+  subscribeMergeConflictsResolved?(
+    boardId: string,
+    listener: (event: MergeConflictsResolvedEvent) => void
+  ): Promise<Unsubscribe>;
   subscribeStorageWarnings?(listener: (warnings: StorageWarning[]) => void): Promise<Unsubscribe>;
   getLinkedFsdPath?(boardId: string): Promise<string | null>;
   pickSaveFsdPath?(defaultName: string, boardId?: string): Promise<string | null>;
@@ -102,4 +114,21 @@ export interface BackendAdapter {
   resolveMergeConflicts?(boardId: string, choices: ConflictResolutionEntry[]): Promise<number>;
   getStorageWarnings?(): Promise<StorageWarning[]>;
   dismissStorageWarning?(boardId: string, kind: StorageWarningKind): Promise<boolean>;
+  listSnapshots?(boardId: string): Promise<SnapshotSummary[]>;
+  createSnapshot?(
+    boardId: string,
+    label?: string | null,
+    isAuto?: boolean
+  ): Promise<SnapshotSummary | null>;
+  restoreSnapshot?(boardId: string, snapshotId: string): Promise<BoardSnapshot>;
+  deleteSnapshot?(boardId: string, snapshotId: string): Promise<void>;
+}
+
+export interface SnapshotSummary {
+  id: string;
+  createdAt: string;
+  label: string | null;
+  nodeCount: number;
+  isAuto: boolean;
+  hasPayload: boolean;
 }
