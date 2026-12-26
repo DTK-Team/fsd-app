@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -53,6 +53,9 @@ pub struct RoomShareState {
     pub board_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tabs: Option<Vec<RoomTabMeta>>,
+    /// Số peer từ xa đang kết nối P2P (`NeighborUp`), tách biệt với `peer.online` (`in_editor`).
+    #[serde(default)]
+    pub connected_peer_count: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Type)]
@@ -85,6 +88,9 @@ pub struct P2pRoomEntry {
     pub use_remote_title: bool,
     #[serde(default)]
     pub tabs: Option<Vec<RoomTabMeta>>,
+    /// Tập peer ID đang kết nối P2P trong phiên hiện tại (không lưu xuống disk).
+    #[serde(skip)]
+    pub connected_peers: HashSet<String>,
 }
 
 #[derive(Clone, Default)]
@@ -634,6 +640,7 @@ fn build_share_state(board_id: &str, entry: Option<&P2pRoomEntry>) -> RoomShareS
                     None
                 },
                 tabs: room.tabs.clone(),
+                connected_peer_count: room.connected_peers.len(),
             }
         }
         None => RoomShareState {
@@ -650,6 +657,7 @@ fn build_share_state(board_id: &str, entry: Option<&P2pRoomEntry>) -> RoomShareS
             is_owner: true,
             board_title: None,
             tabs: None,
+            connected_peer_count: 0,
         },
     }
 }
@@ -953,6 +961,7 @@ pub fn spawn_core_event_forwarder(
                         if !entry.local_peer_id.is_empty() && presence.peer_id == entry.local_peer_id {
                             return;
                         }
+                        entry.connected_peers.insert(presence.peer_id.clone());
                         let is_new = !entry.peers.contains_key(&presence.peer_id);
                         if is_new && entry.peers.len() >= MAX_TRACKED_REMOTE_PEERS {
                             return;
@@ -988,6 +997,10 @@ pub fn spawn_core_event_forwarder(
                     };
                     let mut should_persist = false;
                     emit_peer_updates(&app, &room_state, &hex, |entry| {
+                        if !entry.local_peer_id.is_empty() && id == entry.local_peer_id {
+                            return;
+                        }
+                        entry.connected_peers.insert(id.clone());
                         if !entry.peers.contains_key(&id) {
                             should_persist = true;
                         }
@@ -1008,7 +1021,9 @@ pub fn spawn_core_event_forwarder(
                 CoreEvent::PeerLeft { topic_id, peer_id } => {
                     let hex = FSDCore::topic_id_to_hex(topic_id);
                     emit_peer_updates(&app, &room_state, &hex, |entry| {
-                        if let Some(peer) = entry.peers.get_mut(&peer_id.to_string()) {
+                        let id = peer_id.to_string();
+                        entry.connected_peers.remove(&id);
+                        if let Some(peer) = entry.peers.get_mut(&id) {
                             peer.online = false;
                         }
                     })
@@ -1353,6 +1368,7 @@ pub async fn create_p2p_invite(
         board_title: initial_title,
         use_remote_title: false,
         tabs: normalized_tabs,
+        connected_peers: HashSet::new(),
     };
     let share_state = build_share_state(&board_id, Some(&entry));
     room_state
@@ -1538,6 +1554,7 @@ pub async fn join_p2p_room(
         board_title: None,
         use_remote_title: use_remote_title.unwrap_or(false),
         tabs: None,
+        connected_peers: HashSet::new(),
     };
     reconcile_peer_roles(&mut entry, &all_roles);
     let share_state = build_share_state(&board_id, Some(&entry));
@@ -1810,6 +1827,7 @@ mod tests {
             board_title: None,
             use_remote_title: false,
             tabs: None,
+            connected_peers: HashSet::new(),
         };
         let state = build_share_state("board-1", Some(&entry));
         assert!(state.is_shared);
@@ -1844,6 +1862,7 @@ mod tests {
             board_title: None,
             use_remote_title: false,
             tabs: None,
+            connected_peers: HashSet::new(),
         };
 
         apply_role_changed(&mut entry, "other-peer", BoardAccessRole::CanEdit);
@@ -1892,6 +1911,7 @@ mod tests {
                 board_title: None,
                 use_remote_title: false,
                 tabs: Some(normalized),
+                connected_peers: HashSet::new(),
             },
         );
 
@@ -1953,6 +1973,7 @@ mod tests {
                     title: "Trang 1".to_string(),
                     order: 0,
                 }]),
+                connected_peers: HashSet::new(),
             },
         );
         state.persist_rooms().await;
@@ -2016,6 +2037,7 @@ mod tests {
             board_title: None,
             use_remote_title: false,
             tabs: None,
+            connected_peers: HashSet::new(),
         };
 
         std::fs::create_dir_all(dir.join("boards").join("keep-board")).unwrap();
@@ -2081,6 +2103,7 @@ mod tests {
                 board_title: None,
                 use_remote_title: true,
                 tabs: None,
+                connected_peers: HashSet::new(),
             },
         );
 
@@ -2138,6 +2161,7 @@ mod tests {
                         board_title: Some("Board 1".to_string()),
                         use_remote_title: false,
                         tabs: None,
+                        connected_peers: HashSet::new(),
                     },
                 );
             }
@@ -2203,6 +2227,7 @@ mod tests {
                             order: 1,
                         },
                     ]),
+                    connected_peers: HashSet::new(),
                 },
             );
             guard.insert(
@@ -2228,6 +2253,7 @@ mod tests {
                             order: 1,
                         },
                     ]),
+                    connected_peers: HashSet::new(),
                 },
             );
         }

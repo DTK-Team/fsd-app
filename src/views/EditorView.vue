@@ -88,6 +88,7 @@ const roomJoinCode = ref("");
 const roomLocalRole = ref<BoardAccessRole>("can_edit");
 const roomLocalIsOwner = ref(false);
 const roomPeers = ref<RoomPeerPresence[]>([]);
+const roomConnectedPeerCount = ref(0);
 const remoteCursors = ref<Record<string, EphemeralPayload>>({});
 const canvasViewportRef = ref<HTMLDivElement | null>(null);
 const showShareModal = ref(false);
@@ -483,6 +484,7 @@ function applyRoomState(state: {
   isShared?: boolean;
   isOwner?: boolean;
   boardTitle?: string;
+  connectedPeerCount?: number;
 }): void {
   const shared =
     state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
@@ -491,6 +493,7 @@ function applyRoomState(state: {
   roomLocalRole.value = state.role;
   roomLocalIsOwner.value = shared ? Boolean(state.isOwner) : true;
   roomPeers.value = shared ? state.peers : [];
+  roomConnectedPeerCount.value = shared ? (state.connectedPeerCount ?? 0) : 0;
   if (shared) {
     canEdit.value = state.role !== "can_view";
     const remoteTitle = state.boardTitle
@@ -519,6 +522,7 @@ function resetRoomState(): void {
   roomLocalRole.value = "can_edit";
   roomLocalIsOwner.value = false;
   roomPeers.value = [];
+  roomConnectedPeerCount.value = 0;
 }
 
 function handleShare() {
@@ -800,7 +804,10 @@ let unsubscribeWarnings: (() => void) | null = null;
 let conflictsBindToken = 0;
 
 const isOfflineShared = computed(
-  () => roomIsShared.value && !roomPeers.value.some((p) => p.peerId !== "local" && p.online)
+  () =>
+    roomIsShared.value &&
+    roomConnectedPeerCount.value === 0 &&
+    !roomPeers.value.some((p) => p.peerId !== "local" && p.online)
 );
 
 const boardWarnings = computed(() =>

@@ -53,6 +53,7 @@ export interface RoomShareState {
   isOwner?: boolean;
   boardTitle?: string;
   tabs?: RoomTabMeta[];
+  connectedPeerCount?: number;
 }
 
 export interface BackendAdapter {
