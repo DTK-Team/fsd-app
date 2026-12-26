@@ -8,6 +8,7 @@ import {
   hasTextSupport,
   type TransformField,
 } from "../lib/inspector/propertyUtils";
+import { notify } from "../lib/notify";
 
 export function useProperties(
   adapter: BackendAdapter,
@@ -64,7 +65,14 @@ export function useProperties(
   const hasTextNode = computed(() => selectedNodes.value.some((n) => hasTextSupport(n.kind)));
 
   function ensureWritable(): Board | null {
-    if (!canEdit.value || allLocked.value) return null;
+    if (!canEdit.value) {
+      notify.readOnly();
+      return null;
+    }
+    if (allLocked.value) {
+      notify.locked();
+      return null;
+    }
     return boardRef.value;
   }
 
@@ -81,11 +89,18 @@ export function useProperties(
       await board.dispatch(command);
     } catch (err: unknown) {
       console.error("[useProperties] CommitTransform thất bại:", err);
+      notify.error("Không thể cập nhật kích thước", {
+        description: "Thay đổi vị trí hoặc kích thước chưa được lưu. Vui lòng thử lại.",
+        id: "props:transform-error",
+      });
     }
   }
 
   async function setLocked(locked: boolean): Promise<void> {
-    if (!canEdit.value) return;
+    if (!canEdit.value) {
+      notify.readOnly();
+      return;
+    }
     const board = boardRef.value;
     if (!board || selectedNodes.value.length === 0) return;
     try {
@@ -98,6 +113,10 @@ export function useProperties(
       }
     } catch (err: unknown) {
       console.error("[useProperties] UpdateProps(locked) thất bại:", err);
+      notify.error("Không thể thay đổi trạng thái khóa", {
+        description: "Vui lòng thử lại sau giây lát.",
+        id: "props:lock-error",
+      });
     }
   }
 
@@ -116,6 +135,10 @@ export function useProperties(
       }
     } catch (err: unknown) {
       console.error("[useProperties] UpdateProps(style) thất bại:", err);
+      notify.error("Không thể cập nhật giao diện khối", {
+        description: "Thuộc tính kiểu dáng chưa được lưu. Vui lòng thử lại.",
+        id: "props:style-error",
+      });
     }
   }
 
@@ -140,6 +163,10 @@ export function useProperties(
     } catch (err: unknown) {
       pendingTextPayload = null;
       console.error("[useProperties] UpdateProps(text) thất bại:", err);
+      notify.error("Không thể cập nhật nội dung chữ", {
+        description: "Nội dung vừa sửa chưa được đồng bộ. Vui lòng thử lại.",
+        id: "props:text-error",
+      });
     } finally {
       textDispatchInFlight = false;
     }
@@ -170,6 +197,10 @@ export function useProperties(
       }
     } catch (err: unknown) {
       console.error("[useProperties] ReorderLayer thất bại:", err);
+      notify.error("Không thể thay đổi thứ tự lớp", {
+        description: "Thứ tự hiển thị chưa được lưu. Vui lòng thử lại.",
+        id: "props:reorder-error",
+      });
     }
   }
 

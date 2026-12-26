@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue";
 import { ClipboardPaste, Link2, Loader2, X } from "lucide-vue-next";
+import { notify } from "../../lib/notify";
 
 export interface CursorColorOption {
   color: string;
@@ -75,9 +76,16 @@ async function handlePasteJoinCode(): Promise<void> {
   }
 
   if (!clipboardText) {
-    localError.value = readFailed
-      ? "Không đọc được clipboard — hãy dán mã mời thủ công."
-      : "Clipboard đang trống — hãy sao chép mã mời từ chủ phòng.";
+    const message = readFailed
+      ? "Không đọc được bộ nhớ tạm — hãy dán mã mời thủ công."
+      : "Bộ nhớ tạm đang trống — hãy sao chép mã mời từ chủ phòng.";
+    localError.value = message;
+    notify.info(readFailed ? "Không thể đọc bộ nhớ tạm" : "Bộ nhớ tạm đang trống", {
+      description: readFailed
+        ? "Hãy dán mã mời thủ công vào ô bên dưới."
+        : "Sao chép liên kết mời từ chủ phòng rồi thử lại.",
+      id: "paste-invite",
+    });
     focusJoinCode();
     return;
   }
@@ -86,6 +94,7 @@ async function handlePasteJoinCode(): Promise<void> {
   localError.value = null;
   emit("clear-error");
   focusJoinCode();
+  notify.success("Đã dán mã mời", { id: "paste-invite" });
   pastedFeedback.value = true;
   if (pasteTimer) clearTimeout(pasteTimer);
   pasteTimer = setTimeout(() => {

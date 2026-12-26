@@ -2,6 +2,7 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { Check, ChevronDown } from "lucide-vue-next";
 import type { BoardAccessRole } from "@drawteam/contract";
+import { notify } from "../../lib/notify";
 
 const props = defineProps<{
   role: BoardAccessRole;
@@ -52,6 +53,10 @@ function selectRole(next: BoardAccessRole) {
 
 function handleKick() {
   open.value = false;
+  notify.info("Tính năng sắp ra mắt", {
+    description: "Xóa thành viên khỏi phòng sẽ được hỗ trợ trong bản cập nhật tới.",
+    id: "kick-soon",
+  });
   emit("kick");
 }
 

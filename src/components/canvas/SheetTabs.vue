@@ -4,6 +4,7 @@ import { Plus } from "lucide-vue-next";
 import type { BackendAdapter } from "../../adapters/backendAdapter";
 import { useSheets } from "../../composables/useSheets";
 import { SHEET_TITLE_MAX, validateSheetTitle, type Sheet } from "../../lib/canvas/sheets";
+import { notify } from "../../lib/notify";
 import CanvasContextMenu, { type MenuItem } from "./CanvasContextMenu.vue";
 
 const props = defineProps<{
@@ -19,7 +20,7 @@ const DRAG_TYPE = "application/x-fsd-sheet";
 const { sheets, ready, add, rename, remove, move, countNodes } = useSheets(
   props.adapter,
   props.boardId,
-  (message) => console.error(message)
+  (message) => notify.error("Không thể cập nhật sheet", { description: message, id: "sheet-error" })
 );
 
 const stripRef = ref<HTMLElement | null>(null);
@@ -71,7 +72,14 @@ function commitRename() {
     edit.title,
     sheets.value.filter((item) => item.id !== edit.id)
   );
-  if (!error) void rename(edit.id, edit.title.trim());
+  if (error) {
+    notify.warning("Tên sheet không hợp lệ", {
+      description: error,
+      id: "sheet-title-error",
+    });
+  } else {
+    void rename(edit.id, edit.title.trim());
+  }
 }
 
 function onRenameKey(e: KeyboardEvent) {

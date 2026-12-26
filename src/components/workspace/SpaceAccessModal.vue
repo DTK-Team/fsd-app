@@ -4,6 +4,7 @@ import { Check, Loader2, X } from "lucide-vue-next";
 import type { BoardAccessRole } from "@drawteam/contract";
 import type { RoomPeerPresence } from "../../adapters/backendAdapter";
 import PeerRoleMenu from "./PeerRoleMenu.vue";
+import { notify } from "../../lib/notify";
 
 const PEER_COLORS = ["#059669", "#7c3aed", "#d97706", "#2563eb", "#db2777", "#0891b2"] as const;
 
@@ -66,15 +67,26 @@ async function handleCopyLink(): Promise<void> {
   const code = props.joinCode.trim();
   if (!code) return;
   try {
-    if (!navigator.clipboard?.writeText) return;
+    if (!navigator.clipboard?.writeText) {
+      notify.error("Không thể sao chép tự động", {
+        description: "Trình duyệt không hỗ trợ — hãy chọn và sao chép thủ công.",
+        id: "copy-invite",
+      });
+      return;
+    }
     await navigator.clipboard.writeText(code);
     copied.value = true;
     if (copyTimer) clearTimeout(copyTimer);
     copyTimer = setTimeout(() => {
       copied.value = false;
     }, 1800);
+    notify.success("Đã sao chép liên kết phòng", { id: "copy-invite" });
   } catch (err: unknown) {
     console.error("Không thể sao chép link phòng:", err);
+    notify.error("Không thể sao chép liên kết", {
+      description: "Hãy chọn và sao chép liên kết thủ công.",
+      id: "copy-invite",
+    });
   }
 }
 

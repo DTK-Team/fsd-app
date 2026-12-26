@@ -6,6 +6,7 @@ import HomeView from "./views/HomeView.vue";
 import EditorView from "./views/EditorView.vue";
 import WebMenuBar from "./components/layout/WebMenuBar.vue";
 import ShortcutsModal from "./components/dialogs/ShortcutsModal.vue";
+import AppToaster from "./components/ui/AppToaster.vue";
 import { PersistedMockAdapter } from "./lib/canvas/persistedMockAdapter";
 import { TauriAdapter } from "./adapters/tauriAdapter";
 import type {
@@ -14,12 +15,22 @@ import type {
   FileMenuAction,
   Unsubscribe,
 } from "./adapters/backendAdapter";
-import { setSavedFsdPath } from "./lib/fsdArchiveUi";
+import {
+  extractFsdFileName,
+  formatFsdErrorMessage,
+  notifyMissingAssets,
+  setSavedFsdPath,
+} from "./lib/fsdArchiveUi";
+import { notify } from "./lib/notify";
 import { useTheme } from "./composables/useTheme";
 
 const hasTauriRuntime = Boolean(
   (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke
 );
+const isMacOS =
+  typeof navigator !== "undefined" &&
+  /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const showCustomTitlebar = !hasTauriRuntime || !isMacOS;
 const adapter: BackendAdapter = hasTauriRuntime ? new TauriAdapter() : new PersistedMockAdapter();
 const { toggleTheme } = useTheme();
 
@@ -116,20 +127,40 @@ async function createUntitledBoard(): Promise<void> {
     const snapshot = await adapter.createBoard?.(meta);
     openBoardWithTab(snapshot?.meta ?? meta);
   } catch (err: unknown) {
-    console.error("Không thể tạo board:", err);
+    notify.error("Không thể tạo tệp mới", {
+      description: err instanceof Error ? err.message : "Vui lòng thử lại sau.",
+    });
   }
 }
 
-async function openFsdAtPath(filePath: string): Promise<void> {
+async function openFsdAtPath(filePath: string, displayName?: string): Promise<void> {
   try {
-    if (!adapter.openFsdArchive) return;
+    if (!adapter.openFsdArchive) {
+      notify.error("Không hỗ trợ mở tệp .fsd", {
+        description: "Tính năng này chỉ khả dụng trên ứng dụng máy tính.",
+      });
+      return;
+    }
     const result = await adapter.openFsdArchive(filePath);
     if (adapter.mode === "tauri") {
       setSavedFsdPath(result.snapshot.meta.id, filePath);
     }
+    const fileName = displayName ?? extractFsdFileName(filePath);
+    notifyMissingAssets(result.missingAssets, (msg) =>
+      notify.warning("Một số tài nguyên bị thiếu", { description: msg })
+    );
+    notify.success(`Đã mở ${fileName}`, {
+      description:
+        result.role === "can_view"
+          ? "Đang mở ở chế độ chỉ xem."
+          : "Tệp đã liên kết và tự động đồng bộ khi lưu.",
+      id: "open-fsd",
+    });
     openBoardWithTab(result.snapshot.meta);
   } catch (err: unknown) {
-    console.error("Không thể mở tệp .fsd:", err);
+    notify.error("Không thể mở tệp .fsd", {
+      description: formatFsdErrorMessage(err, "Tệp có thể bị hỏng hoặc không đúng định dạng."),
+    });
   }
 }
 
@@ -140,7 +171,9 @@ async function handleOpenArchive(): Promise<void> {
       if (!picked) return;
       await openFsdAtPath(picked);
     } catch (err: unknown) {
-      console.error("Không thể mở hộp thoại chọn tệp .fsd:", err);
+      notify.error("Không thể mở hộp thoại chọn tệp", {
+        description: formatFsdErrorMessage(err, "Vui lòng thử lại."),
+      });
     }
     return;
   }
@@ -154,7 +187,7 @@ async function handleArchiveFileChange(event: Event): Promise<void> {
   if (!file) return;
 
   const filePath = (file as File & { path?: string }).path || file.name;
-  await openFsdAtPath(filePath);
+  await openFsdAtPath(filePath, file.name);
 }
 
 function handleMenuAction(action: FileMenuAction): void {
@@ -240,9 +273,10 @@ onBeforeUnmount(() => {
 <template>
   <div class="flex h-full flex-col overflow-hidden">
     <WebMenuBar
-      v-if="!hasTauriRuntime"
+      v-if="showCustomTitlebar"
       :has-active-board="Boolean(activeBoard)"
-      :is-desktop="false"
+      :is-desktop="hasTauriRuntime"
+      :board-title="activeBoard?.title"
       @action="handleMenuAction"
     />
     <input
@@ -287,4 +321,5 @@ onBeforeUnmount(() => {
     </div>
   </div>
   <ShortcutsModal :open="shortcutsOpen" @close="shortcutsOpen = false" />
+  <AppToaster />
 </template>

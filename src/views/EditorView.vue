@@ -9,6 +9,7 @@ import {
   resolveAccessRoleLabel,
   setSavedFsdPath,
 } from "../lib/fsdArchiveUi";
+import { notify } from "../lib/notify";
 import {
   createSheetView,
   loadActiveSheet,
@@ -323,7 +324,10 @@ function applyBoardTitle(boardId: string, rawTitle: string): void {
 }
 
 async function handleRenameBoard(nextTitle: string): Promise<void> {
-  if (!canEdit.value) return;
+  if (!canEdit.value) {
+    notify.readOnly();
+    return;
+  }
   const cleanTitle = stripFsdExtension(nextTitle);
   if (!cleanTitle) return;
   const boardId = activeBoardId.value;
@@ -345,8 +349,15 @@ async function handleRenameBoard(nextTitle: string): Promise<void> {
         title: updated.title,
       });
     }
+    notify.success("Đã đổi tên tệp", {
+      description: formatDocTitle(updated.title),
+      id: "rename-board",
+    });
   } catch (err: unknown) {
     console.error("Không thể đổi tên tệp:", err);
+    notify.error("Không thể đổi tên tệp", {
+      description: formatFsdErrorMessage(err, "Vui lòng thử lại."),
+    });
   }
 }
 
@@ -373,15 +384,32 @@ async function exportBoardToPath(boardId: string, destPath: string): Promise<voi
     if (targetTab) targetTab.dirty = false;
     const savedName = extractFsdFileName(destPath);
     applyBoardTitle(boardId, savedName);
+    notify.success("Đã lưu tệp", {
+      description: savedName,
+      id: "save-fsd",
+    });
   } catch (err: unknown) {
     console.error("Không thể lưu tệp .fsd:", err);
+    notify.error("Không thể lưu tệp", {
+      description: formatFsdErrorMessage(err, "Kiểm tra quyền ghi thư mục và thử lại."),
+    });
   } finally {
     exportingArchive.value = false;
   }
 }
 
 async function handleSaveAs(): Promise<void> {
-  if (!canEdit.value || !props.adapter.exportFsdArchive || exportingArchive.value) return;
+  if (!canEdit.value) {
+    notify.readOnly();
+    return;
+  }
+  if (!props.adapter.exportFsdArchive) {
+    notify.info("Không hỗ trợ lưu tệp .fsd", {
+      description: "Tính năng này chỉ khả dụng trên ứng dụng máy tính.",
+    });
+    return;
+  }
+  if (exportingArchive.value) return;
 
   const boardId = activeBoardId.value;
   const defaultName = formatDocTitle(activeBoardTitle.value);
@@ -393,6 +421,9 @@ async function handleSaveAs(): Promise<void> {
       destPath = picked;
     } catch (err: unknown) {
       console.error("Không thể mở hộp thoại lưu tệp .fsd:", err);
+      notify.error("Không thể mở hộp thoại lưu tệp", {
+        description: formatFsdErrorMessage(err, "Vui lòng thử lại."),
+      });
       return;
     }
   }
@@ -400,7 +431,17 @@ async function handleSaveAs(): Promise<void> {
 }
 
 async function handleSave(): Promise<void> {
-  if (!canEdit.value || !props.adapter.exportFsdArchive || exportingArchive.value) return;
+  if (!canEdit.value) {
+    notify.readOnly();
+    return;
+  }
+  if (!props.adapter.exportFsdArchive) {
+    notify.info("Không hỗ trợ lưu tệp .fsd", {
+      description: "Tính năng này chỉ khả dụng trên ứng dụng máy tính.",
+    });
+    return;
+  }
+  if (exportingArchive.value) return;
 
   const boardId = activeBoardId.value;
   let existingPath: string | null = null;
@@ -494,7 +535,7 @@ function handleShare() {
 
 async function handleCreateInvite(displayName: string): Promise<void> {
   if (!props.adapter.createRoomInvite) {
-    shareError.value = "Adapter hiện tại chưa hỗ trợ tạo mã mời P2P.";
+    shareError.value = "Môi trường hiện tại chưa hỗ trợ chia sẻ phòng P2P.";
     return;
   }
   if (shareCreating.value) return;
@@ -513,7 +554,16 @@ async function handleCreateInvite(displayName: string): Promise<void> {
         { peerId: "local", displayName, role: "can_edit", online: true, isOwner: true },
       ];
     }
-    await navigator.clipboard?.writeText(joinCode).catch(() => undefined);
+    const copied = await navigator.clipboard
+      ?.writeText(joinCode)
+      .then(() => true)
+      .catch(() => false);
+    notify.success("Đã tạo liên kết chia sẻ", {
+      description: copied
+        ? "Liên kết phòng đã được sao chép vào bộ nhớ tạm."
+        : "Sao chép liên kết để mời thành viên tham gia.",
+      id: "room-invite",
+    });
     emit("board-shared", {
       boardId,
       joinCode,
@@ -529,7 +579,7 @@ async function handleCreateInvite(displayName: string): Promise<void> {
 
 async function handleChangePeerRole(peerId: string, role: BoardAccessRole): Promise<void> {
   if (!props.adapter.setPeerRole) {
-    shareError.value = "Adapter hiện tại chưa hỗ trợ đổi quyền thành viên.";
+    shareError.value = "Môi trường hiện tại chưa hỗ trợ đổi quyền thành viên.";
     return;
   }
   shareUpdatingPeerId.value = peerId;
@@ -537,6 +587,13 @@ async function handleChangePeerRole(peerId: string, role: BoardAccessRole): Prom
   try {
     const nextState = await props.adapter.setPeerRole(activeBoardId.value, peerId, role);
     applyRoomState(nextState);
+    notify.success("Đã cập nhật quyền thành viên", {
+      description:
+        role === "can_edit"
+          ? "Thành viên hiện có thể chỉnh sửa bảng."
+          : "Thành viên đã chuyển sang chế độ chỉ xem.",
+      id: "peer-role",
+    });
   } catch (err: unknown) {
     shareError.value = formatFsdErrorMessage(err, "Không thể cập nhật quyền thành viên.");
   } finally {
@@ -548,6 +605,10 @@ async function handleStopSharing(): Promise<void> {
   if (!props.adapter.closeRoom) {
     resetRoomState();
     showShareModal.value = false;
+    notify.info("Đã dừng chia sẻ tệp", {
+      description: "Tệp đã chuyển về chế độ riêng tư.",
+      id: "close-room",
+    });
     return;
   }
   if (shareClosing.value) return;
@@ -559,6 +620,10 @@ async function handleStopSharing(): Promise<void> {
     canEdit.value = true;
     remoteCursors.value = {};
     emit("board-unshared", activeBoardId.value);
+    notify.success("Đã dừng chia sẻ phòng", {
+      description: "Tệp đã chuyển về chế độ riêng tư.",
+      id: "close-room",
+    });
   } catch (err: unknown) {
     shareError.value = formatFsdErrorMessage(err, "Không thể đóng phòng P2P.");
   } finally {
@@ -700,6 +765,10 @@ function handlePointerMove(e: PointerEvent): void {
 
 function handleExport() {
   // TODO(DRA-19): kết nối hộp thoại xuất PDF / PNG.
+  notify.info("Tính năng xuất tệp sắp ra mắt", {
+    description: "Hỗ trợ xuất PNG và PDF đang được hoàn thiện.",
+    id: "export-soon",
+  });
 }
 
 function onKeyDown(e: KeyboardEvent) {
@@ -731,11 +800,21 @@ async function bindFsdSync(boardId: string): Promise<void> {
         }
         if (event.title) {
           applyBoardTitle(event.boardId, event.title);
+          if (event.renamedFromFinder) {
+            notify.info("Tệp đã đổi tên trên máy", {
+              description: formatDocTitle(event.title),
+              id: "fsd-finder-rename",
+            });
+          }
         }
         return;
       }
       if (!event.ok) {
         console.warn("Tự động đồng bộ tệp .fsd thất bại:", event.path, event.error);
+        notify.warning("Tự động lưu tệp .fsd thất bại", {
+          description: event.error || "Kiểm tra lại vị trí tệp trên đĩa.",
+          id: "fsd-autosync-err",
+        });
       }
     });
     if (token !== fsdSyncBindToken) {
@@ -926,6 +1005,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       @create-invite="handleCreateInvite"
       @change-role="handleChangePeerRole"
       @stop-sharing="handleStopSharing"
+      @copied="notify.success('Đã sao chép liên kết phòng', { id: 'copy-invite' })"
       @clear-error="shareError = null"
     />
   </div>

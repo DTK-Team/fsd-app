@@ -16,6 +16,7 @@ import WorkspaceHeader from "../components/workspace/WorkspaceHeader.vue";
 
 import { BOARD_TABS_STORAGE_KEY, getBoardTabs } from "../lib/workspace/boardTabs";
 import { saveActiveSheet } from "../lib/canvas/sheets";
+import { notify } from "../lib/notify";
 
 const DISPLAY_NAME_KEY = "fsd.profile.displayName";
 const AVATAR_COLORS = ["#18181b", "#059669", "#7c3aed", "#d97706", "#2563eb", "#db2777"] as const;
@@ -133,7 +134,7 @@ async function handleQuickCreate(space: SpaceKind, spaceLabel?: string): Promise
   try {
     const created = createBoardItem(buildUntitledName(), space, spaceLabel);
     if (!created.ok) {
-      console.error("Không thể tạo board:", created.message);
+      notify.error("Không thể tạo tệp mới", { description: created.message });
       return;
     }
     let metaToOpen = created.item.meta;
@@ -144,9 +145,15 @@ async function handleQuickCreate(space: SpaceKind, spaceLabel?: string): Promise
     if (space === "team") {
       markBoardShared(metaToOpen.id, metaToOpen.title, 0, true);
     }
+    notify.success("Đã tạo tệp mới", {
+      description: created.item.name,
+      id: "create-board",
+    });
     emit("open-board", metaToOpen, metaToOpen.id);
   } catch (err: unknown) {
-    console.error("Không thể tạo board:", err);
+    notify.error("Không thể tạo tệp mới", {
+      description: err instanceof Error ? err.message : "Vui lòng thử lại sau.",
+    });
     await loadBoards();
   } finally {
     creatingBoard.value = false;
@@ -165,15 +172,22 @@ async function handleOpenBoard(item: WorkspaceBoardItem, tabId?: string): Promis
     }
     emit("open-board", metaToOpen, tabId ?? item.tabs[0]?.id ?? metaToOpen.id);
   } catch (err: unknown) {
-    console.error("Không thể mở board:", err);
+    notify.error("Không thể mở tệp", {
+      description: err instanceof Error ? err.message : "Vui lòng thử lại sau.",
+    });
   }
 }
 
 async function handleRenameBoard(item: WorkspaceBoardItem, nextTitle: string): Promise<void> {
   const result = await renameBoardItem(item.id, nextTitle);
   if (!result.ok) {
-    console.error("Không thể đổi tên board:", result.message);
+    notify.error("Không thể đổi tên tệp", { description: result.message });
+    return;
   }
+  notify.success("Đã đổi tên tệp", {
+    description: result.item.name,
+    id: "rename-board",
+  });
 }
 
 async function handleJoinSubmit(payload: {
@@ -192,6 +206,10 @@ async function handleJoinSubmit(payload: {
       return;
     }
     modalJoinOpen.value = false;
+    notify.success("Đã tham gia phòng cộng tác", {
+      description: result.item.name,
+      id: "join-room",
+    });
     emit("open-board", result.item.meta, result.item.tabs[0]?.id ?? result.item.meta.id);
   } finally {
     joiningRoom.value = false;
@@ -268,7 +286,7 @@ async function handleCreateAccessRoom(): Promise<void> {
   const target = activeAccessItem.value;
   if (!target || accessCreating.value) return;
   if (!props.adapter.createRoomInvite) {
-    accessError.value = "Adapter hiện tại chưa hỗ trợ tạo mã mời P2P.";
+    accessError.value = "Môi trường hiện tại chưa hỗ trợ chia sẻ phòng P2P.";
     return;
   }
   accessCreating.value = true;
@@ -299,7 +317,16 @@ async function handleCreateAccessRoom(): Promise<void> {
       target.name.replace(/\.fsd$/i, "").trim(),
       accessPeers.value.filter((p) => p.peerId !== "local" && p.online).length
     );
-    await navigator.clipboard?.writeText(joinCode).catch(() => undefined);
+    const copied = await navigator.clipboard
+      ?.writeText(joinCode)
+      .then(() => true)
+      .catch(() => false);
+    notify.success("Đã mở phòng chia sẻ", {
+      description: copied
+        ? "Liên kết mời đã được sao chép vào bộ nhớ tạm."
+        : "Sao chép liên kết mời để gửi cho thành viên.",
+      id: "room-invite",
+    });
   } catch (err: unknown) {
     accessError.value =
       typeof err === "string"
@@ -317,6 +344,9 @@ function handleMoveToSolo(): void {
   if (!target) return;
   markBoardUnshared(target.id);
   closeAccessModal();
+  notify.info("Đã chuyển về không gian cá nhân", {
+    description: target.name,
+  });
 }
 
 async function handleRoleChange(peerId: string, role: BoardAccessRole): Promise<void> {
@@ -329,6 +359,13 @@ async function handleRoleChange(peerId: string, role: BoardAccessRole): Promise<
     if (activeAccessItem.value?.id === target.id) {
       applyAccessState(nextState);
     }
+    notify.success("Đã cập nhật quyền thành viên", {
+      description:
+        role === "can_edit"
+          ? "Thành viên hiện có thể chỉnh sửa bảng."
+          : "Thành viên đã chuyển sang chế độ chỉ xem.",
+      id: "peer-role",
+    });
   } catch (err: unknown) {
     accessError.value =
       typeof err === "string"
@@ -352,8 +389,14 @@ async function confirmDeleteBoard(): Promise<void> {
   try {
     await deleteBoardItem(target.id);
     pendingDelete.value = null;
+    notify.success("Đã xóa tệp", {
+      description: target.name,
+      id: "delete-board",
+    });
   } catch (err: unknown) {
-    console.error("Không thể xóa board:", err);
+    notify.error("Không thể xóa tệp", {
+      description: err instanceof Error ? err.message : "Vui lòng thử lại sau.",
+    });
   } finally {
     deletingBoard.value = false;
   }
@@ -369,7 +412,12 @@ async function handleCloseRoom(): Promise<void> {
       await props.adapter.closeRoom(target.id);
     }
     markBoardUnshared(target.id);
+    const label = target.name;
     closeAccessModal();
+    notify.success("Đã dừng chia sẻ phòng", {
+      description: `${label} đã chuyển về chế độ riêng tư.`,
+      id: "close-room",
+    });
   } catch (err: unknown) {
     accessError.value =
       typeof err === "string"
