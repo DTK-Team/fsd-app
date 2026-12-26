@@ -1189,14 +1189,6 @@ pub async fn broadcast_board_delta_and_ack(
     }
 }
 
-pub async fn broadcast_board_delta(
-    room_state: P2pRoomState,
-    board_id: String,
-    delta: BoardDelta,
-) {
-    broadcast_board_delta_and_ack(room_state, None, board_id, delta).await;
-}
-
 pub async fn broadcast_board_title(room_state: P2pRoomState, board_id: String, title: String) {
     let (topic_hex, is_local_override) = {
         let mut guard = room_state.rooms_by_board.write().await;
