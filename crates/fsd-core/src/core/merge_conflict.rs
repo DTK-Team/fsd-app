@@ -209,47 +209,100 @@ pub fn collect_tab_ids(local_doc: &LoroDoc, remote_bytes: &[u8]) -> BTreeSet<Str
     ids
 }
 
-/// **[BẠN TỰ CODE — DRA-11 Mốc 1c]**
-///
+fn opt_json_eq(a: Option<&JsonValue>, b: Option<&JsonValue>) -> bool {
+    match (a,b) {
+        (Some(va),Some(vb)) => json_values_equal(va, vb),
+        (None, None) => true,
+        _ => false,
+    }
+}
+
 /// Phát hiện xung đột 3-way thật ở mức `(node_id, field)` sau common ancestor.
-///
-/// ### Quy tắc bắt buộc (spec 4A — không báo conflict giả cho `TC-17`!)
-/// Duyệt qua hợp tất cả `node_id` xuất hiện trong `ancestor`, `local`, `remote`:
-///
-/// 1. **Cả `local` và `remote` đều còn node** (`(Some(l), Some(r))`):
-///    - Làm phẳng field bằng `flatten_node_fields(...)` cho `ancestor` (rỗng nếu node mới), `l`, `r`.
-///    - Duyệt hợp tất cả tên field:
-///      - `a_val = a_fields.get(field)`, `l_val = l_fields.get(field)`, `r_val = r_fields.get(field)`.
-///      - `local_changed = !opt_json_eq(a_val, l_val)`
-///      - `remote_changed = !opt_json_eq(a_val, r_val)`
-///      - CHỈ khi `local_changed && remote_changed && !opt_json_eq(l_val, r_val)` ->
-///        emit `ConflictKind::FieldModified` với `id = make_conflict_id(tab_id, node_id, field)`,
-///        `local_value = l_val.cloned()`, `remote_value = r_val.cloned()`.
-///      - (Nếu 2 bên sửa **khác field**, hoặc chỉ 1 bên sửa, hoặc cùng đổi sang **1 giá trị giống hệt nhau** -> KHÔNG emit conflict!)
-///
-/// 2. **Có trong `ancestor`, còn ở `local`, bị xóa ở `remote`** (`(Some(a), Some(l), None)`):
-///    - Nếu `!json_values_equal(a, l)` (local có sửa sau common ancestor) ->
-///      emit `ConflictKind::EditVsDelete` với `field = "*"`,
-///      `local_value = Some(l.clone())`, `remote_value = None`.
-///    - Nếu `json_values_equal(a, l)` -> remote xóa hợp lệ, KHÔNG emit conflict.
-///
-/// 3. **Có trong `ancestor`, bị xóa ở `local`, còn ở `remote`** (`(Some(a), None, Some(r))`):
-///    - Nếu `!json_values_equal(a, r)` (remote có sửa sau common ancestor) ->
-///      emit `ConflictKind::DeleteVsEdit` với `field = "*"`,
-///      `local_value = None`, `remote_value = Some(r.clone())`.
-///
-/// 4. **Các trường hợp khác** (chỉ 1 bên thêm, cả 2 bên cùng xóa, v.v.) -> KHÔNG emit conflict.
-/// 5. Kết quả trả về đã sắp xếp deterministic theo `(node_id, field)` (tự đạt được nếu duyệt `BTreeSet<String>`).
-///
-/// Lưu ý: dùng `json_values_equal` để so sánh số (`1` == `1.0`), không dùng timestamp máy cục bộ,
-/// không dùng `.unwrap()` / `.expect()` / `panic!()`.
 pub fn detect_node_conflicts(
-    _ancestor: &BTreeMap<String, JsonValue>,
-    _local: &BTreeMap<String, JsonValue>,
-    _remote: &BTreeMap<String, JsonValue>,
-    _tab_id: Option<&str>,
+    ancestor: &BTreeMap<String, JsonValue>,
+    local: &BTreeMap<String, JsonValue>,
+    remote: &BTreeMap<String, JsonValue>,
+    tab_id: Option<&str>,
 ) -> Vec<NodeConflict> {
-    todo!("DRA-11: User implementation — 3-way CRDT node/field conflict detection")
+    // Dùng BTreeSet để kết quả luôn có thứ tự deterministic theo (node_id,field).
+    let node_ids: BTreeSet<&str> = ancestor 
+        .keys()
+        .chain(local.keys())
+        .chain(remote.keys())
+        .map(String::as_str)
+        .collect();
+
+    let mut conflicts = Vec::new();
+    let tab_owned = tab_id.map(str::to_string);
+
+    for node_id in node_ids {
+        match (ancestor.get(node_id),local.get(node_id),remote.get(node_id)) {
+            // 1. cả hai bên đều còn node -> So sánh từng file đã flatten so với ancestor.
+            (anc_opt, Some(l_node), Some(r_node)) => {
+                let a_fields = anc_opt.map(flatten_node_fields).unwrap_or_default();
+                let l_fields = flatten_node_fields(l_node);
+                let r_fields = flatten_node_fields(r_node);
+
+                let field_name: BTreeSet<&str> = a_fields
+                    .keys()
+                    .chain(l_fields.keys())
+                    .chain(r_fields.keys())
+                    .map(String::as_str)
+                    .collect();
+
+                let node_name = display_node_name(l_node,node_id);
+                for field in field_name {
+                    let a_val= a_fields.get(field);
+                    let l_val = l_fields.get(field);
+                    let r_val = r_fields.get(field);
+
+                    let local_changed = !opt_json_eq(a_val, l_val);
+                    let remote_changed = !opt_json_eq(a_val, r_val);
+                    // Chỉ báo conflic khi cả 2 cùng sửa 1 field sang 2 giá trị khác nhau (tránh báo giả)
+                    if local_changed && remote_changed && !opt_json_eq(l_val, r_val){
+                        conflicts.push(NodeConflict{
+                            id: make_conflict_id(tab_id, node_id, field),
+                            node_id: node_id.to_string(),
+                            node_name: node_name.clone(),
+                            field: field.to_string(),
+                            kind:ConflictKind::FieldModified,
+                            local_value: l_val.cloned(),
+                            remote_value: r_val.cloned(),
+                            tab_id:tab_owned.clone()
+                        });
+                    }
+                }
+            }
+
+            // 2. local sửa sao ancestor, nhưng remote đã xóa.
+            (Some(a_node),Some(l_node),None) if !json_values_equal(a_node, l_node) => {
+                conflicts.push(NodeConflict { 
+                    id: make_conflict_id(tab_id, node_id, "*"), node_id: node_id.to_string(),
+                    node_name: display_node_name(l_node, node_id), field: "*".to_string(),
+                    kind: ConflictKind::EditVsDelete,
+                    local_value: Some(l_node.clone()),
+                    remote_value: None,
+                    tab_id: tab_owned.clone()
+                });
+            }
+
+            (Some(a_node),None,Some(r_node)) if !json_values_equal(a_node, r_node) =>{
+                conflicts.push(NodeConflict { 
+                    id: make_conflict_id(tab_id, node_id, "*"),
+                    node_id: node_id.to_string(),
+                    node_name: display_node_name(r_node, node_id),
+                    field: "*".to_string(), 
+                    kind: ConflictKind::DeleteVsEdit, 
+                    local_value: None, 
+                    remote_value: Some(r_node.clone()), 
+                    tab_id: tab_owned.clone() 
+                });
+            }
+            // Các trường hợp còn lại (1 bên thêm, 2 bên cùng xóa, xóa không kèm sửa) đều tự merge sạch.
+            _ => {}
+        }
+    }
+    conflicts
 }
 
 fn json_to_loro_value(val: JsonValue) -> LoroValue {

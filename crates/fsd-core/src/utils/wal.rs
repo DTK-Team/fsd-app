@@ -1,5 +1,6 @@
 use std::fs::{self, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::io::{BufReader, Read, Write};
 
 use loro::LoroDoc;
 
@@ -87,53 +88,117 @@ pub fn truncate_wal_to_valid_prefix(wal_path: &Path, valid_bytes: u64) -> anyhow
     Ok(())
 }
 
-/// **[BẠN TỰ CODE — DRA-11 Mốc 1a]**
-///
 /// Ghi nối tiếp 1 frame delta vào cuối file `.wal` và ép `sync_all()` ngay lập tức (spec 2A).
-///
-/// ### Định dạng nhị phân bắt buộc (Little-Endian)
-/// `[WAL_MAGIC: 4B][WAL_VERSION: 1B][payload_len: u32 LE][crc32: u32 LE][payload: payload_len B]`
-///
-/// ### Yêu cầu chi tiết
-/// 1. Nếu `payload.is_empty()` thì trả `Ok(0)` (không ghi frame rỗng).
-/// 2. Ép kiểu độ dài sang `u32` và từ chối nếu vượt quá `MAX_WAL_FRAME_BYTES`.
-/// 3. Tính `crc = crc32_ieee(payload)`.
-/// 4. Đảm bảo thư mục cha tồn tại (`fs::create_dir_all`), kiểm tra `let existed = wal_path.exists()`.
-/// 5. Mở file ở chế độ `create(true).append(true)` (trên Unix đặt quyền `0o600` nếu tạo mới).
-/// 6. Ghi đủ header (`WAL_HEADER_LEN` byte) + `payload` bằng `write_all`.
-/// 7. Gọi `file.sync_all()?` để bảo đảm dữ liệu xuống đĩa trước khi IPC trả `Ok`.
-/// 8. Nếu `!existed`, gọi `crate::utils::save::sync_dir(parent)?` để bền vững mục thư mục.
-/// 9. Trả về tổng số byte đã ghi (`(WAL_HEADER_LEN + payload.len()) as u64`).
-///
-/// Lưu ý: không dùng `.unwrap()` / `.expect()` / `panic!()`.
-pub fn append_wal_frame_sync(_wal_path: &Path, _payload: &[u8]) -> anyhow::Result<u64> {
-    todo!("DRA-11: User implementation — append framed WAL record with CRC32 IEEE + sync_all")
+pub fn append_wal_frame_sync(wal_path: &Path, payload: &[u8]) -> anyhow::Result<u64> {
+    if payload.is_empty(){ return Ok(0);}
+
+    // Chặn frame vượt 16 Mib để đồng bộ với giới hạn chống OOM khi replay.
+    let payload_len = u32::try_from(payload.len())
+        .ok()
+        .filter(|&len| len <= MAX_WAL_FRAME_BYTES)
+        .ok_or_else(|| {
+            anyhow::anyhow!(
+                "WAL frame vượt giới hạn {} bytes (nhận {} bytes)",
+                MAX_WAL_FRAME_BYTES,
+                payload.len()
+            )
+        })?;
+
+    let crc = crc32_ieee(payload);
+    let mut header = [0u8; WAL_HEADER_LEN];
+    header[0..4].copy_from_slice(&WAL_MAGIC);
+    header[4] = WAL_VERSION;
+    header[5..9].copy_from_slice(&payload_len.to_le_bytes());
+    header[9..13].copy_from_slice(&crc.to_le_bytes());
+
+    let parent_dir = wal_path.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent_dir {
+        fs::create_dir_all(parent)?;
+    }
+
+    let existed = wal_path.exists();
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    if !existed{
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+
+    let mut file = options.open(wal_path)?;
+    file.write_all(&header)?;
+    file.write_all(payload)?;
+    file.sync_all()?;
+
+    // Chỉ cần fsync thư mục cha khi vừa tạo file WAL mới để bền vững directory entry
+    if !existed {
+        if let Some(parent) = parent_dir{
+            crate::utils::save::sync_dir(parent)?;
+        }
+    }
+
+    Ok((WAL_HEADER_LEN + payload.len()) as u64)
 }
 
-/// **[BẠN TỰ CODE — DRA-11 Mốc 1b]**
-///
 /// Đọc tuần tự toàn bộ các frame hợp lệ từ `wal_path` và import vào `doc`.
-///
-/// ### Yêu cầu chi tiết
-/// 1. Nếu `!wal_path.is_file()` thì trả `Ok(WalReplayReport::default())`.
-/// 2. Mở file đọc (dùng `std::io::BufReader`), kiểm tra tổng kích thước `file_len`.
-///    Nếu `file_len == 0` thì trả `Ok(WalReplayReport::default())`.
-/// 3. Lặp theo vị trí `offset`:
-///    - Nếu `offset == file_len`: hết file sạch -> thoát vòng lặp (`truncated = false`).
-///    - Nếu `file_len - offset < WAL_HEADER_LEN as u64`: frame cuối bị cắt cụt -> đặt `truncated = true`, thoát vòng lặp.
-///    - Đọc đúng `WAL_HEADER_LEN` byte header; tách `magic`, `version`, `payload_len` (u32 LE), `stored_crc` (u32 LE).
-///    - Nếu `magic != WAL_MAGIC || version != WAL_VERSION`: đặt `truncated = true`, thoát vòng lặp.
-///    - Nếu `payload_len == 0 || payload_len > MAX_WAL_FRAME_BYTES`: đặt `truncated = true`, thoát vòng lặp (CHẶN cấp phát RAM lớn!).
-///    - Nếu `u64::from(payload_len) > file_len - offset - WAL_HEADER_LEN as u64`: payload bị cắt cụt -> đặt `truncated = true`, thoát vòng lặp.
-///    - Cấp phát `vec![0u8; payload_len as usize]` và `read_exact`.
-///    - Nếu `crc32_ieee(&payload) != stored_crc`: payload bị lật bit -> đặt `truncated = true`, thoát vòng lặp.
-///    - Gọi `doc.import(&payload)`: nếu `Err(_)` -> đặt `truncated = true`, thoát vòng lặp.
-///    - Nếu thành công: `offset += WAL_HEADER_LEN as u64 + u64::from(payload_len)`, `report.valid_bytes = offset`, `report.frames_replayed += 1`.
-/// 4. Trả về `Ok(report)` — tuyệt đối giữ nguyên mọi frame hợp lệ đã đọc được trước chỗ hỏng.
-///
-/// Lưu ý: không dùng `.unwrap()` / `.expect()` / `panic!()`.
-pub fn replay_wal_frames(_wal_path: &Path, _doc: &LoroDoc) -> anyhow::Result<WalReplayReport> {
-    todo!("DRA-11: User implementation — replay framed WAL records with CRC32 & OOM guard")
+pub fn replay_wal_frames(wal_path: &Path, doc: &LoroDoc) -> anyhow::Result<WalReplayReport> {
+    if !wal_path.is_file(){
+        return Ok(WalReplayReport::default());
+    }
+
+    let file = fs::File::open(wal_path)?;
+    let file_len = file.metadata()?.len();
+    if file_len == 0 {
+        return Ok(WalReplayReport::default());
+    }
+
+    let mut reader = BufReader::new(file);
+    let mut report = WalReplayReport::default();
+    let mut offset:u64 = 0;
+
+    while offset < file_len {
+        let remaining = file_len - offset;
+        if remaining < WAL_HEADER_LEN as u64 {
+            report.truncated = true;
+            break;
+        }
+
+        let mut header = [0u8; WAL_HEADER_LEN];
+        if reader.read_exact(&mut header).is_err() {
+            report.truncated = true;
+            break;
+        }
+
+        let magic = &header[0..4];
+        let version = header[4];
+        let payload_len = u32::from_le_bytes([header[5],header[6],header[7],header[8]]);
+        let stored_crc = u32::from_le_bytes([header[9],header[10],header[11],header[12]]);
+
+        let header_invalid = magic != WAL_MAGIC || version != WAL_VERSION || payload_len == 0 || payload_len > MAX_WAL_FRAME_BYTES;
+        // Chặn OOM trước khi cấp phát Vec dựa trên payload_len trong header bị lỗi/giả mạo.
+        let payload_truncated = u64::from(payload_len) > remaining - WAL_HEADER_LEN as u64;
+        if header_invalid || payload_truncated {
+            report.truncated = true;
+            break;
+        }
+
+        let mut payload = vec![0u8; payload_len as usize];
+        if reader.read_exact(&mut payload).is_err() {
+            report.truncated = true;
+            break;
+        }
+
+        if crc32_ieee(&payload) != stored_crc || doc.import(&payload).is_err() {
+            report.truncated = true;
+            break;
+        }
+
+        offset += WAL_HEADER_LEN as u64 + u64::from(payload_len);
+        report.valid_bytes = offset;
+        report.frames_replayed += 1;
+    }
+
+    Ok(report)
 }
 
 #[cfg(test)]
