@@ -1,7 +1,15 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { AlertTriangle, WifiOff, X } from "lucide-vue-next";
 import { toast } from "vue-sonner";
-import type { BoardAccessRole, BoardMeta, EphemeralPayload } from "@drawteam/contract";
+import type {
+  BoardAccessRole,
+  BoardMeta,
+  ConflictResolutionEntry,
+  EphemeralPayload,
+  NodeConflict,
+  StorageWarning,
+} from "@drawteam/contract";
 import type { BackendAdapter, RoomPeerPresence } from "../adapters/backendAdapter";
 import {
   extractFsdFileName,
@@ -25,6 +33,7 @@ import LayersPanel from "../components/layout/LayersPanel.vue";
 import RightSidebar from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
 import ShareBoardModal from "../components/dialogs/ShareBoardModal.vue";
+import MergeDiffModal from "../components/dialogs/MergeDiffModal.vue";
 
 const props = defineProps<{
   adapter: BackendAdapter;
@@ -782,9 +791,125 @@ async function bindFsdSync(boardId: string): Promise<void> {
   }
 }
 
+const mergeConflicts = ref<NodeConflict[]>([]);
+const resolvingConflicts = ref(false);
+const conflictError = ref<string | null>(null);
+const storageWarnings = ref<StorageWarning[]>([]);
+let unsubscribeConflicts: (() => void) | null = null;
+let unsubscribeWarnings: (() => void) | null = null;
+let conflictsBindToken = 0;
+
+const isOfflineShared = computed(
+  () => roomIsShared.value && !roomPeers.value.some((p) => p.peerId !== "local" && p.online)
+);
+
+const boardWarnings = computed(() =>
+  storageWarnings.value.filter(
+    (w) => w.boardId === activeBoardId.value || w.boardId === props.board.id
+  )
+);
+
+// Khóa thao tác chỉnh sửa trên canvas và sidebar khi modal Diff View đang mở (spec 4A).
+const effectiveCanEdit = computed(() => canEdit.value && mergeConflicts.value.length === 0);
+
+async function bindMergeConflicts(boardId: string): Promise<void> {
+  const token = ++conflictsBindToken;
+  unsubscribeConflicts?.();
+  unsubscribeConflicts = null;
+  conflictError.value = null;
+  if (props.adapter.getMergeConflicts) {
+    try {
+      const existing = await props.adapter.getMergeConflicts(boardId);
+      if (token === conflictsBindToken) {
+        mergeConflicts.value = existing;
+      }
+    } catch {
+      // Không chặn mở editor nếu không đọc được danh sách conflict.
+    }
+  } else {
+    mergeConflicts.value = [];
+  }
+  if (!props.adapter.subscribeMergeConflicts) return;
+  try {
+    const unsub = await props.adapter.subscribeMergeConflicts(boardId, (conflicts) => {
+      mergeConflicts.value = conflicts;
+      if (conflicts.length === 0) {
+        conflictError.value = null;
+      }
+    });
+    if (token !== conflictsBindToken) {
+      unsub();
+      return;
+    }
+    unsubscribeConflicts = unsub;
+  } catch {
+    // Không chặn mở editor nếu không đăng ký được listener conflict.
+  }
+}
+
+async function bindStorageWarnings(): Promise<void> {
+  unsubscribeWarnings?.();
+  unsubscribeWarnings = null;
+  if (props.adapter.getStorageWarnings) {
+    try {
+      storageWarnings.value = await props.adapter.getStorageWarnings();
+    } catch {
+      // Không chặn mở editor.
+    }
+  }
+  if (!props.adapter.subscribeStorageWarnings) return;
+  try {
+    unsubscribeWarnings = await props.adapter.subscribeStorageWarnings((warnings) => {
+      storageWarnings.value = warnings;
+    });
+  } catch {
+    // Không chặn mở editor.
+  }
+}
+
+async function handleResolveConflicts(choices: ConflictResolutionEntry[]): Promise<void> {
+  if (!props.adapter.resolveMergeConflicts || resolvingConflicts.value) return;
+  resolvingConflicts.value = true;
+  conflictError.value = null;
+  try {
+    await props.adapter.resolveMergeConflicts(activeBoardId.value, choices);
+    mergeConflicts.value = [];
+    toast.success("Đã áp dụng lựa chọn hợp nhất.");
+  } catch (err: unknown) {
+    conflictError.value =
+      typeof err === "string"
+        ? err
+        : err instanceof Error
+          ? err.message
+          : "Không thể giải quyết xung đột.";
+  } finally {
+    resolvingConflicts.value = false;
+  }
+}
+
+async function handleAutoMergeAllConflicts(): Promise<void> {
+  if (!props.adapter.resolveMergeConflicts || resolvingConflicts.value) return;
+  const firstId = mergeConflicts.value[0]?.id ?? "all";
+  await handleResolveConflicts([{ conflictId: firstId, choice: "auto_merge_all" }]);
+}
+
+async function handleDismissBoardWarning(warning: StorageWarning): Promise<void> {
+  storageWarnings.value = storageWarnings.value.filter(
+    (w) => !(w.boardId === warning.boardId && w.kind === warning.kind)
+  );
+  if (props.adapter.dismissStorageWarning) {
+    try {
+      await props.adapter.dismissStorageWarning(warning.boardId, warning.kind);
+    } catch {
+      // Đã ẩn tạm trên UI.
+    }
+  }
+}
+
 watch(activeBoardId, (nextId) => {
   void bindEphemeralCursors(nextId);
   void bindFsdSync(nextId);
+  void bindMergeConflicts(nextId);
 });
 
 watch(
@@ -810,10 +935,13 @@ onMounted(() => {
   void syncBoardAccessOnOpen(props.board.id);
   void bindEphemeralCursors(activeBoardId.value);
   void bindFsdSync(activeBoardId.value);
+  void bindMergeConflicts(activeBoardId.value);
+  void bindStorageWarnings();
 });
 
 onBeforeUnmount(() => {
   fsdSyncBindToken += 1;
+  conflictsBindToken += 1;
   void props.adapter.setRoomActive?.(props.board.id, false).catch(() => undefined);
   window.removeEventListener("keydown", onKeyDown);
   window.removeEventListener("resize", invalidateViewportRect);
@@ -828,6 +956,10 @@ onBeforeUnmount(() => {
   unsubscribeRoomState = null;
   unsubscribeFsdSync?.();
   unsubscribeFsdSync = null;
+  unsubscribeConflicts?.();
+  unsubscribeConflicts = null;
+  unsubscribeWarnings?.();
+  unsubscribeWarnings = null;
 });
 
 defineExpose({ save: handleSave, saveAs: handleSaveAs });
@@ -840,8 +972,8 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       :dirty="activeTab?.dirty"
       :left-collapsed="leftCollapsed"
       :right-collapsed="rightCollapsed"
-      :can-edit="canEdit"
-      :renamable="canEdit"
+      :can-edit="effectiveCanEdit"
+      :renamable="effectiveCanEdit"
       :is-shared="roomIsShared"
       :collaborators="collaborators"
       @go-home="emit('go-home')"
@@ -852,8 +984,44 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       @rename="handleRenameBoard"
     />
 
+    <div
+      v-if="isOfflineShared"
+      class="flex items-center justify-center gap-2 border-b border-amber-200 bg-amber-50 px-4 py-1.5 text-xs font-medium text-amber-800"
+      role="status"
+    >
+      <WifiOff class="h-3.5 w-3.5 shrink-0" />
+      <span>Đang offline — thay đổi sẽ tự merge khi có mạng lại</span>
+    </div>
+
+    <div
+      v-for="warning in boardWarnings"
+      :key="`${warning.boardId}:${warning.kind}`"
+      class="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/90 px-4 py-1.5 text-xs text-amber-900"
+      role="status"
+    >
+      <div class="flex min-w-0 items-center gap-2">
+        <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-amber-700" />
+        <span class="truncate">{{ warning.message }}</span>
+        <span v-if="warning.detail" class="hidden truncate text-[11px] text-amber-700 sm:inline">
+          ({{ warning.detail }})
+        </span>
+      </div>
+      <button
+        type="button"
+        class="rounded p-0.5 text-amber-800 hover:bg-amber-100"
+        aria-label="Đóng cảnh báo"
+        @click="handleDismissBoardWarning(warning)"
+      >
+        <X class="h-3.5 w-3.5" />
+      </button>
+    </div>
+
     <div class="flex min-h-0 flex-1 overflow-hidden">
-      <LeftSidebar :collapsed="leftCollapsed" :can-edit="canEdit" @add-block="handleAddBlock" />
+      <LeftSidebar
+        :collapsed="leftCollapsed"
+        :can-edit="effectiveCanEdit"
+        @add-block="handleAddBlock"
+      />
 
       <main
         class="flex min-w-0 flex-1 flex-col overflow-hidden bg-[var(--bg-canvas)]"
@@ -867,7 +1035,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
             :adapter="sheetAdapter"
             :board-id="activeBoardId"
             :view-key="sheetKey"
-            :can-edit="canEdit"
+            :can-edit="effectiveCanEdit"
             @selection-change="selectedIds = $event"
           />
           <div
@@ -910,7 +1078,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
           :adapter="adapter"
           :board-id="activeBoardId"
           :active-id="activeSheetId"
-          :can-edit="canEdit"
+          :can-edit="effectiveCanEdit"
           @select="handleSelectSheet"
         />
       </main>
@@ -928,7 +1096,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
             :key="sheetKey"
             :layers="canvas.layers"
             :selected-ids="selectedIds"
-            :can-edit="canEdit"
+            :can-edit="effectiveCanEdit"
             @select="canvas.selectLayer"
             @set-flags="canvas.setLayerFlags"
             @move="canvas.moveLayer"
@@ -939,7 +1107,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
           :adapter="sheetAdapter"
           :board-id="activeBoardId"
           :selected-ids="selectedIds"
-          :can-edit="canEdit"
+          :can-edit="effectiveCanEdit"
         />
       </RightSidebar>
     </div>
@@ -962,6 +1130,16 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       @stop-sharing="handleStopSharing"
       @copied="toast.success('Đã sao chép mã mời P2P.')"
       @clear-error="shareError = null"
+    />
+
+    <MergeDiffModal
+      :open="mergeConflicts.length > 0"
+      :conflicts="mergeConflicts"
+      :can-edit="canEdit"
+      :resolving="resolvingConflicts"
+      :error="conflictError"
+      @resolve="handleResolveConflicts"
+      @auto-merge-all="handleAutoMergeAllConflicts"
     />
   </div>
 </template>

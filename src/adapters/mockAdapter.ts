@@ -6,10 +6,14 @@ import {
   type BoardDelta,
   type BoardMeta,
   type BoardSnapshot,
+  type ConflictResolutionEntry,
   type EphemeralPayload,
+  type NodeConflict,
   type OpenFsdResult,
   type ShapeNode,
   type ShapeTransform,
+  type StorageWarning,
+  type StorageWarningKind,
 } from "@drawteam/contract";
 import type {
   BackendAdapter,
@@ -416,5 +420,35 @@ export class MockAdapter implements BackendAdapter {
     this.roomStates.set(boardId, updated);
     this.emitRoomState(boardId, updated);
     return updated;
+  }
+
+  async subscribeMergeConflicts(): Promise<Unsubscribe> {
+    return () => {};
+  }
+
+  async subscribeStorageWarnings(): Promise<Unsubscribe> {
+    return () => {};
+  }
+
+  async getMergeConflicts(): Promise<NodeConflict[]> {
+    return [];
+  }
+
+  async resolveMergeConflicts(
+    _boardId: string,
+    _choices: ConflictResolutionEntry[]
+  ): Promise<number> {
+    return 0;
+  }
+
+  async getStorageWarnings(): Promise<StorageWarning[]> {
+    return [];
+  }
+
+  async dismissStorageWarning(
+    _boardId: string,
+    _kind: StorageWarningKind
+  ): Promise<boolean> {
+    return true;
   }
 }

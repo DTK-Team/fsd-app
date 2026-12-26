@@ -6,15 +6,19 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use fsd_contract::{
     BoardAccessRole, BoardDocument, BoardMeta, BoardSnapshot, ContractError, OpenFsdResult,
-    CURRENT_SCHEMA_VERSION,
+    StorageWarning, StorageWarningKind, CURRENT_SCHEMA_VERSION,
 };
+use fsd_core::core::json_values_equal;
 use fsd_core::utils::fsd_archive::{
     collect_referenced_assets, extract_fsd_zip_staged, write_fsd_zip_atomic, ArchiveError,
     ImportError,
 };
-use fsd_core::utils::save_doc_to_disk;
-use fsd_core::utils::{log_error, log_warn};
-use loro::{LoroDoc, LoroValue};
+use fsd_core::utils::{
+    append_wal_frame_sync, load_loro_doc_with_recovery, log_error, log_warn,
+    recover_interrupted_asset_swap, save_doc_to_disk, save_doc_to_disk_sync, should_compact_wal,
+    wal_path_for, write_bytes_atomic_durable, LoadSource,
+};
+use loro::{Container, ExportMode, LoroDoc, LoroMap, LoroValue, ValueOrContainer};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use tauri::{Emitter, Manager};
@@ -198,6 +202,8 @@ pub struct StoredBoardRecord {
     pub document: BoardDocument,
     pub board_dir: PathBuf,
     pub doc: LoroDoc,
+    pub dirty_offline: bool,
+    pub wal_frames: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -207,6 +213,7 @@ pub struct AppState {
     pub persist_versions: Arc<std::sync::Mutex<HashMap<String, u64>>>,
     pub linked_paths: Arc<RwLock<HashMap<String, LinkedFsdEntry>>>,
     pub sync_versions: Arc<std::sync::Mutex<HashMap<String, u64>>>,
+    pub warnings: Arc<std::sync::Mutex<Vec<StorageWarning>>>,
 }
 
 fn diff_nodes(
@@ -246,6 +253,85 @@ impl AppState {
             persist_versions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             linked_paths: Arc::new(RwLock::new(linked_paths)),
             sync_versions: Arc::new(std::sync::Mutex::new(HashMap::new())),
+            warnings: Arc::new(std::sync::Mutex::new(Vec::new())),
+        }
+    }
+
+    pub fn record_warning(&self, warning: StorageWarning) {
+        let mut guard = self.warnings.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(existing) = guard
+            .iter_mut()
+            .find(|w| w.board_id == warning.board_id && w.kind == warning.kind)
+        {
+            *existing = warning;
+        } else {
+            guard.push(warning);
+        }
+    }
+
+    pub fn get_storage_warnings(&self) -> Vec<StorageWarning> {
+        self.warnings
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    pub fn dismiss_storage_warning(&self, board_id: &str, kind: StorageWarningKind) -> bool {
+        let mut guard = self.warnings.lock().unwrap_or_else(|e| e.into_inner());
+        let before = guard.len();
+        guard.retain(|w| !(w.board_id == board_id && w.kind == kind));
+        guard.len() < before
+    }
+
+    pub async fn mark_board_dirty_offline(&self, board_id: &str, dirty: bool) {
+        if validate_board_id(board_id).is_err() {
+            return;
+        }
+        let mut guard = self.boards.write().await;
+        if let Some(record) = guard.get_mut(board_id) {
+            record.dirty_offline = dirty;
+        }
+    }
+
+    pub async fn get_local_loro_snapshot(&self, board_id: &str) -> Option<(LoroDoc, bool)> {
+        if validate_board_id(board_id).is_err() {
+            return None;
+        }
+        let guard = self.boards.read().await;
+        guard
+            .get(board_id)
+            .map(|r| (r.doc.clone(), r.dirty_offline))
+    }
+
+    pub fn flush_all_sync(&self) {
+        let snapshot: Vec<(String, PathBuf, BoardMeta, BoardDocument, LoroDoc)> =
+            match self.boards.try_read() {
+                Ok(guard) => guard
+                    .iter()
+                    .map(|(id, r)| {
+                        (
+                            id.clone(),
+                            r.board_dir.clone(),
+                            r.meta.clone(),
+                            r.document.clone(),
+                            r.doc.clone(),
+                        )
+                    })
+                    .collect(),
+                Err(_) => return,
+            };
+        for (board_id, board_dir, meta, document, doc) in snapshot {
+            if let Err(err) = persist_board_files(&board_dir, &meta, &document) {
+                log_error(&format!("[exit] lưu JSON thất bại ({board_id}): {err}"));
+            }
+            if let Err(err) = sync_loro_from_document(&doc, &document) {
+                log_error(&format!("[exit] sync Loro thất bại ({board_id}): {err}"));
+                continue;
+            }
+            let loro_path = board_dir.join("document.loro");
+            if let Err(err) = save_doc_to_disk_sync(&doc, &loro_path) {
+                log_error(&format!("[exit] compact Loro thất bại ({board_id}): {err}"));
+            }
         }
     }
 
@@ -672,6 +758,8 @@ impl AppState {
         persist_board_files(&board_dir, &meta, &document)?;
         let doc = LoroDoc::new();
         sync_loro_from_document(&doc, &document)?;
+        let loro_path = board_dir.join("document.loro");
+        save_doc_to_disk_sync(&doc, &loro_path).map_err(|e| e.to_string())?;
         let mut guard = self.boards.write().await;
         guard.insert(
             meta.id.clone(),
@@ -680,6 +768,8 @@ impl AppState {
                 document,
                 board_dir: board_dir.clone(),
                 doc,
+                dirty_offline: false,
+                wal_frames: 0,
             },
         );
         Ok(board_dir)
@@ -694,6 +784,14 @@ impl AppState {
         let (delta, board_dir, meta, doc, next_doc) = {
             let mut guard = self.boards.write().await;
             let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+            // Bảo vệ spec 5A: nếu board đang có chỉnh sửa offline chưa merge lên FSDCore,
+            // cấm ghi đè mù `record.document = document.clone()`.
+            if record.dirty_offline {
+                log_warn(&format!(
+                    "[fsd] bỏ qua apply_remote_document ({board_id}) vì đang có chỉnh sửa offline chưa đồng bộ"
+                ));
+                return Ok(None);
+            }
             if document.tabs.is_none() {
                 document.tabs = record.document.tabs.clone();
             }
@@ -705,6 +803,7 @@ impl AppState {
             };
             record.document = document.clone();
             record.meta.updated_at = now_iso_utc();
+            let _ = sync_loro_from_document(&record.doc, &record.document);
             (
                 delta,
                 record.board_dir.clone(),
@@ -732,26 +831,61 @@ impl AppState {
                 if !path.is_dir() {
                     continue;
                 }
+                let folder_name = path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .unwrap_or("")
+                    .to_string();
                 let manifest_path = path.join("manifest.json");
                 if manifest_path.is_file() {
-                    if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
-                        if let Ok(mut meta) = serde_json::from_str::<BoardMeta>(&raw) {
-                            resolve_legacy_meta_timestamps(&path, &mut meta);
-                            if !metas.iter().any(|existing| existing.id == meta.id) {
-                                metas.push(meta);
+                    match std::fs::read_to_string(&manifest_path) {
+                        Ok(raw) => match serde_json::from_str::<BoardMeta>(&raw) {
+                            Ok(mut meta) => {
+                                resolve_legacy_meta_timestamps(&path, &mut meta);
+                                if !metas.iter().any(|existing| existing.id == meta.id) {
+                                    metas.push(meta);
+                                }
                             }
+                            Err(err) => {
+                                log_warn(&format!(
+                                    "[fsd] manifest.json lỗi ({folder_name}): {err}"
+                                ));
+                                self.record_warning(StorageWarning {
+                                    board_id: folder_name,
+                                    kind: StorageWarningKind::ManifestCorrupt,
+                                    message: "Tệp thông tin bảng bị lỗi định dạng, đã tạm bỏ qua để giữ an toàn dữ liệu.".to_string(),
+                                    detail: Some(err.to_string()),
+                                });
+                            }
+                        },
+                        Err(err) => {
+                            log_warn(&format!(
+                                "[fsd] không đọc được manifest.json ({folder_name}): {err}"
+                            ));
+                            self.record_warning(StorageWarning {
+                                board_id: folder_name,
+                                kind: StorageWarningKind::ManifestCorrupt,
+                                message: "Không đọc được tệp thông tin bảng, đã tạm bỏ qua.".to_string(),
+                                detail: Some(err.to_string()),
+                            });
                         }
                     }
                     continue;
                 }
                 let loro_path = path.join("document.loro");
-                if loro_path.is_file() {
+                if loro_path.is_file() || fsd_core::utils::backup_path_for(&loro_path).is_file() {
                     if let Some(board_id) = path.file_name().and_then(|n| n.to_str()) {
                         if validate_board_id(board_id).is_ok()
                             && !metas.iter().any(|existing| existing.id == board_id)
                         {
-                            if let Some((_doc, document)) = try_load_document_from_loro(&loro_path) {
-                                let mut meta = build_default_board_record(&self.data_root, board_id).meta;
+                            if let Ok(Some((_doc, document, warnings))) =
+                                try_load_document_from_loro_with_recovery(&loro_path, board_id)
+                            {
+                                for warning in warnings {
+                                    self.record_warning(warning);
+                                }
+                                let mut meta =
+                                    build_default_board_record(&self.data_root, board_id).meta;
                                 if let Some(mtime) = latest_board_mtime_iso(&path) {
                                     meta.created_at = mtime.clone();
                                     meta.updated_at = mtime;
@@ -830,12 +964,26 @@ impl AppState {
         board_id: &str,
     ) -> Result<&'a mut StoredBoardRecord, String> {
         if !guard.contains_key(board_id) {
-            let record = match load_board_record_from_disk(&self.data_root, board_id)? {
-                Some(loaded) => loaded,
-                None => {
+            let record = match load_board_record_from_disk(&self.data_root, board_id) {
+                Ok((Some(loaded), warnings)) => {
+                    for warning in warnings {
+                        self.record_warning(warning);
+                    }
+                    loaded
+                }
+                Ok((None, warnings)) => {
+                    for warning in warnings {
+                        self.record_warning(warning);
+                    }
                     let created = build_default_board_record(&self.data_root, board_id);
                     persist_board_files(&created.board_dir, &created.meta, &created.document)?;
                     created
+                }
+                Err((err, warnings)) => {
+                    for warning in warnings {
+                        self.record_warning(warning);
+                    }
+                    return Err(err);
                 }
             };
             guard.insert(board_id.to_string(), record);
@@ -950,6 +1098,8 @@ impl AppState {
         if has_changes {
             record.meta.updated_at = now_iso_utc();
             snapshot.meta.updated_at = record.meta.updated_at.clone();
+            record.dirty_offline = true;
+            commit_record_wal_sync(record)?;
         }
         let persist_args = has_changes.then(|| {
             (
@@ -982,11 +1132,38 @@ impl AppState {
         if has_changes {
             record.meta.updated_at = now_iso_utc();
             snapshot.meta.updated_at = record.meta.updated_at.clone();
-            let _ = sync_loro_from_document(&record.doc, &record.document);
+            record.dirty_offline = true;
+            commit_record_wal_sync(record)?;
         }
 
         Ok((snapshot, delta))
     }
+}
+
+fn commit_record_wal_sync(record: &mut StoredBoardRecord) -> Result<(), String> {
+    let before_vv = record.doc.oplog_vv();
+    sync_loro_from_document(&record.doc, &record.document)?;
+    let delta_bytes = record
+        .doc
+        .export(ExportMode::updates(&before_vv))
+        .map_err(|e| e.to_string())?;
+    if delta_bytes.is_empty() {
+        return Ok(());
+    }
+    let loro_path = record.board_dir.join("document.loro");
+    let wal_path = wal_path_for(&loro_path);
+    if !loro_path.is_file() {
+        save_doc_to_disk_sync(&record.doc, &loro_path).map_err(|e| e.to_string())?;
+        record.wal_frames = 0;
+        return Ok(());
+    }
+    append_wal_frame_sync(&wal_path, &delta_bytes).map_err(|e| e.to_string())?;
+    record.wal_frames += 1;
+    if should_compact_wal(&wal_path, record.wal_frames) {
+        save_doc_to_disk_sync(&record.doc, &loro_path).map_err(|e| e.to_string())?;
+        record.wal_frames = 0;
+    }
+    Ok(())
 }
 
 fn apply_command_to_record(
@@ -1286,6 +1463,8 @@ fn build_default_board_record(data_root: &Path, board_id: &str) -> StoredBoardRe
         document,
         board_dir,
         doc,
+        dirty_offline: false,
+        wal_frames: 0,
     }
 }
 
@@ -1293,7 +1472,11 @@ fn validate_board_id(board_id: &str) -> Result<(), String> {
     if board_id.trim().is_empty() {
         return Err("board_id không được rỗng".to_string());
     }
-    if board_id.contains('/') || board_id.contains('\\') || board_id.contains("..") {
+    if board_id.contains('/')
+        || board_id.contains('\\')
+        || board_id.contains("..")
+        || board_id.contains('\0')
+    {
         return Err("board_id không hợp lệ".to_string());
     }
     Ok(())
@@ -1312,29 +1495,8 @@ fn normalize_board_title(raw: &str) -> Result<String, String> {
     Ok(base_title.to_string())
 }
 
-static ATOMIC_WRITE_TMP_SEQ: std::sync::atomic::AtomicU64 =
-    std::sync::atomic::AtomicU64::new(1);
-
 fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    }
-    let pid = std::process::id();
-    let seq = ATOMIC_WRITE_TMP_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let tmp_name = path
-        .file_name()
-        .map(|name| format!("{}.{pid}.{seq}.tmp", name.to_string_lossy()))
-        .unwrap_or_else(|| format!("file.{pid}.{seq}.tmp"));
-    let tmp_path = path.with_file_name(tmp_name);
-    if let Err(err) = fs::write(&tmp_path, content) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err.to_string());
-    }
-    if let Err(err) = fs::rename(&tmp_path, path) {
-        let _ = fs::remove_file(&tmp_path);
-        return Err(err.to_string());
-    }
-    Ok(())
+    write_bytes_atomic_durable(path, content.as_bytes(), false).map_err(|e| e.to_string())
 }
 
 fn persist_manifest(board_dir: &Path, meta: &BoardMeta) -> Result<(), String> {
@@ -1352,73 +1514,298 @@ fn persist_board_files(
     write_file_atomic(&board_dir.join("document.json"), &doc_json)
 }
 
-fn try_load_document_from_loro(loro_path: &Path) -> Option<(LoroDoc, BoardDocument)> {
-    let bytes = fs::read(loro_path).ok()?;
-    let doc = LoroDoc::new();
-    doc.import(&bytes).ok()?;
-    let deep = doc.get_map("document").get_deep_value();
-    let val = serde_json::to_value(deep).ok()?;
-    let payload = val.get("payload")?.clone();
+fn read_document_from_loro_doc(doc: &LoroDoc) -> Option<(BoardDocument, bool)> {
+    // 1. Ưu tiên schema mergeable dùng chung với FSDCore (`nodes`, `snapshots`, `meta`)
+    let nodes_map = doc.get_map("nodes");
+    let mut nodes: Vec<fsd_contract::ShapeNode> = Vec::new();
+    let nodes_has_entries = !nodes_map.is_empty();
+    if nodes_has_entries {
+        let deep = nodes_map.get_deep_value();
+        if let Ok(serde_json::Value::Object(map)) = serde_json::to_value(deep) {
+            for (_id, val) in map {
+                if let Ok(node) = serde_json::from_value::<fsd_contract::ShapeNode>(val) {
+                    nodes.push(node);
+                }
+            }
+        }
+        nodes.sort_by(|a, b| a.z_index.cmp(&b.z_index).then_with(|| a.id.cmp(&b.id)));
+    }
+
+    let snaps_map = doc.get_map("snapshots");
+    let mut snapshots: Vec<fsd_contract::DocumentSnapshot> = Vec::new();
+    let snaps_has_entries = !snaps_map.is_empty();
+    if snaps_has_entries {
+        let deep = snaps_map.get_deep_value();
+        if let Ok(serde_json::Value::Object(map)) = serde_json::to_value(deep) {
+            for (_id, val) in map {
+                if let Ok(snap) = serde_json::from_value::<fsd_contract::DocumentSnapshot>(val) {
+                    snapshots.push(snap);
+                }
+            }
+        }
+        snapshots.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+    }
+
+    let meta_map = doc.get_map("meta");
+    let active_tab_id = meta_map
+        .get("activeTabId")
+        .and_then(|v| v.as_value().and_then(|lv| lv.as_string()).map(|s| s.as_str().to_string()))
+        .filter(|s| !s.is_empty());
+    let tabs = meta_map
+        .get("tabsMeta")
+        .and_then(|v| v.as_value().cloned())
+        .and_then(|lv| serde_json::to_value(lv).ok())
+        .and_then(|val| serde_json::from_value::<Vec<fsd_contract::TabFile>>(val).ok());
+
+    if nodes_has_entries || snaps_has_entries || active_tab_id.is_some() || tabs.is_some() {
+        return Some((
+            BoardDocument {
+                nodes,
+                snapshots,
+                tabs,
+                active_tab_id,
+            },
+            false,
+        ));
+    }
+
+    // 2. Fallback đọc schema cũ (`document.payload`) để migrate không mất dữ liệu
+    let legacy_deep = doc.get_map("document").get_deep_value();
+    let legacy_val = serde_json::to_value(legacy_deep).ok()?;
+    let payload = legacy_val.get("payload")?.clone();
     let document: BoardDocument = serde_json::from_value(payload).ok()?;
-    Some((doc, document))
+    Some((document, true))
+}
+
+fn recovery_warnings_for_board(
+    board_id: &str,
+    recovered: &fsd_core::utils::RecoveredLoroDoc,
+) -> Vec<StorageWarning> {
+    let mut warnings = Vec::new();
+    if recovered.source == LoadSource::Backup {
+        warnings.push(StorageWarning {
+            board_id: board_id.to_string(),
+            kind: StorageWarningKind::RecoveredFromBackup,
+            message: "Tệp chính bị lỗi, bảng đã được khôi phục từ bản dự phòng (.bak).".to_string(),
+            detail: None,
+        });
+    }
+    if recovered.wal_frames_replayed > 0 {
+        warnings.push(StorageWarning {
+            board_id: board_id.to_string(),
+            kind: StorageWarningKind::RecoveredFromWal,
+            message: format!(
+                "Đã khôi phục {} thay đổi chưa kịp lưu từ nhật ký an toàn (WAL).",
+                recovered.wal_frames_replayed
+            ),
+            detail: None,
+        });
+    }
+    if recovered.wal_truncated {
+        warnings.push(StorageWarning {
+            board_id: board_id.to_string(),
+            kind: StorageWarningKind::WalTruncated,
+            message: "Phần cuối nhật ký WAL bị cắt do tắt đột ngột; đã giữ lại toàn bộ dữ liệu hợp lệ trước đó.".to_string(),
+            detail: None,
+        });
+    }
+    if !recovered.quarantined_paths.is_empty() {
+        let names = recovered
+            .quarantined_paths
+            .iter()
+            .filter_map(|p| p.file_name().and_then(|n| n.to_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        warnings.push(StorageWarning {
+            board_id: board_id.to_string(),
+            kind: StorageWarningKind::CorruptQuarantined,
+            message: "Đã cách ly tệp bị hỏng để tránh ghi đè mất dữ liệu.".to_string(),
+            detail: Some(names),
+        });
+    }
+    warnings
+}
+
+fn try_load_document_from_loro_with_recovery(
+    loro_path: &Path,
+    board_id: &str,
+) -> Result<Option<(LoroDoc, BoardDocument, Vec<StorageWarning>)>, String> {
+    let recovered = load_loro_doc_with_recovery(loro_path).map_err(|e| e.to_string())?;
+    let warnings = recovery_warnings_for_board(board_id, &recovered);
+    if recovered.source == LoadSource::Empty && recovered.wal_frames_replayed == 0 {
+        return Ok(None);
+    }
+    let Some((document, is_legacy)) = read_document_from_loro_doc(&recovered.doc) else {
+        return Ok(None);
+    };
+    if is_legacy {
+        let _ = sync_loro_from_document(&recovered.doc, &document);
+    }
+    if recovered.needs_compaction || is_legacy {
+        let _ = save_doc_to_disk_sync(&recovered.doc, loro_path);
+    }
+    Ok(Some((recovered.doc, document, warnings)))
 }
 
 fn load_board_record_from_disk(
     data_root: &Path,
     board_id: &str,
-) -> Result<Option<StoredBoardRecord>, String> {
-    validate_board_id(board_id)?;
+) -> Result<(Option<StoredBoardRecord>, Vec<StorageWarning>), (String, Vec<StorageWarning>)> {
+    if let Err(err) = validate_board_id(board_id) {
+        return Err((err, Vec::new()));
+    }
     let board_dir = data_root.join("boards").join(board_id);
     let manifest_path = board_dir.join("manifest.json");
     let document_path = board_dir.join("document.json");
     let loro_path = board_dir.join("document.loro");
+    let bak_path = fsd_core::utils::backup_path_for(&loro_path);
+    let wal_path = fsd_core::utils::wal_path_for(&loro_path);
+    let mut warnings = Vec::new();
 
-    if manifest_path.is_file() && document_path.is_file() {
-        let mut meta: BoardMeta =
-            serde_json::from_str(&fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-        resolve_legacy_meta_timestamps(&board_dir, &mut meta);
-        let document: BoardDocument =
-            serde_json::from_str(&fs::read_to_string(&document_path).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?;
-
-        let doc = LoroDoc::new();
-        sync_loro_from_document(&doc, &document)?;
-        return Ok(Some(StoredBoardRecord {
-            meta,
-            document,
-            board_dir,
-            doc,
-        }));
+    if let Ok(true) = recover_interrupted_asset_swap(&board_dir.join("assets")) {
+        log_warn(&format!(
+            "[recovery] đã khôi phục thư mục assets bị gián đoạn cho board '{board_id}'"
+        ));
     }
 
-    if loro_path.is_file() {
-        if let Some((doc, document)) = try_load_document_from_loro(&loro_path) {
-            let mut meta: BoardMeta = if manifest_path.is_file() {
-                serde_json::from_str(
-                    &fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?,
-                )
-                .unwrap_or_else(|_| build_default_board_record(data_root, board_id).meta)
-            } else {
-                let mut fallback = build_default_board_record(data_root, board_id).meta;
-                if let Some(mtime) = latest_board_mtime_iso(&board_dir) {
-                    fallback.created_at = mtime.clone();
-                    fallback.updated_at = mtime;
+    let has_loro_artifacts = loro_path.is_file() || bak_path.is_file() || wal_path.is_file();
+    let has_manifest = manifest_path.is_file();
+    let has_doc_json = document_path.is_file();
+
+    if !has_loro_artifacts && !has_manifest && !has_doc_json {
+        return Ok((None, warnings));
+    }
+
+    let mut meta: Option<BoardMeta> = None;
+    if has_manifest {
+        match fs::read_to_string(&manifest_path)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| serde_json::from_str::<BoardMeta>(&raw).map_err(|e| e.to_string()))
+        {
+            Ok(mut parsed) => {
+                resolve_legacy_meta_timestamps(&board_dir, &mut parsed);
+                meta = Some(parsed);
+            }
+            Err(err) => {
+                warnings.push(StorageWarning {
+                    board_id: board_id.to_string(),
+                    kind: StorageWarningKind::ManifestCorrupt,
+                    message: "Tệp thông tin bảng (manifest.json) bị lỗi định dạng.".to_string(),
+                    detail: Some(err.clone()),
+                });
+                if !has_loro_artifacts && !has_doc_json {
+                    return Err((
+                        format!("Không thể mở bảng '{board_id}' vì manifest.json bị lỗi: {err}"),
+                        warnings,
+                    ));
                 }
-                fallback
-            };
-            resolve_legacy_meta_timestamps(&board_dir, &mut meta);
-            let _ = persist_board_files(&board_dir, &meta, &document);
-            return Ok(Some(StoredBoardRecord {
-                meta,
-                document,
-                board_dir,
-                doc,
-            }));
+            }
         }
     }
 
-    Ok(None)
+    let resolved_meta = meta.unwrap_or_else(|| {
+        let mut fallback = build_default_board_record(data_root, board_id).meta;
+        if let Some(mtime) = latest_board_mtime_iso(&board_dir) {
+            fallback.created_at = mtime.clone();
+            fallback.updated_at = mtime;
+        }
+        resolve_legacy_meta_timestamps(&board_dir, &mut fallback);
+        fallback
+    });
+
+    // Chuỗi khôi phục spec 3A:
+    // 1. Ưu tiên nạp `document.loro` (+ WAL, fallback `.bak`) để giữ nguyên lịch sử OpLog/VersionVector.
+    let mut loro_err_msg: Option<String> = None;
+    if has_loro_artifacts {
+        match load_loro_doc_with_recovery(&loro_path) {
+            Ok(recovered) => {
+                warnings.extend(recovery_warnings_for_board(board_id, &recovered));
+                if let Some((document, is_legacy)) = read_document_from_loro_doc(&recovered.doc) {
+                    if is_legacy {
+                        let _ = sync_loro_from_document(&recovered.doc, &document);
+                    }
+                    if recovered.needs_compaction || is_legacy {
+                        let _ = save_doc_to_disk_sync(&recovered.doc, &loro_path);
+                    }
+                    let _ = persist_board_files(&board_dir, &resolved_meta, &document);
+                    return Ok((
+                        Some(StoredBoardRecord {
+                            meta: resolved_meta,
+                            document,
+                            board_dir,
+                            doc: recovered.doc,
+                            dirty_offline: false,
+                            wal_frames: 0,
+                        }),
+                        warnings,
+                    ));
+                }
+            }
+            Err(err) => {
+                loro_err_msg = Some(err.to_string());
+                warnings.push(StorageWarning {
+                    board_id: board_id.to_string(),
+                    kind: StorageWarningKind::CorruptQuarantined,
+                    message: "Tệp snapshot Loro bị hỏng, đang thử khôi phục từ document.json."
+                        .to_string(),
+                    detail: Some(err.to_string()),
+                });
+            }
+        }
+    }
+
+    // 2. Fallback chỉ cho board local: `document.json` + cảnh báo UI.
+    if has_doc_json {
+        match fs::read_to_string(&document_path)
+            .map_err(|e| e.to_string())
+            .and_then(|raw| serde_json::from_str::<BoardDocument>(&raw).map_err(|e| e.to_string()))
+        {
+            Ok(document) => {
+                let doc = LoroDoc::new();
+                if let Err(err) = sync_loro_from_document(&doc, &document) {
+                    return Err((err, warnings));
+                }
+                if loro_err_msg.is_some() || !loro_path.is_file() {
+                    let _ = save_doc_to_disk_sync(&doc, &loro_path);
+                }
+                return Ok((
+                    Some(StoredBoardRecord {
+                        meta: resolved_meta,
+                        document,
+                        board_dir,
+                        doc,
+                        dirty_offline: false,
+                        wal_frames: 0,
+                    }),
+                    warnings,
+                ));
+            }
+            Err(doc_err) => {
+                let detail = match loro_err_msg {
+                    Some(loro_err) => format!("Loro: {loro_err}; document.json: {doc_err}"),
+                    None => format!("document.json: {doc_err}"),
+                };
+                return Err((
+                    format!(
+                        "Không thể mở bảng '{board_id}' vì dữ liệu đã bị hỏng (đã chặn ghi đè để bảo vệ dữ liệu). Chi tiết: {detail}"
+                    ),
+                    warnings,
+                ));
+            }
+        }
+    }
+
+    // 3. Nếu tất cả đều hỏng và không có document.json -> chặn mở board, trả Err rõ ràng.
+    if let Some(loro_err) = loro_err_msg {
+        return Err((
+            format!(
+                "Không thể mở bảng '{board_id}' vì cả bản chính và bản dự phòng đều bị hỏng: {loro_err}"
+            ),
+            warnings,
+        ));
+    }
+
+    Ok((None, warnings))
 }
 
 impl Default for AppState {
@@ -1453,6 +1840,8 @@ impl Default for AppState {
                     document: default_doc,
                     board_dir,
                     doc,
+                    dirty_offline: false,
+                    wal_frames: 0,
                 },
             );
         }
@@ -1814,11 +2203,152 @@ pub async fn open_fsd_archive(
     })
 }
 
+#[tauri::command]
+pub fn get_storage_warnings(state: tauri::State<'_, AppState>) -> Vec<StorageWarning> {
+    state.get_storage_warnings()
+}
+
+#[tauri::command]
+pub fn dismiss_storage_warning(
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+    kind: StorageWarningKind,
+) -> bool {
+    state.dismiss_storage_warning(&board_id, kind)
+}
+
+fn ensure_child_map(parent: &LoroMap, key: &str) -> Result<LoroMap, String> {
+    if let Some(ValueOrContainer::Container(Container::Map(existing))) = parent.get(key) {
+        return Ok(existing);
+    }
+    parent
+        .insert_container(key, LoroMap::new())
+        .map_err(|e| e.to_string())
+}
+
+fn write_json_diff_to_loro_map(target: &LoroMap, value: &serde_json::Value) -> Result<(), String> {
+    let Some(obj) = value.as_object() else {
+        return Ok(());
+    };
+    let existing_keys: Vec<String> = target.keys().map(|k| k.to_string()).collect();
+    for key in existing_keys {
+        if !obj.contains_key(&key) {
+            target.delete(&key).map_err(|e| e.to_string())?;
+        }
+    }
+    for (k, v) in obj {
+        if v.is_object() {
+            let existing_is_map = matches!(
+                target.get(k),
+                Some(ValueOrContainer::Container(Container::Map(_)))
+            );
+            if existing_is_map || target.get(k).is_none() {
+                let child = ensure_child_map(target, k)?;
+                write_json_diff_to_loro_map(&child, v)?;
+                continue;
+            }
+        }
+        let unchanged = target
+            .get(k)
+            .and_then(|entry| entry.as_value().cloned())
+            .and_then(|lv| serde_json::to_value(lv).ok())
+            .is_some_and(|existing| json_values_equal(&existing, v));
+        if !unchanged {
+            let loro_val: LoroValue =
+                serde_json::from_value(v.clone()).map_err(|e| e.to_string())?;
+            target.insert(k, loro_val).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
+}
+
 fn sync_loro_from_document(doc: &LoroDoc, document: &BoardDocument) -> Result<(), String> {
-    let root = doc.get_map("document");
-    let raw = serde_json::to_value(document).map_err(|e| e.to_string())?;
-    let loro_val: LoroValue = serde_json::from_value(raw).map_err(|e| e.to_string())?;
-    root.insert("payload", loro_val).map_err(|e| e.to_string())?;
+    let nodes_map = doc.get_map("nodes");
+    let mut keep_node_ids = std::collections::HashSet::with_capacity(document.nodes.len());
+    for node in &document.nodes {
+        keep_node_ids.insert(node.id.as_str());
+        let raw = serde_json::to_value(node).map_err(|e| e.to_string())?;
+        let node_map = ensure_child_map(&nodes_map, &node.id)?;
+        write_json_diff_to_loro_map(&node_map, &raw)?;
+    }
+    let existing_node_ids: Vec<String> = nodes_map.keys().map(|k| k.to_string()).collect();
+    for id in existing_node_ids {
+        if !keep_node_ids.contains(id.as_str()) {
+            nodes_map.delete(&id).map_err(|e| e.to_string())?;
+        }
+    }
+
+    let snaps_map = doc.get_map("snapshots");
+    let mut keep_snap_ids = std::collections::HashSet::with_capacity(document.snapshots.len());
+    for snap in &document.snapshots {
+        keep_snap_ids.insert(snap.id.as_str());
+        let raw = serde_json::to_value(snap).map_err(|e| e.to_string())?;
+        let unchanged = snaps_map
+            .get(&snap.id)
+            .and_then(|entry| entry.as_value().cloned())
+            .and_then(|lv| serde_json::to_value(lv).ok())
+            .is_some_and(|existing| json_values_equal(&existing, &raw));
+        if !unchanged {
+            let loro_val: LoroValue = serde_json::from_value(raw).map_err(|e| e.to_string())?;
+            snaps_map.insert(&snap.id, loro_val).map_err(|e| e.to_string())?;
+        }
+    }
+    let existing_snap_ids: Vec<String> = snaps_map.keys().map(|k| k.to_string()).collect();
+    for id in existing_snap_ids {
+        if !keep_snap_ids.contains(id.as_str()) {
+            snaps_map.delete(&id).map_err(|e| e.to_string())?;
+        }
+    }
+
+    let meta_map = doc.get_map("meta");
+    match &document.active_tab_id {
+        Some(active) if !active.is_empty() => {
+            let same = meta_map
+                .get("activeTabId")
+                .and_then(|v| v.as_value().and_then(|lv| lv.as_string()).map(|s| s.as_str().to_string()))
+                .as_deref()
+                == Some(active.as_str());
+            if !same {
+                meta_map
+                    .insert("activeTabId", active.as_str())
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        _ => {
+            if meta_map.get("activeTabId").is_some() {
+                meta_map.delete("activeTabId").map_err(|e| e.to_string())?;
+            }
+        }
+    }
+    match &document.tabs {
+        Some(tabs) => {
+            let raw = serde_json::to_value(tabs).map_err(|e| e.to_string())?;
+            let unchanged = meta_map
+                .get("tabsMeta")
+                .and_then(|entry| entry.as_value().cloned())
+                .and_then(|lv| serde_json::to_value(lv).ok())
+                .is_some_and(|existing| json_values_equal(&existing, &raw));
+            if !unchanged {
+                let loro_val: LoroValue =
+                    serde_json::from_value(raw).map_err(|e| e.to_string())?;
+                meta_map
+                    .insert("tabsMeta", loro_val)
+                    .map_err(|e| e.to_string())?;
+            }
+        }
+        None => {
+            if meta_map.get("tabsMeta").is_some() {
+                meta_map.delete("tabsMeta").map_err(|e| e.to_string())?;
+            }
+        }
+    }
+
+    // Dọn key cũ `document.payload` sau khi đã migrate sang schema mergeable
+    let legacy_map = doc.get_map("document");
+    if legacy_map.get("payload").is_some() {
+        legacy_map.delete("payload").map_err(|e| e.to_string())?;
+    }
+
     doc.commit();
     Ok(())
 }
@@ -1877,7 +2407,12 @@ mod tests {
 
     #[test]
     fn dispatch_command_with_delta_reports_changes_and_syncs_loro() {
-        let state = AppState::new(std::env::temp_dir().join("fsd-test-delta"));
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fsd-test-delta-{nanos}"));
+        let state = AppState::new(root.clone());
         let node = sample_node("n1", 10.0, 20.0);
 
         let (snap, delta) = state
@@ -1899,9 +2434,10 @@ mod tests {
             .expect("board 1")
             .doc
             .clone();
-        let deep = loro_doc.get_map("document").get_deep_value();
+        let deep = loro_doc.get_map("nodes").get_deep_value();
         let json = serde_json::to_value(deep).expect("serialize loro");
-        assert!(json["payload"]["nodes"].as_array().is_some_and(|a| a.len() == 1));
+        assert!(json["n1"].is_object());
+        assert_eq!(json["n1"]["x"], 10.0);
 
         let (_, tx_delta) = state
             .dispatch_command_with_delta(
@@ -2399,6 +2935,205 @@ mod tests {
             h.join().unwrap();
         }
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn list_boards_sync_skips_corrupt_manifest_and_records_warning() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fsd-manifest-corrupt-{nanos}"));
+        let good_dir = root.join("boards").join("good-board");
+        let bad_dir = root.join("boards").join("bad-board");
+        fs::create_dir_all(&good_dir).unwrap();
+        fs::create_dir_all(&bad_dir).unwrap();
+
+        let good_meta = BoardMeta {
+            id: "good-board".to_string(),
+            title: "Good".to_string(),
+            schema_version: CURRENT_SCHEMA_VERSION,
+            app_version: "0.1.0".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+        persist_manifest(&good_dir, &good_meta).unwrap();
+        fs::write(bad_dir.join("manifest.json"), "{not-valid-json").unwrap();
+
+        let state = AppState::new(root.clone());
+        let listed = state.list_boards_sync().expect("list must not crash");
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].id, "good-board");
+        let warnings = state.get_storage_warnings();
+        assert_eq!(warnings.len(), 1);
+        assert_eq!(warnings[0].board_id, "bad-board");
+        assert_eq!(warnings[0].kind, StorageWarningKind::ManifestCorrupt);
+
+        assert!(state.dismiss_storage_warning("bad-board", StorageWarningKind::ManifestCorrupt));
+        assert!(state.get_storage_warnings().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_board_preserves_loro_oplog_across_reload() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fsd-oplog-reload-{nanos}"));
+        let board_dir = root.join("boards").join("b1");
+        let meta = BoardMeta {
+            id: "b1".to_string(),
+            title: "History".to_string(),
+            schema_version: CURRENT_SCHEMA_VERSION,
+            app_version: "0.1.0".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+        let document = BoardDocument {
+            nodes: vec![sample_node("n1", 42.0, 24.0)],
+            snapshots: Vec::new(),
+            tabs: None,
+            active_tab_id: None,
+        };
+        persist_board_files(&board_dir, &meta, &document).unwrap();
+        let doc = LoroDoc::new();
+        sync_loro_from_document(&doc, &document).unwrap();
+        let saved_vv = doc.oplog_vv();
+        save_doc_to_disk_sync(&doc, &board_dir.join("document.loro")).unwrap();
+
+        let (loaded, _warnings) =
+            load_board_record_from_disk(&root, "b1").expect("load must succeed");
+        let record = loaded.expect("record must exist");
+        assert_eq!(record.doc.oplog_vv(), saved_vv);
+        assert_eq!(record.document.nodes.len(), 1);
+        assert_eq!(record.document.nodes[0].x, 42.0);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_board_migrates_legacy_document_payload() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fsd-legacy-migrate-{nanos}"));
+        let board_dir = root.join("boards").join("legacy1");
+        fs::create_dir_all(&board_dir).unwrap();
+        let meta = BoardMeta {
+            id: "legacy1".to_string(),
+            title: "Legacy".to_string(),
+            schema_version: CURRENT_SCHEMA_VERSION,
+            app_version: "0.1.0".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+        persist_manifest(&board_dir, &meta).unwrap();
+
+        let document = BoardDocument {
+            nodes: vec![sample_node("legacy-node", 10.0, 20.0)],
+            snapshots: Vec::new(),
+            tabs: None,
+            active_tab_id: None,
+        };
+        let legacy_doc = LoroDoc::new();
+        let raw = serde_json::to_value(&document).unwrap();
+        let lv: LoroValue = serde_json::from_value(raw).unwrap();
+        legacy_doc.get_map("document").insert("payload", lv).unwrap();
+        legacy_doc.commit();
+        save_doc_to_disk_sync(&legacy_doc, &board_dir.join("document.loro")).unwrap();
+
+        let (loaded, _warnings) =
+            load_board_record_from_disk(&root, "legacy1").expect("migrate must succeed");
+        let record = loaded.expect("record must exist");
+        assert_eq!(record.document.nodes[0].id, "legacy-node");
+        assert!(!record.doc.get_map("nodes").is_empty());
+        assert!(record.doc.get_map("document").get("payload").is_none());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_board_recovers_from_bak_when_primary_corrupt() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fsd-bak-recover-{nanos}"));
+        let board_dir = root.join("boards").join("rec1");
+        fs::create_dir_all(&board_dir).unwrap();
+        let meta = BoardMeta {
+            id: "rec1".to_string(),
+            title: "Recovered".to_string(),
+            schema_version: CURRENT_SCHEMA_VERSION,
+            app_version: "0.1.0".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+        persist_manifest(&board_dir, &meta).unwrap();
+
+        let document = BoardDocument {
+            nodes: vec![sample_node("bak-node", 7.0, 8.0)],
+            snapshots: Vec::new(),
+            tabs: None,
+            active_tab_id: None,
+        };
+        let doc = LoroDoc::new();
+        sync_loro_from_document(&doc, &document).unwrap();
+        let loro_path = board_dir.join("document.loro");
+        save_doc_to_disk_sync(&doc, &loro_path).unwrap();
+        // Ghi bản hợp lệ vào .bak và phá file chính
+        fs::copy(&loro_path, fsd_core::utils::backup_path_for(&loro_path)).unwrap();
+        fs::write(&loro_path, b"CORRUPT_BYTES").unwrap();
+
+        let (loaded, warnings) =
+            load_board_record_from_disk(&root, "rec1").expect("must recover from .bak");
+        let record = loaded.expect("record must exist");
+        assert_eq!(record.document.nodes[0].id, "bak-node");
+        assert!(warnings
+            .iter()
+            .any(|w| w.kind == StorageWarningKind::RecoveredFromBackup));
+        assert!(warnings
+            .iter()
+            .any(|w| w.kind == StorageWarningKind::CorruptQuarantined));
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn load_board_blocks_when_all_files_corrupt() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fsd-all-corrupt-{nanos}"));
+        let board_dir = root.join("boards").join("dead1");
+        fs::create_dir_all(&board_dir).unwrap();
+        let meta = BoardMeta {
+            id: "dead1".to_string(),
+            title: "Dead".to_string(),
+            schema_version: CURRENT_SCHEMA_VERSION,
+            app_version: "0.1.0".to_string(),
+            created_at: "2026-01-01T00:00:00Z".to_string(),
+            updated_at: "2026-01-01T00:00:00Z".to_string(),
+        };
+        persist_manifest(&board_dir, &meta).unwrap();
+        let loro_path = board_dir.join("document.loro");
+        fs::write(&loro_path, b"GARBAGE_PRIMARY").unwrap();
+        fs::write(fsd_core::utils::backup_path_for(&loro_path), b"GARBAGE_BAK").unwrap();
+        fs::write(board_dir.join("document.json"), "{broken-json").unwrap();
+
+        let res = load_board_record_from_disk(&root, "dead1");
+        assert!(res.is_err(), "all-corrupt board must return Err instead of blank board");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn validate_board_id_rejects_traversal_and_nul() {
+        assert!(validate_board_id("../secret").is_err());
+        assert!(validate_board_id("foo/bar").is_err());
+        assert!(validate_board_id("foo\\bar").is_err());
+        assert!(validate_board_id("foo\0bar").is_err());
+        assert!(validate_board_id("   ").is_err());
+        assert!(validate_board_id("valid-board_1").is_ok());
     }
 }
 

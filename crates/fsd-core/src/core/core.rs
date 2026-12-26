@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
     time::Duration,
 };
@@ -32,14 +32,21 @@ use std::str::FromStr;
 
 use crate::{
     core::{
-        RoomInvite, RoomRole,
+        ConflictResolutionEntry, NodeConflict, RoomInvite, RoomRole,
+        merge_conflict::{
+            apply_conflict_resolutions, collect_tab_ids, detect_node_conflicts,
+            extract_three_way_nodes,
+        },
         protocol::{
             MSG_DELTA, MSG_SYNC_REQ, MSG_SYNC_RES, Packet, decode_packet, encode_cursor,
             encode_presence, encode_raw,
         },
         types::{ComponentInput, CoreEvent, CursorUpdate, PeerPresence},
     },
-    utils::save_doc_to_disk,
+    utils::{
+        LoadSource, append_wal_frame_sync, load_loro_doc_with_recovery, remove_doc_sidecars,
+        save_doc_to_disk, should_compact_wal, sync_dir, wal_path_for,
+    },
 };
 
 pub struct RoomSession {
@@ -48,6 +55,8 @@ pub struct RoomSession {
     pub receiver_task: JoinHandle<()>,
     pub snapshot_path: PathBuf,
     pub save_scheduled: Arc<AtomicBool>,
+    pub wal_frames: Arc<AtomicUsize>,
+    pub pending_conflicts: Arc<RwLock<Vec<NodeConflict>>>,
     pub my_presence: Arc<RwLock<PeerPresence>>,
 }
 
@@ -243,25 +252,66 @@ impl FSDCore {
             .filter(|peer| *peer != my_endpoint_id)
             .collect();
 
-        // 1. Tạo đường dẫn core_path/room/<topic_id>.fsd và cờ auto-save
+        // 1. Tạo đường dẫn core_path/rooms/<topic_id>.fsd và cờ auto-save/WAL
         let snapshot_path = self.core_path.join("rooms").join(format!("{topic_id}.fsd"));
         let save_scheduled = Arc::new(AtomicBool::new(false));
+        let wal_frames = Arc::new(AtomicUsize::new(0));
+        let pending_conflicts = Arc::new(RwLock::new(Vec::new()));
 
-        // 2. Load dữ liệu từ snapshot_bytes (nếu truyền vào) hoặc đọc thẳng từ file .fsd cũ
-        let doc = LoroDoc::new();
-        if let Some(bytes) = snapshot_bytes {
+        // 2. Load dữ liệu từ snapshot_bytes (nếu truyền vào) hoặc chạy chuỗi khôi phục (primary -> .bak + WAL)
+        let doc = if let Some(bytes) = snapshot_bytes {
+            let doc = LoroDoc::new();
             doc.import(&bytes)?;
-        } else if snapshot_path.exists() {
-            let bytes = tokio::fs::read(&snapshot_path).await?;
-            doc.import(&bytes)?;
-        }
+            doc
+        } else {
+            let path_for_load = snapshot_path.clone();
+            let recovered =
+                tokio::task::spawn_blocking(move || load_loro_doc_with_recovery(&path_for_load))
+                    .await
+                    .map_err(|err| anyhow::anyhow!("recovery join error: {err}"))??;
+
+            if recovered.needs_compaction {
+                if let Err(err) = save_doc_to_disk(&recovered.doc, &snapshot_path).await {
+                    log_error(&format!(
+                        "[RECOVERY] Compact sau khôi phục ({topic_id:?}) thất bại: {err}"
+                    ));
+                }
+            }
+
+            if recovered.source == LoadSource::Backup
+                || recovered.wal_frames_replayed > 0
+                || recovered.wal_truncated
+                || !recovered.quarantined_paths.is_empty()
+            {
+                let source_label = match recovered.source {
+                    LoadSource::Primary => "primary",
+                    LoadSource::Backup => "backup",
+                    LoadSource::Empty => "empty",
+                }
+                .to_string();
+                let quarantined_files = recovered
+                    .quarantined_paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                let _ = event_tx.send(CoreEvent::RoomRecovered {
+                    topic_id,
+                    source: source_label,
+                    wal_frames_replayed: recovered.wal_frames_replayed,
+                    wal_truncated: recovered.wal_truncated,
+                    quarantined_files,
+                });
+            }
+
+            recovered.doc
+        };
 
         let topic = self.gossip.subscribe(topic_id, bootstrap_peers).await?;
         let (sender, receiver) = topic.split();
 
         let my_presence = Arc::new(RwLock::new(my_presence));
 
-        // 3. Truyền snapshot_path & save_scheduled vào task nhận gói tin
+        // 3. Truyền snapshot_path, save_scheduled, wal_frames & pending_conflicts vào task nhận gói tin
         let receiver_task = Self::spawn_receiver_task(
             topic_id,
             doc.clone(),
@@ -273,6 +323,8 @@ impl FSDCore {
             event_tx,
             snapshot_path.clone(),
             save_scheduled.clone(),
+            wal_frames.clone(),
+            pending_conflicts.clone(),
             trusted_bootstrap_peers,
         );
 
@@ -283,6 +335,8 @@ impl FSDCore {
             receiver_task,
             snapshot_path,
             save_scheduled,
+            wal_frames,
+            pending_conflicts,
             my_presence,
         };
         self.active_rooms.write().await.insert(topic_id, session);
@@ -430,6 +484,7 @@ impl FSDCore {
         for (topic_id, session) in sessions {
             session.receiver_task.abort();
             session.save_scheduled.store(false, Ordering::SeqCst);
+            session.wal_frames.store(0, Ordering::SeqCst);
             if let Err(err) = save_doc_to_disk(&session.doc, &session.snapshot_path).await {
                 log_error(&format!("[SHUTDOWN] Lưu snapshot ({topic_id:?}) thất bại: {err}"));
             }
@@ -448,8 +503,9 @@ impl FSDCore {
         // 1. Hủy task nhận gói tin từ mạng
         session.receiver_task.abort();
 
-        // 2. Chặn lịch auto-save đang chờ (nếu có) và ép lưu ngay xuống ổ cứng
+        // 2. Chặn lịch auto-save đang chờ (nếu có) và ép lưu ngay xuống ổ cứng (kèm xóa WAL)
         session.save_scheduled.store(false, Ordering::SeqCst);
+        session.wal_frames.store(0, Ordering::SeqCst);
 
         if let Err(e) = save_doc_to_disk(&session.doc, &session.snapshot_path).await {
             log_error(&format!(
@@ -463,23 +519,22 @@ impl FSDCore {
         }
     }
 
-    /// Đóng phòng và xóa luôn snapshot `<topic_id>.fsd` (dùng khi dừng chia sẻ hoặc xóa board)
+    /// Đóng phòng và xóa luôn snapshot `<topic_id>.fsd` cùng sidecar `.bak`/`.wal`/`.tmp`
     pub async fn delete_room(&self, topic_id: &TopicId) {
         let snapshot_path = match self.active_rooms.write().await.remove(topic_id) {
             Some(session) => {
                 session.receiver_task.abort();
                 session.save_scheduled.store(false, Ordering::SeqCst);
+                session.wal_frames.store(0, Ordering::SeqCst);
                 session.snapshot_path
             }
             None => self.core_path.join("rooms").join(format!("{topic_id}.fsd")),
         };
 
-        let tmp_path = snapshot_path.with_extension("loro.tmp");
-        let _ = tokio::fs::remove_file(&snapshot_path).await;
-        let _ = tokio::fs::remove_file(&tmp_path).await;
+        remove_doc_sidecars(&snapshot_path);
     }
 
-    /// Xóa các file snapshot `<topic_id>.fsd` (và `.loro.tmp`) không còn thuộc phòng đang lưu hoặc đang mở
+    /// Xóa các file snapshot `<topic_id>.fsd` (và sidecar `.bak`/`.wal`/`.corrupt-*`/`.tmp`) mồ côi
     pub async fn prune_orphan_room_snapshots(&self, keep_topic_hexes: &HashSet<String>) -> usize {
         let mut keep: HashSet<String> = keep_topic_hexes
             .iter()
@@ -506,11 +561,21 @@ impl FSDCore {
             let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let Some(raw_hex) = file_name.strip_suffix(".fsd").or_else(|| {
-                file_name
-                    .strip_suffix(".loro.tmp")
-                    .and_then(|stem| stem.split('.').next())
-            }) else {
+            let Some(raw_hex) = file_name
+                .strip_suffix(".fsd")
+                .or_else(|| file_name.strip_suffix(".fsd.bak"))
+                .or_else(|| file_name.strip_suffix(".fsd.wal"))
+                .or_else(|| {
+                    file_name
+                        .split_once(".fsd.corrupt-")
+                        .map(|(hex, _)| hex)
+                })
+                .or_else(|| {
+                    file_name
+                        .strip_suffix(".loro.tmp")
+                        .and_then(|stem| stem.split('.').next())
+                })
+            else {
                 continue;
             };
             if raw_hex.len() != 64 || !raw_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -527,7 +592,7 @@ impl FSDCore {
 
     /// Tạo mới 1 sheet rỗng (nếu chưa có) và đồng bộ qua mạng
     pub async fn add_sheet(&self, topic_id: &TopicId, sheet_id: &str) -> anyhow::Result<()> {
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -544,18 +609,27 @@ impl FSDCore {
 
             doc.commit();
 
-            Self::schedule_auto_save(
-                *topic_id,
+            let delta = doc.export(ExportMode::updates(&before_vv))?;
+            (
+                session.sender.clone(),
+                delta,
                 doc.clone(),
                 session.snapshot_path.clone(),
+                session.wal_frames.clone(),
                 session.save_scheduled.clone(),
-            );
-
-            let delta = doc.export(ExportMode::updates(&before_vv))?;
-            (session.sender.clone(), delta)
+            )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast_neighbors(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -587,7 +661,7 @@ impl FSDCore {
         }
 
         // Chỉ giữ lock đủ để ghi vào LoroDoc, commit và xuất delta
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -615,20 +689,29 @@ impl FSDCore {
             // Chốt toàn bộ lô này thành đúng 1 bước trong OpLog & UndoManager
             doc.commit();
 
-            Self::schedule_auto_save(
-                *topic_id,
-                doc.clone(),
-                session.snapshot_path.clone(),
-                session.save_scheduled.clone(),
-            );
-
             // Cắt đúng phần vừa thêm mới
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
         };
 
-        // Nhả lock xong mới broadcast ra mạng
+        // Nhả lock xong mới ghi WAL bền vững rồi broadcast ra mạng
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast_neighbors(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -645,7 +728,7 @@ impl FSDCore {
         comp_id: &str,
         new_index: usize,
     ) -> anyhow::Result<()> {
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -704,19 +787,28 @@ impl FSDCore {
             // 4. Chốt gói và xuất delta
             doc.commit();
 
-            Self::schedule_auto_save(
-                *topic_id,
+            let delta = doc.export(ExportMode::updates(&before_vv))?;
+            (
+                session.sender.clone(),
+                delta,
                 doc.clone(),
                 session.snapshot_path.clone(),
+                session.wal_frames.clone(),
                 session.save_scheduled.clone(),
-            );
-
-            let delta = doc.export(ExportMode::updates(&before_vv))?;
-            (session.sender.clone(), delta)
+            )
         };
 
-        // 5. Nhả lock rồi mới broadcast ra mạng
+        // 5. Nhả lock rồi ghi WAL bền vững & broadcast ra mạng
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast_neighbors(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -869,7 +961,7 @@ impl FSDCore {
         tabs: Vec<RoomTabState>,
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -921,19 +1013,26 @@ impl FSDCore {
             }
             doc.commit();
 
-            Self::schedule_auto_save(
-                *topic_id,
-                doc.clone(),
-                session.snapshot_path.clone(),
-                session.save_scheduled.clone(),
-            );
             (
                 session.sender.clone(),
                 doc.export(ExportMode::updates(&before_vv))?,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
             )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -950,7 +1049,7 @@ impl FSDCore {
         removed_ids: Vec<String>,
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -966,18 +1065,26 @@ impl FSDCore {
             doc.commit();
 
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            if !delta.is_empty() {
-                Self::schedule_auto_save(
-                    *topic_id,
-                    doc.clone(),
-                    session.snapshot_path.clone(),
-                    session.save_scheduled.clone(),
-                );
-            }
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -995,7 +1102,7 @@ impl FSDCore {
         removed_ids: Vec<String>,
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -1011,18 +1118,26 @@ impl FSDCore {
             doc.commit();
 
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            if !delta.is_empty() {
-                Self::schedule_auto_save(
-                    *topic_id,
-                    doc.clone(),
-                    session.snapshot_path.clone(),
-                    session.save_scheduled.clone(),
-                );
-            }
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -1038,7 +1153,7 @@ impl FSDCore {
         order: u32,
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -1054,18 +1169,26 @@ impl FSDCore {
             doc.commit();
 
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            if !delta.is_empty() {
-                Self::schedule_auto_save(
-                    *topic_id,
-                    doc.clone(),
-                    session.snapshot_path.clone(),
-                    session.save_scheduled.clone(),
-                );
-            }
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -1083,7 +1206,7 @@ impl FSDCore {
         seed_nodes: Vec<JsonValue>,
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -1102,18 +1225,26 @@ impl FSDCore {
             doc.commit();
 
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            if !delta.is_empty() {
-                Self::schedule_auto_save(
-                    *topic_id,
-                    doc.clone(),
-                    session.snapshot_path.clone(),
-                    session.save_scheduled.clone(),
-                );
-            }
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -1124,7 +1255,7 @@ impl FSDCore {
     /// Xóa một tab phụ khỏi LoroMap("tabs")
     pub async fn delete_tab(&self, topic_id: &TopicId, tab_id: &str) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -1140,18 +1271,26 @@ impl FSDCore {
             doc.commit();
 
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            if !delta.is_empty() {
-                Self::schedule_auto_save(
-                    *topic_id,
-                    doc.clone(),
-                    session.snapshot_path.clone(),
-                    session.save_scheduled.clone(),
-                );
-            }
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -1166,7 +1305,7 @@ impl FSDCore {
             return Ok(());
         }
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -1182,19 +1321,26 @@ impl FSDCore {
             meta_map.insert("title", trimmed)?;
             doc.commit();
 
-            Self::schedule_auto_save(
-                *topic_id,
-                doc.clone(),
-                session.snapshot_path.clone(),
-                session.save_scheduled.clone(),
-            );
             (
                 session.sender.clone(),
                 doc.export(ExportMode::updates(&before_vv))?,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
             )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -1405,8 +1551,10 @@ impl FSDCore {
         endpoint: Endpoint,
         my_presence: Arc<RwLock<PeerPresence>>,
         event_tx: mpsc::UnboundedSender<CoreEvent>,
-        snapshot_path: PathBuf,          // <-- thêm dòng này
-        save_scheduled: Arc<AtomicBool>, // <-- thêm dòng này
+        snapshot_path: PathBuf,
+        save_scheduled: Arc<AtomicBool>,
+        wal_frames: Arc<AtomicUsize>,
+        pending_conflicts: Arc<RwLock<Vec<NodeConflict>>>,
         trusted_bootstrap_peers: HashSet<EndpointId>,
     ) -> JoinHandle<()> {
         tokio::spawn(async move {
@@ -1561,6 +1709,8 @@ impl FSDCore {
 
                                 let old_role = Self::get_peer_role_from_doc(&doc, &my_id);
                                 let before = doc.oplog_frontiers();
+                                let detected_conflicts =
+                                    Self::detect_conflicts_against_doc(&doc, &bytes);
 
                                 if let Err(e) = doc.import(&bytes) {
                                     log_error(&format!(
@@ -1573,7 +1723,7 @@ impl FSDCore {
                                 } else {
                                     let after = doc.oplog_frontiers();
 
-                                    // Chỉ xử lý kéo ảnh, auto-save, check role và báo UI khi doc thực sự có thay đổi mới
+                                    // Chỉ xử lý kéo ảnh, WAL/compaction, check role và báo UI khi doc thực sự có thay đổi mới
                                     if after != before {
                                         log_info(&format!(
                                             "[SYNC RES] Đã hợp nhất {} byte từ {} (topic={topic_id:?})",
@@ -1594,12 +1744,31 @@ impl FSDCore {
                                             );
                                         }
 
-                                        Self::schedule_auto_save(
+                                        Self::persist_wal_or_compact(
                                             topic_id,
-                                            doc.clone(),
-                                            snapshot_path.clone(),
-                                            save_scheduled.clone(),
-                                        );
+                                            &doc,
+                                            &bytes,
+                                            &snapshot_path,
+                                            &wal_frames,
+                                            &save_scheduled,
+                                        )
+                                        .await;
+
+                                        if !detected_conflicts.is_empty() {
+                                            let fresh = Self::record_pending_conflicts(
+                                                &pending_conflicts,
+                                                detected_conflicts,
+                                            )
+                                            .await;
+                                            if !fresh.is_empty() {
+                                                let _ = event_tx.send(
+                                                    CoreEvent::ConflictsDetected {
+                                                        topic_id,
+                                                        conflicts: fresh,
+                                                    },
+                                                );
+                                            }
+                                        }
 
                                         let new_role = Self::get_peer_role_from_doc(&doc, &my_id);
                                         if new_role != old_role {
@@ -1669,6 +1838,8 @@ impl FSDCore {
 
                                 let old_role = Self::get_peer_role_from_doc(&doc, &my_id);
                                 let before = doc.oplog_frontiers();
+                                let detected_conflicts =
+                                    Self::detect_conflicts_against_doc(&doc, &bytes);
 
                                 if let Err(e) = doc.import(&bytes) {
                                     log_error(&format!(
@@ -1697,12 +1868,31 @@ impl FSDCore {
                                             );
                                         }
 
-                                        Self::schedule_auto_save(
+                                        Self::persist_wal_or_compact(
                                             topic_id,
-                                            doc.clone(),
-                                            snapshot_path.clone(),
-                                            save_scheduled.clone(),
-                                        );
+                                            &doc,
+                                            &bytes,
+                                            &snapshot_path,
+                                            &wal_frames,
+                                            &save_scheduled,
+                                        )
+                                        .await;
+
+                                        if !detected_conflicts.is_empty() {
+                                            let fresh = Self::record_pending_conflicts(
+                                                &pending_conflicts,
+                                                detected_conflicts,
+                                            )
+                                            .await;
+                                            if !fresh.is_empty() {
+                                                let _ = event_tx.send(
+                                                    CoreEvent::ConflictsDetected {
+                                                        topic_id,
+                                                        conflicts: fresh,
+                                                    },
+                                                );
+                                            }
+                                        }
 
                                         let new_role = Self::get_peer_role_from_doc(&doc, &my_id);
                                         if new_role != old_role {
@@ -1789,15 +1979,248 @@ impl FSDCore {
         })
     }
 
-    /// Lên lịch tự động lưu sau 3 giây.
-    /// Nếu đã có đồng hồ đang đếm thì bỏ qua, không spawn thêm task mới.
+    /// Ghi delta xuống `.wal` (`write + sync_all`) ngay trên mỗi commit (spec 2A).
+    /// Tự động compact sang snapshot chính khi vượt ngưỡng 512 KiB hoặc 200 frame.
+    async fn persist_wal_or_compact(
+        topic_id: TopicId,
+        doc: &LoroDoc,
+        delta_bytes: &[u8],
+        snapshot_path: &Path,
+        wal_frames: &AtomicUsize,
+        save_scheduled: &AtomicBool,
+    ) {
+        if delta_bytes.is_empty() {
+            return;
+        }
+        let wal_path = wal_path_for(snapshot_path);
+        let payload = delta_bytes.to_vec();
+        let wal_for_write = wal_path.clone();
+        let append_res = tokio::task::spawn_blocking(move || {
+            append_wal_frame_sync(&wal_for_write, &payload)
+        })
+        .await;
+
+        match append_res {
+            Ok(Ok(_)) => {
+                let count = wal_frames.fetch_add(1, Ordering::SeqCst) + 1;
+                if should_compact_wal(&wal_path, count) {
+                    save_scheduled.store(false, Ordering::SeqCst);
+                    if let Err(err) = save_doc_to_disk(doc, snapshot_path).await {
+                        log_error(&format!(
+                            "[WAL COMPACT] Compact snapshot ({topic_id:?}) thất bại: {err}"
+                        ));
+                    } else {
+                        wal_frames.store(0, Ordering::SeqCst);
+                    }
+                }
+            }
+            Ok(Err(err)) => {
+                log_error(&format!(
+                    "[WAL] Ghi frame thất bại ({topic_id:?}): {err}; chuyển sang snapshot đầy đủ"
+                ));
+                save_scheduled.store(false, Ordering::SeqCst);
+                if let Err(save_err) = save_doc_to_disk(doc, snapshot_path).await {
+                    log_error(&format!(
+                        "[WAL FALLBACK] Lưu snapshot ({topic_id:?}) thất bại: {save_err}"
+                    ));
+                } else {
+                    wal_frames.store(0, Ordering::SeqCst);
+                }
+            }
+            Err(err) => {
+                log_error(&format!("[WAL] Join error ({topic_id:?}): {err}"));
+            }
+        }
+    }
+
+    /// Tách 3-way conflict cho root `nodes` và toàn bộ tab phụ trước khi import gói remote.
+    fn detect_conflicts_against_doc(doc: &LoroDoc, remote_bytes: &[u8]) -> Vec<NodeConflict> {
+        let mut all = Vec::new();
+        match extract_three_way_nodes(doc, remote_bytes, None) {
+            Ok(Some((ancestor, local, remote))) => {
+                all.extend(detect_node_conflicts(&ancestor, &local, &remote, None));
+            }
+            Ok(None) => return all,
+            Err(err) => {
+                log_warn(&format!("[CONFLICT] Bỏ qua phân tích root nodes: {err}"));
+                return all;
+            }
+        }
+        for tab_id in collect_tab_ids(doc, remote_bytes) {
+            match extract_three_way_nodes(doc, remote_bytes, Some(&tab_id)) {
+                Ok(Some((ancestor, local, remote))) => {
+                    all.extend(detect_node_conflicts(
+                        &ancestor,
+                        &local,
+                        &remote,
+                        Some(&tab_id),
+                    ));
+                }
+                Ok(None) => {}
+                Err(err) => {
+                    log_warn(&format!("[CONFLICT] Bỏ qua phân tích tab '{tab_id}': {err}"));
+                }
+            }
+        }
+        all
+    }
+
+    /// Gộp conflict mới vào danh sách đang chờ (khử trùng theo `id`).
+    async fn record_pending_conflicts(
+        pending_conflicts: &RwLock<Vec<NodeConflict>>,
+        incoming: Vec<NodeConflict>,
+    ) -> Vec<NodeConflict> {
+        let mut guard = pending_conflicts.write().await;
+        let mut fresh = Vec::new();
+        for conflict in incoming {
+            if let Some(existing) = guard.iter_mut().find(|c| c.id == conflict.id) {
+                *existing = conflict.clone();
+                fresh.push(conflict);
+            } else {
+                guard.push(conflict.clone());
+                fresh.push(conflict);
+            }
+        }
+        fresh
+    }
+
+    /// Hợp nhất thay đổi offline từ `local_doc` (của `AppState`) vào phòng P2P trước khi nhận remote (spec 5A).
+    /// Cấm ghi đè mù; mọi conflict thật được ghi nhận vào `pending_conflicts` để hiển thị Diff View.
+    pub async fn merge_local_doc_into_room(
+        &self,
+        topic_id: &TopicId,
+        local_doc: &LoroDoc,
+    ) -> anyhow::Result<Vec<NodeConflict>> {
+        let my_id = self.endpoint.id().to_string();
+        let local_bytes = local_doc.export(ExportMode::Snapshot)?;
+        let (sender, delta_bytes, fresh_conflicts, snapshot_path, wal_frames, save_scheduled, doc) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let my_role = Self::get_peer_role_from_doc(&session.doc, &my_id);
+            if !my_role.can_edit() {
+                return Ok(Vec::new());
+            }
+
+            let room_bytes = session.doc.export(ExportMode::Snapshot)?;
+            let detected = Self::detect_conflicts_against_doc(local_doc, &room_bytes);
+            let before_vv = session.doc.oplog_vv();
+            session.doc.import(&local_bytes)?;
+            let delta = session.doc.export(ExportMode::updates(&before_vv))?;
+            let fresh = if !detected.is_empty() {
+                Self::record_pending_conflicts(&session.pending_conflicts, detected).await
+            } else {
+                Vec::new()
+            };
+            (
+                session.sender.clone(),
+                delta,
+                fresh,
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+                session.doc.clone(),
+            )
+        };
+
+        if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
+            sender
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+        Ok(fresh_conflicts)
+    }
+
+    /// Lấy danh sách xung đột chưa giải quyết của phòng.
+    pub async fn get_pending_conflicts(&self, topic_id: &TopicId) -> Vec<NodeConflict> {
+        let rooms = self.active_rooms.read().await;
+        let Some(session) = rooms.get(topic_id) else {
+            return Vec::new();
+        };
+        session.pending_conflicts.read().await.clone()
+    }
+
+    /// Áp dụng lựa chọn giải quyết conflict từ Diff View (`KeepLocal` / `KeepRemote` / `AutoMergeAll`).
+    pub async fn resolve_conflicts(
+        &self,
+        topic_id: &TopicId,
+        choices: Vec<ConflictResolutionEntry>,
+    ) -> anyhow::Result<usize> {
+        let my_id = self.endpoint.id().to_string();
+        let (sender, delta_bytes, applied, doc, snapshot_path, wal_frames, save_scheduled) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let my_role = Self::get_peer_role_from_doc(&session.doc, &my_id);
+            if !my_role.can_edit() {
+                anyhow::bail!("permission denied: read-only peer cannot resolve conflicts");
+            }
+
+            let pending = session.pending_conflicts.read().await.clone();
+            let before_vv = session.doc.oplog_vv();
+            let applied = apply_conflict_resolutions(&session.doc, &pending, &choices)?;
+            let delta = session.doc.export(ExportMode::updates(&before_vv))?;
+
+            let resolved_all = choices
+                .iter()
+                .any(|c| c.choice == fsd_contract::ConflictResolution::AutoMergeAll);
+            let mut guard = session.pending_conflicts.write().await;
+            if resolved_all {
+                guard.clear();
+            } else {
+                let resolved_ids: HashSet<&str> =
+                    choices.iter().map(|c| c.conflict_id.as_str()).collect();
+                guard.retain(|c| !resolved_ids.contains(c.id.as_str()));
+            }
+            drop(guard);
+
+            (
+                session.sender.clone(),
+                delta,
+                applied,
+                session.doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
+        };
+
+        if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
+            sender
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+        Ok(applied)
+    }
+
+    /// Lên lịch tự động lưu sau 3 giây (fallback dự phòng khi cần gom snapshot).
+    #[allow(dead_code)]
     fn schedule_auto_save(
         topic_id: TopicId,
         doc: LoroDoc,
         snapshot_path: PathBuf,
         save_scheduled: Arc<AtomicBool>,
     ) {
-        // Chỉ khi đang false -> chuyển thành true thành công mới được spawn
         if save_scheduled
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
@@ -1807,12 +2230,9 @@ impl FSDCore {
 
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
-
-            // Hạ cờ về false TRƯỚC khi ghi; nếu đã bị hủy bởi close/delete/flush/shutdown thì bỏ qua
             if !save_scheduled.swap(false, Ordering::SeqCst) {
                 return;
             }
-
             match save_doc_to_disk(&doc, &snapshot_path).await {
                 Ok(_) => {
                     log_info(&format!(
@@ -1840,6 +2260,9 @@ impl FSDCore {
         let had_existing = board_assets_dir.exists();
         if had_existing {
             std::fs::rename(board_assets_dir, &backup_dir)?;
+            if let Some(parent) = board_assets_dir.parent() {
+                let _ = sync_dir(parent);
+            }
         }
 
         let swap_result = (|| -> anyhow::Result<()> {
@@ -1852,13 +2275,20 @@ impl FSDCore {
                 }
                 std::fs::copy(staged_file, &dst)?;
             }
-        Ok(())
+            let _ = sync_dir(board_assets_dir);
+            if let Some(parent) = board_assets_dir.parent() {
+                let _ = sync_dir(parent);
+            }
+            Ok(())
         })();
 
         if let Err(err) = swap_result {
             let _ = std::fs::remove_dir_all(board_assets_dir);
             if had_existing {
                 let _ = std::fs::rename(&backup_dir, board_assets_dir);
+                if let Some(parent) = board_assets_dir.parent() {
+                    let _ = sync_dir(parent);
+                }
             }
             let _ = std::fs::remove_dir_all(&package.staging_dir);
             return Err(err);
@@ -1866,6 +2296,9 @@ impl FSDCore {
 
         if backup_dir.exists() {
             let _ = std::fs::remove_dir_all(&backup_dir);
+            if let Some(parent) = board_assets_dir.parent() {
+                let _ = sync_dir(parent);
+            }
         }
         let _ = std::fs::remove_dir_all(&package.staging_dir);
         Ok(())

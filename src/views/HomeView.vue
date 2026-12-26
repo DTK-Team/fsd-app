@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { AlertTriangle, X } from "lucide-vue-next";
 import { toast } from "vue-sonner";
-import type { BoardAccessRole, BoardMeta } from "@drawteam/contract";
+import type { BoardAccessRole, BoardMeta, StorageWarning } from "@drawteam/contract";
 import type {
   BackendAdapter,
   RoomPeerPresence,
@@ -465,10 +466,53 @@ function handleStorageSync(event: StorageEvent): void {
   }
 }
 
+const storageWarnings = ref<StorageWarning[]>([]);
+let unsubscribeWarnings: Unsubscribe | null = null;
+
+async function refreshStorageWarnings(): Promise<void> {
+  if (!props.adapter.getStorageWarnings || isUnmounted) return;
+  try {
+    storageWarnings.value = await props.adapter.getStorageWarnings();
+  } catch {
+    // Không chặn tải danh sách bảng nếu không đọc được cảnh báo lưu trữ.
+  }
+}
+
+async function handleDismissWarning(warning: StorageWarning): Promise<void> {
+  storageWarnings.value = storageWarnings.value.filter(
+    (w) => !(w.boardId === warning.boardId && w.kind === warning.kind)
+  );
+  if (props.adapter.dismissStorageWarning) {
+    try {
+      await props.adapter.dismissStorageWarning(warning.boardId, warning.kind);
+    } catch {
+      // Đã ẩn tạm trên UI.
+    }
+  }
+}
+
 onMounted(() => {
   window.addEventListener("keydown", handleKeydown);
   window.addEventListener("storage", handleStorageSync);
-  void loadBoards();
+  void loadBoards().finally(() => {
+    void refreshStorageWarnings();
+  });
+  if (props.adapter.subscribeStorageWarnings) {
+    void props.adapter
+      .subscribeStorageWarnings((warnings) => {
+        storageWarnings.value = warnings;
+      })
+      .then((unsub) => {
+        if (isUnmounted) {
+          unsub();
+          return;
+        }
+        unsubscribeWarnings = unsub;
+      })
+      .catch(() => {
+        // Không chặn HomeView nếu không đăng ký được listener.
+      });
+  }
 });
 
 onBeforeUnmount(() => {
@@ -477,6 +521,8 @@ onBeforeUnmount(() => {
   window.removeEventListener("storage", handleStorageSync);
   unsubscribeAccessRoom?.();
   unsubscribeAccessRoom = null;
+  unsubscribeWarnings?.();
+  unsubscribeWarnings = null;
   for (const unsub of roomSubscriptions.values()) {
     unsub();
   }
@@ -506,6 +552,27 @@ onBeforeUnmount(() => {
 
     <main class="workspace-main">
       <div class="content">
+        <div v-if="storageWarnings.length > 0" class="warning-stack" role="status">
+          <div
+            v-for="warning in storageWarnings"
+            :key="`${warning.boardId}:${warning.kind}`"
+            class="warning-banner"
+          >
+            <AlertTriangle class="warning-icon" />
+            <div class="warning-body">
+              <strong>{{ warning.boardId }}:</strong> {{ warning.message }}
+              <span v-if="warning.detail" class="warning-detail"> ({{ warning.detail }})</span>
+            </div>
+            <button
+              type="button"
+              class="warning-close"
+              aria-label="Đóng cảnh báo"
+              @click="handleDismissWarning(warning)"
+            >
+              <X class="warning-close-icon" />
+            </button>
+          </div>
+        </div>
         <BoardListSection
           :loading="loading"
           :error="error"
@@ -612,6 +679,60 @@ onBeforeUnmount(() => {
   display: flex;
   flex-direction: column;
   gap: 18px;
+}
+
+.warning-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.warning-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid #f59e0b66;
+  background: #fffbeb;
+  color: #92400e;
+  border-radius: 10px;
+  padding: 10px 12px;
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.warning-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.warning-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.warning-detail {
+  color: #b45309;
+  font-size: 12px;
+}
+
+.warning-close {
+  border: none;
+  background: transparent;
+  color: #92400e;
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 6px;
+}
+
+.warning-close:hover {
+  background: #fef3c7;
+}
+
+.warning-close-icon {
+  width: 15px;
+  height: 15px;
 }
 
 .confirm-backdrop {

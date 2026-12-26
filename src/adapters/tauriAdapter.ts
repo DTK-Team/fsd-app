@@ -4,8 +4,12 @@ import type {
   BoardDelta,
   BoardMeta,
   BoardSnapshot,
+  ConflictResolutionEntry,
   EphemeralPayload,
+  NodeConflict,
   OpenFsdResult,
+  StorageWarning,
+  StorageWarningKind,
 } from "@drawteam/contract";
 import type {
   BackendAdapter,
@@ -222,5 +226,37 @@ export class TauriAdapter implements BackendAdapter {
     role: BoardAccessRole
   ): Promise<RoomShareState> {
     return getTauriInvoke()<RoomShareState>("set_p2p_peer_role", { boardId, peerId, role });
+  }
+
+  async subscribeMergeConflicts(
+    boardId: string,
+    listener: (conflicts: NodeConflict[]) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<NodeConflict[]>(`fsd://board/${boardId}/conflicts`, listener);
+  }
+
+  async subscribeStorageWarnings(
+    listener: (warnings: StorageWarning[]) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<StorageWarning[]>("fsd://storage-warnings", listener);
+  }
+
+  async getMergeConflicts(boardId: string): Promise<NodeConflict[]> {
+    return getTauriInvoke()<NodeConflict[]>("get_merge_conflicts", { boardId });
+  }
+
+  async resolveMergeConflicts(
+    boardId: string,
+    choices: ConflictResolutionEntry[]
+  ): Promise<number> {
+    return getTauriInvoke()<number>("resolve_merge_conflicts", { boardId, choices });
+  }
+
+  async getStorageWarnings(): Promise<StorageWarning[]> {
+    return getTauriInvoke()<StorageWarning[]>("get_storage_warnings");
+  }
+
+  async dismissStorageWarning(boardId: string, kind: StorageWarningKind): Promise<boolean> {
+    return getTauriInvoke()<boolean>("dismiss_storage_warning", { boardId, kind });
   }
 }

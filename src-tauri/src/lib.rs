@@ -7,13 +7,14 @@ use tauri::{Emitter, Manager};
 mod commands;
 
 pub use commands::fsd::{
-    export_fsd_archive, get_linked_fsd_path, open_fsd_archive, pick_open_fsd_path,
-    pick_save_fsd_path, AppState, FsdBundle, FsdSyncEvent, StoredBoardRecord,
+    dismiss_storage_warning, export_fsd_archive, get_linked_fsd_path, get_storage_warnings,
+    open_fsd_archive, pick_open_fsd_path, pick_save_fsd_path, AppState, FsdBundle, FsdSyncEvent,
+    StoredBoardRecord,
 };
 pub use commands::p2p::{
-    close_p2p_room, create_p2p_invite, get_p2p_room_state, join_p2p_room, set_p2p_peer_role,
-    set_p2p_room_active, sync_p2p_tabs, update_p2p_cursor, P2pRoomState, RoomPeerPresence,
-    RoomShareState, RoomTabMeta,
+    close_p2p_room, create_p2p_invite, get_merge_conflicts, get_p2p_room_state, join_p2p_room,
+    resolve_merge_conflicts, set_p2p_peer_role, set_p2p_room_active, sync_p2p_tabs,
+    update_p2p_cursor, P2pRoomState, RoomPeerPresence, RoomShareState, RoomTabMeta,
 };
 
 pub fn list_boards_impl(state: &AppState) -> Result<Vec<fsd_contract::BoardMeta>, String> {
@@ -124,8 +125,15 @@ pub fn dispatch_command_with_persist(
         state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
         if let Some(room_state) = app.try_state::<P2pRoomState>() {
             let room_state = room_state.inner().clone();
+            let app_state = state.clone();
             tauri::async_runtime::spawn(async move {
-                commands::p2p::broadcast_board_delta(room_state, board_id, delta).await;
+                commands::p2p::broadcast_board_delta_and_ack(
+                    room_state,
+                    Some(app_state),
+                    board_id,
+                    delta,
+                )
+                .await;
             });
         }
     }
@@ -151,8 +159,15 @@ async fn dispatch_command(
         state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
         if let Some(room_state) = app.try_state::<P2pRoomState>() {
             let room_state = room_state.inner().clone();
+            let app_state = state.inner().clone();
             tauri::async_runtime::spawn(async move {
-                commands::p2p::broadcast_board_delta(room_state, board_id, delta).await;
+                commands::p2p::broadcast_board_delta_and_ack(
+                    room_state,
+                    Some(app_state),
+                    board_id,
+                    delta,
+                )
+                .await;
             });
         }
     }
@@ -352,13 +367,20 @@ pub fn run() {
             set_p2p_room_active,
             set_p2p_peer_role,
             sync_p2p_tabs,
-            close_p2p_room
+            close_p2p_room,
+            get_merge_conflicts,
+            resolve_merge_conflicts,
+            get_storage_warnings,
+            dismiss_storage_warning
         ])
         .build(tauri::generate_context!());
     match app {
         Ok(built) => {
             built.run(|app_handle, event| {
                 if matches!(event, tauri::RunEvent::Exit) {
+                    if let Some(app_state) = app_handle.try_state::<AppState>() {
+                        app_state.flush_all_sync();
+                    }
                     if let Some(core) = app_handle.try_state::<std::sync::Arc<fsd_core::core::FSDCore>>() {
                         let core = core.inner().clone();
                         tauri::async_runtime::block_on(async move {

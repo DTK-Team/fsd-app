@@ -72,6 +72,17 @@ pub enum CoreEvent {
         peer_id: String,
         new_role: RoomRole,
     },
+    ConflictsDetected {
+        topic_id: TopicId,
+        conflicts: Vec<fsd_contract::NodeConflict>,
+    },
+    RoomRecovered {
+        topic_id: TopicId,
+        source: String,
+        wal_frames_replayed: usize,
+        wal_truncated: bool,
+        quarantined_files: Vec<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
