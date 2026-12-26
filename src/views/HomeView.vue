@@ -11,6 +11,7 @@ import type {
 import { useBoards, type SpaceKind, type WorkspaceBoardItem } from "../composables/useBoards";
 import BoardListSection from "../components/workspace/BoardListSection.vue";
 import type { FolderAvatarItem } from "../components/workspace/FolderIllustration.vue";
+import ConfirmDeleteModal from "../components/workspace/ConfirmDeleteModal.vue";
 import JoinRoomModal from "../components/workspace/JoinRoomModal.vue";
 import SpaceAccessModal from "../components/workspace/SpaceAccessModal.vue";
 import WorkspaceHeader from "../components/workspace/WorkspaceHeader.vue";
@@ -439,8 +440,9 @@ function handleKeydown(event: KeyboardEvent): void {
   }
   if (event.key === "Escape") {
     if (event.defaultPrevented) return;
-    if (pendingDelete.value) pendingDelete.value = null;
-    else if (modalAccessOpen.value) closeAccessModal();
+    if (pendingDelete.value) {
+      if (!deletingBoard.value) pendingDelete.value = null;
+    } else if (modalAccessOpen.value) closeAccessModal();
     else if (modalJoinOpen.value) modalJoinOpen.value = false;
   }
 }
@@ -628,39 +630,12 @@ onBeforeUnmount(() => {
       </div>
     </main>
 
-    <div v-if="pendingDelete" class="confirm-backdrop" @click.self="pendingDelete = null">
-      <div
-        class="confirm-card"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="delete-board-title"
-      >
-        <h2 id="delete-board-title" class="confirm-title">Xóa board?</h2>
-        <p class="confirm-desc">
-          Bạn có chắc muốn xóa
-          <strong>{{ pendingDelete.name.replace(/\.fsd$/i, "") }}</strong> không? Thao tác này không
-          thể hoàn tác.
-        </p>
-        <div class="confirm-actions">
-          <button
-            type="button"
-            class="confirm-cancel"
-            :disabled="deletingBoard"
-            @click="pendingDelete = null"
-          >
-            Hủy
-          </button>
-          <button
-            type="button"
-            class="confirm-danger"
-            :disabled="deletingBoard"
-            @click="confirmDeleteBoard"
-          >
-            {{ deletingBoard ? "Đang xóa..." : "Xóa" }}
-          </button>
-        </div>
-      </div>
-    </div>
+    <ConfirmDeleteModal
+      :item="pendingDelete"
+      :deleting="deletingBoard"
+      @cancel="pendingDelete = null"
+      @confirm="confirmDeleteBoard"
+    />
 
     <JoinRoomModal
       :open="modalJoinOpen"
@@ -770,74 +745,5 @@ onBeforeUnmount(() => {
 .warning-close-icon {
   width: 15px;
   height: 15px;
-}
-
-.confirm-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(9, 9, 11, 0.28);
-  padding: 16px;
-}
-
-.confirm-card {
-  width: 380px;
-  max-width: 100%;
-  border: 1px solid var(--border-default);
-  border-radius: 14px;
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  box-shadow: 0 24px 60px rgba(9, 9, 11, 0.22);
-  padding: 20px 22px;
-}
-
-.confirm-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-}
-
-.confirm-desc {
-  margin: 8px 0 18px;
-  font-size: 13.5px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-}
-
-.confirm-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.confirm-cancel,
-.confirm-danger {
-  height: 36px;
-  padding: 0 16px;
-  border-radius: 8px;
-  font-size: 13px;
-  font-weight: 600;
-  cursor: pointer;
-}
-
-.confirm-cancel {
-  border: 1px solid var(--border-default);
-  background: var(--bg-app);
-  color: var(--text-primary);
-}
-
-.confirm-danger {
-  border: 0;
-  background: var(--danger);
-  color: #fff;
-}
-
-.confirm-cancel:disabled,
-.confirm-danger:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
 }
 </style>

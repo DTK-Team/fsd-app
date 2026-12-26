@@ -4,7 +4,7 @@ import {
   AlertCircle,
   ArrowLeft,
   CheckCircle2,
-  CloudCheck,
+  Cloud,
   CloudOff,
   Download,
   History,
@@ -144,12 +144,16 @@ const autoSaveMeta = computed(() => {
     return {
       icon: RefreshCw,
       spinning: true,
-      iconClass: "text-[var(--accent-primary)]",
+      showDot: false,
+      dotClass: "bg-[var(--accent-primary)]",
+      triggerClass: "text-[var(--accent-primary)] hover:bg-[var(--text-primary)]/[0.06]",
+      openTriggerClass: "bg-[var(--text-primary)]/[0.08]",
       badgeClass: "bg-[var(--accent-soft)] text-[var(--accent-primary)]",
       title: props.isShared ? "Đang đồng bộ…" : "Đang tự động lưu…",
       description: props.isShared
-        ? "Đang ghi thay đổi vào nhật ký cục bộ và gửi cho nhóm."
-        : "Đang tự động ghi thay đổi vào tệp trên máy.",
+        ? "Đang ghi thay đổi cục bộ và gửi tới thành viên trong phòng."
+        : "Đang ghi thay đổi vào tệp trên máy.",
+      modeLabel: props.isShared ? "WAL · Đang gửi P2P" : "Đang ghi cục bộ",
       scopeLabel,
       ariaLabel: props.isShared
         ? "Đang tự động lưu và đồng bộ Team Space"
@@ -160,10 +164,14 @@ const autoSaveMeta = computed(() => {
     return {
       icon: AlertCircle,
       spinning: false,
-      iconClass: "text-[var(--danger)]",
+      showDot: false,
+      dotClass: "bg-[var(--danger)]",
+      triggerClass: "text-[var(--danger)] hover:bg-[var(--text-primary)]/[0.06]",
+      openTriggerClass: "bg-[var(--text-primary)]/[0.08]",
       badgeClass: "bg-[var(--danger-soft)] text-[var(--danger)]",
       title: "Lưu tự động gặp lỗi",
-      description: "Thử lưu thủ công (Ctrl/Cmd+S) hoặc kiểm tra quyền ghi tệp.",
+      description: "Không thể tự động lưu. Thử nhấn Ctrl/Cmd+S hoặc kiểm tra quyền ghi tệp.",
+      modeLabel: "Cần kiểm tra",
       scopeLabel,
       ariaLabel: "Lưu tự động gặp lỗi — nhấn để xem chi tiết",
     };
@@ -172,22 +180,32 @@ const autoSaveMeta = computed(() => {
     return {
       icon: CloudOff,
       spinning: false,
-      iconClass: "text-[var(--warning)]",
+      showDot: false,
+      dotClass: "bg-[var(--warning)]",
+      triggerClass: "text-[var(--warning)] hover:bg-[var(--text-primary)]/[0.06]",
+      openTriggerClass: "bg-[var(--text-primary)]/[0.08]",
       badgeClass: "bg-[var(--warning-soft)] text-[var(--warning)]",
-      title: "Đã lưu cục bộ (chờ mạng)",
-      description: "Mọi thay đổi vẫn được tự lưu trên máy và sẽ tự đồng bộ khi có mạng lại.",
+      title: "Đã lưu cục bộ",
+      description:
+        "Chưa có kết nối mạng. Thay đổi vẫn được lưu an toàn và sẽ tự đồng bộ khi có mạng lại.",
+      modeLabel: "WAL cục bộ · Chờ mạng",
       scopeLabel,
       ariaLabel: "Đã lưu cục bộ, đang chờ mạng để đồng bộ Team Space",
     };
   }
   if (props.isShared) {
     return {
-      icon: CloudCheck,
+      icon: Cloud,
       spinning: false,
-      iconClass: "text-[var(--success)]",
-      badgeClass: "bg-[var(--success-soft)] text-[var(--success)]",
+      showDot: true,
+      dotClass: "bg-[var(--success)]",
+      triggerClass:
+        "text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]",
+      openTriggerClass: "bg-[var(--text-primary)]/[0.08] text-[var(--text-primary)]",
+      badgeClass: "bg-[var(--bg-surface)] text-[var(--text-primary)]",
       title: "Đã lưu & đồng bộ",
-      description: "Tự động lưu WAL tức thì, nén snapshot mỗi 3 giây và đồng bộ P2P.",
+      description: "Mọi thay đổi đã được lưu an toàn và đồng bộ với thành viên trong phòng.",
+      modeLabel: "WAL · Đồng bộ P2P",
       scopeLabel,
       ariaLabel: "Đã tự động lưu và đồng bộ Team Space",
     };
@@ -195,10 +213,15 @@ const autoSaveMeta = computed(() => {
   return {
     icon: CheckCircle2,
     spinning: false,
-    iconClass: "text-[var(--success)]",
+    showDot: false,
+    dotClass: "bg-[var(--success)]",
+    triggerClass:
+      "text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]",
+    openTriggerClass: "bg-[var(--text-primary)]/[0.08] text-[var(--text-primary)]",
     badgeClass: "bg-[var(--success-soft)] text-[var(--success)]",
     title: "Đã tự động lưu",
-    description: "Mọi thay đổi tự động lưu trên máy sau 300 ms.",
+    description: "Mọi thay đổi được tự động lưu an toàn trên máy của bạn.",
+    modeLabel: "Tự động lưu · 300 ms",
     scopeLabel,
     ariaLabel: "Đã tự động lưu trên máy",
   };
@@ -339,10 +362,10 @@ function onSubmitRename(): void {
         type="button"
         title="Về Trang chủ"
         aria-label="Về Trang chủ"
-        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md border border-[var(--border-default)] text-[var(--text-primary)] transition hover:bg-[var(--bg-surface)]"
+        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="emit('go-home')"
       >
-        <ArrowLeft class="h-4 w-4" />
+        <ArrowLeft class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
       </button>
 
       <button
@@ -350,7 +373,7 @@ function onSubmitRename(): void {
         :title="leftCollapsed ? 'Mở thanh công cụ' : 'Thu gọn thanh công cụ'"
         :aria-label="leftCollapsed ? 'Mở thanh công cụ' : 'Thu gọn thanh công cụ'"
         :aria-pressed="!leftCollapsed"
-        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md border border-transparent text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="emit('toggle-left')"
       >
         <PanelLeft class="h-4 w-4" />
@@ -363,7 +386,7 @@ function onSubmitRename(): void {
         title="Hoàn tác"
         aria-label="Hoàn tác"
         :disabled="!canEdit || !canUndo"
-        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md border border-transparent text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-transparent disabled:hover:bg-transparent"
+        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
         @click="emit('undo')"
       >
         <Undo2 class="h-3.5 w-3.5" />
@@ -374,7 +397,7 @@ function onSubmitRename(): void {
         title="Làm lại"
         aria-label="Làm lại"
         :disabled="!canEdit || !canRedo"
-        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md border border-transparent text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:border-transparent disabled:hover:bg-transparent"
+        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
         @click="emit('redo')"
       >
         <Redo2 class="h-3.5 w-3.5" />
@@ -430,66 +453,91 @@ function onSubmitRename(): void {
         <button
           type="button"
           :aria-expanded="autoSavePopoverOpen"
-          aria-haspopup="true"
+          aria-controls="autosave-status-popover"
           :aria-label="autoSaveMeta.ariaLabel"
-          :title="autoSaveMeta.title"
-          class="inline-flex h-[26px] w-[26px] cursor-pointer items-center justify-center rounded-md transition hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
-          :class="autoSaveMeta.iconClass"
+          class="relative inline-flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-md transition duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+          :class="[
+            autoSaveMeta.triggerClass,
+            autoSavePopoverOpen ? autoSaveMeta.openTriggerClass : '',
+          ]"
           @click="toggleAutoSavePopover"
         >
           <component
             :is="autoSaveMeta.icon"
-            class="h-3.5 w-3.5"
+            class="h-4 w-4"
+            :stroke-width="1.75"
             :class="autoSaveMeta.spinning ? 'animate-spin motion-reduce:animate-none' : ''"
+            aria-hidden="true"
+          />
+          <span
+            v-if="autoSaveMeta.showDot"
+            class="absolute bottom-[4px] right-[3px] h-[7px] w-[7px] rounded-full ring-[1.5px] ring-[var(--bg-app)]"
+            :class="autoSaveMeta.dotClass"
             aria-hidden="true"
           />
         </button>
 
         <div
+          id="autosave-status-popover"
           role="status"
           aria-live="polite"
-          class="absolute left-3 right-3 top-[calc(100%+6px)] z-50 rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-3 text-left shadow-[0_12px_32px_-8px_rgba(9,9,11,0.22)] transition sm:left-0 sm:right-auto sm:top-[calc(100%+8px)] sm:w-[272px]"
+          class="absolute left-3 right-3 top-[calc(100%+6px)] z-50 rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] text-left shadow-[0_12px_32px_-10px_rgba(9,9,11,0.18),0_2px_8px_-2px_rgba(9,9,11,0.06)] transition duration-150 ease-out before:absolute before:inset-x-0 before:-top-2 before:h-2 before:content-[''] sm:left-0 sm:right-auto sm:top-[calc(100%+8px)] sm:w-[280px]"
           :class="
             autoSavePopoverOpen
               ? 'pointer-events-auto translate-y-0 opacity-100'
               : 'pointer-events-none -translate-y-1 opacity-0 group-hover:pointer-events-auto group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:pointer-events-auto group-focus-within:translate-y-0 group-focus-within:opacity-100'
           "
         >
-          <div class="flex items-start gap-2.5">
+          <div class="flex items-start gap-3 p-3.5">
             <span
-              class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md"
+              class="relative mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg"
               :class="autoSaveMeta.badgeClass"
             >
               <component
                 :is="autoSaveMeta.icon"
-                class="h-3.5 w-3.5"
+                class="h-4 w-4"
+                :stroke-width="1.75"
                 :class="autoSaveMeta.spinning ? 'animate-spin motion-reduce:animate-none' : ''"
+                aria-hidden="true"
+              />
+              <span
+                v-if="autoSaveMeta.showDot"
+                class="absolute bottom-[5px] right-[5px] h-[7px] w-[7px] rounded-full ring-[1.5px] ring-[var(--bg-surface)]"
+                :class="autoSaveMeta.dotClass"
                 aria-hidden="true"
               />
             </span>
             <div class="min-w-0 flex-1">
               <div class="flex items-center justify-between gap-2">
                 <p
-                  class="truncate text-[12.5px] font-semibold leading-4 text-[var(--text-primary)]"
+                  class="truncate text-[13px] font-semibold leading-5 tracking-[-0.01em] text-[var(--text-primary)]"
                 >
                   {{ autoSaveMeta.title }}
                 </p>
                 <span
-                  class="shrink-0 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--text-secondary)]"
+                  class="inline-flex shrink-0 items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[10.5px] font-medium leading-none text-[var(--text-secondary)]"
                 >
+                  <span
+                    class="h-1.5 w-1.5 rounded-full"
+                    :class="autoSaveMeta.dotClass"
+                    aria-hidden="true"
+                  />
                   {{ autoSaveMeta.scopeLabel }}
                 </span>
               </div>
-              <p class="mt-1 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
+              <p class="mt-1 text-[12px] leading-[1.45] text-[var(--text-secondary)]">
                 {{ autoSaveMeta.description }}
               </p>
-              <p
-                v-if="lastSavedAt"
-                class="mt-1.5 text-[11px] tabular-nums text-[var(--text-secondary)]/85"
-              >
-                Cập nhật lúc {{ lastSavedAt }}
-              </p>
             </div>
+          </div>
+
+          <div
+            class="flex items-center justify-between gap-2 rounded-b-xl border-t border-[var(--border-default)]/80 bg-[var(--bg-surface)]/60 px-3.5 py-2 text-[11px] text-[var(--text-secondary)]"
+          >
+            <span class="truncate">{{ autoSaveMeta.modeLabel }}</span>
+            <span class="shrink-0 tabular-nums text-[var(--text-secondary)]/90">
+              {{ lastSavedAt ? `Lúc ${lastSavedAt}` : "Tự động" }}
+            </span>
           </div>
         </div>
       </div>
@@ -520,14 +568,11 @@ function onSubmitRename(): void {
           :aria-expanded="offlinePopoverOpen"
           aria-haspopup="true"
           aria-label="Đang offline — xem chi tiết"
-          class="relative inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md border border-[var(--warning)]/35 bg-[var(--warning-soft)] text-[var(--warning)] transition hover:border-[var(--warning)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--warning)]"
+          class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--warning)] transition hover:bg-[var(--text-primary)]/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--warning)]"
+          :class="offlinePopoverOpen ? 'bg-[var(--text-primary)]/[0.08]' : ''"
           @click="toggleOfflinePopover"
         >
-          <WifiOff class="h-3.5 w-3.5" aria-hidden="true" />
-          <span
-            class="absolute -right-0.5 -top-0.5 h-2 w-2 rounded-full bg-[var(--warning)] ring-2 ring-[var(--bg-app)]"
-            aria-hidden="true"
-          />
+          <WifiOff class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
         </button>
 
         <div
@@ -562,11 +607,11 @@ function onSubmitRename(): void {
         title="Lịch sử phiên bản (Snapshot)"
         aria-label="Lịch sử phiên bản (Snapshot)"
         :aria-expanded="snapshotsOpen"
-        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md border transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         :class="
           snapshotsOpen
-            ? 'border-[var(--accent-primary)]/40 bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-            : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+            ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+            : 'text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]'
         "
         @click="emit('toggle-snapshots')"
       >
@@ -575,17 +620,27 @@ function onSubmitRename(): void {
 
       <button
         type="button"
-        :title="isShared ? 'Quản lý chia sẻ P2P' : 'Chia sẻ tệp qua P2P'"
-        class="inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md bg-[var(--primary)] px-2.5 text-xs font-medium text-[var(--primary-fg)] transition hover:opacity-90"
+        :title="
+          isShared
+            ? isOffline
+              ? 'Quản lý chia sẻ P2P (mất kết nối)'
+              : 'Quản lý chia sẻ P2P (đang kết nối)'
+            : 'Chia sẻ tệp qua P2P'
+        "
+        :aria-label="
+          isShared
+            ? isOffline
+              ? 'Quản lý chia sẻ P2P — đang mất kết nối'
+              : 'Quản lý chia sẻ P2P — đã kết nối phòng'
+            : 'Chia sẻ tệp qua P2P'
+        "
+        class="relative inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="emit('share')"
       >
-        <Share2 class="h-3.5 w-3.5" />
-        <span>Chia sẻ</span>
+        <Share2 class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
         <span
-          v-if="isShared"
-          class="ml-0.5 h-1.5 w-1.5 rounded-full"
-          :class="isOffline ? 'bg-amber-400' : 'bg-[var(--success)]'"
-          :title="isOffline ? 'Đang mất kết nối với thành viên khác' : 'Đã kết nối phòng P2P'"
+          v-if="isShared && !isOffline"
+          class="absolute right-[3px] top-[3px] h-[7px] w-[7px] rounded-full bg-[var(--success)] ring-[1.5px] ring-[var(--bg-app)]"
           aria-hidden="true"
         />
       </button>
@@ -593,10 +648,10 @@ function onSubmitRename(): void {
       <button
         type="button"
         title="Xuất PDF / .fsd"
-        class="inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md border border-[var(--border-default)] px-2.5 text-xs font-medium transition hover:bg-[var(--bg-surface)]"
+        class="inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="emit('export')"
       >
-        <Download class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+        <Download class="h-3.5 w-3.5" aria-hidden="true" />
         <span class="hidden lg:inline">Export</span>
       </button>
 
@@ -605,10 +660,10 @@ function onSubmitRename(): void {
         :title="rightCollapsed ? 'Mở bảng thuộc tính' : 'Thu gọn bảng thuộc tính'"
         :aria-label="rightCollapsed ? 'Mở bảng thuộc tính' : 'Thu gọn bảng thuộc tính'"
         :aria-pressed="!rightCollapsed"
-        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md border border-[var(--border-default)] text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="emit('toggle-right')"
       >
-        <PanelRight class="h-4 w-4" />
+        <PanelRight class="h-4 w-4" aria-hidden="true" />
       </button>
     </div>
   </header>
