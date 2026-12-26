@@ -434,10 +434,7 @@ async function handleRenameBoard(nextTitle: string): Promise<void> {
         title: updated.title,
       });
     }
-    notify.success("Đã đổi tên tệp", {
-      description: formatDocTitle(updated.title),
-      id: "rename-board",
-    });
+    notify.success("Đã đổi tên tệp", { id: "rename-board" });
   } catch (err: unknown) {
     console.error("Không thể đổi tên tệp:", err);
     notify.error("Không thể đổi tên tệp", {
@@ -473,10 +470,7 @@ async function exportBoardToPath(boardId: string, destPath: string): Promise<voi
     }
     const savedName = extractFsdFileName(destPath);
     applyBoardTitle(boardId, savedName);
-    notify.success("Đã lưu tệp", {
-      description: savedName,
-      id: "save-fsd",
-    });
+    notify.success(`Đã lưu ${savedName}`, { id: "save-fsd" });
   } catch (err: unknown) {
     console.error("Không thể lưu tệp .fsd:", err);
     notify.error("Không thể lưu tệp", {
@@ -494,9 +488,7 @@ async function handleSaveAs(): Promise<void> {
     return;
   }
   if (!props.adapter.exportFsdArchive) {
-    notify.info("Không hỗ trợ lưu tệp .fsd", {
-      description: "Tính năng này chỉ khả dụng trên ứng dụng máy tính.",
-    });
+    notify.info("Lưu tệp .fsd chỉ có trên bản máy tính");
     return;
   }
   if (exportingArchive.value) return;
@@ -526,9 +518,7 @@ async function handleSave(): Promise<void> {
     return;
   }
   if (!props.adapter.exportFsdArchive) {
-    notify.info("Không hỗ trợ lưu tệp .fsd", {
-      description: "Tính năng này chỉ khả dụng trên ứng dụng máy tính.",
-    });
+    notify.info("Lưu tệp .fsd chỉ có trên bản máy tính");
     return;
   }
   if (exportingArchive.value) return;
@@ -651,12 +641,10 @@ async function handleCreateInvite(displayName: string): Promise<void> {
       ?.writeText(joinCode)
       .then(() => true)
       .catch(() => false);
-    notify.success("Đã tạo liên kết chia sẻ", {
-      description: copied
-        ? "Liên kết phòng đã được sao chép vào bộ nhớ tạm."
-        : "Sao chép liên kết để mời thành viên tham gia.",
-      id: "room-invite",
-    });
+    notify.success(
+      copied ? "Đã tạo và sao chép liên kết phòng" : "Đã tạo liên kết phòng",
+      { id: "room-invite" }
+    );
     emit("board-shared", {
       boardId,
       joinCode,
@@ -680,11 +668,7 @@ async function handleChangePeerRole(peerId: string, role: BoardAccessRole): Prom
   try {
     const nextState = await props.adapter.setPeerRole(activeBoardId.value, peerId, role);
     applyRoomState(nextState);
-    notify.success("Đã cập nhật quyền thành viên", {
-      description:
-        role === "can_edit"
-          ? "Thành viên hiện có thể chỉnh sửa bảng."
-          : "Thành viên đã chuyển sang chế độ chỉ xem.",
+    notify.success(role === "can_edit" ? "Đã cấp quyền chỉnh sửa" : "Đã chuyển sang chỉ xem", {
       id: "peer-role",
     });
   } catch (err: unknown) {
@@ -698,10 +682,7 @@ async function handleStopSharing(): Promise<void> {
   if (!props.adapter.closeRoom) {
     resetRoomState();
     showShareModal.value = false;
-    notify.info("Đã dừng chia sẻ tệp", {
-      description: "Tệp đã chuyển về chế độ riêng tư.",
-      id: "close-room",
-    });
+    notify.info("Đã dừng chia sẻ tệp", { id: "close-room" });
     return;
   }
   if (shareClosing.value) return;
@@ -713,10 +694,7 @@ async function handleStopSharing(): Promise<void> {
     canEdit.value = true;
     remoteCursors.value = {};
     emit("board-unshared", activeBoardId.value);
-    notify.success("Đã dừng chia sẻ phòng", {
-      description: "Tệp đã chuyển về chế độ riêng tư.",
-      id: "close-room",
-    });
+    notify.success("Đã dừng chia sẻ phòng", { id: "close-room" });
   } catch (err: unknown) {
     shareError.value = formatFsdErrorMessage(err, "Không thể đóng phòng P2P.");
   } finally {
@@ -858,10 +836,7 @@ function handlePointerMove(e: PointerEvent): void {
 
 function handleExport() {
   // TODO(DRA-19): kết nối hộp thoại xuất PDF / PNG.
-  notify.info("Tính năng xuất tệp sắp ra mắt", {
-    description: "Hỗ trợ xuất PNG và PDF đang được hoàn thiện.",
-    id: "export-soon",
-  });
+  notify.info("Xuất PNG / PDF sắp ra mắt", { id: "export-soon" });
 }
 
 function onKeyDown(e: KeyboardEvent) {
@@ -898,8 +873,7 @@ async function bindFsdSync(boardId: string): Promise<void> {
         if (event.title) {
           applyBoardTitle(event.boardId, event.title);
           if (event.renamedFromFinder) {
-            notify.info("Tệp đã đổi tên trên máy", {
-              description: formatDocTitle(event.title),
+            notify.info(`Đã đổi tên thành ${formatDocTitle(event.title)}`, {
               id: "fsd-finder-rename",
             });
           }
@@ -958,8 +932,7 @@ watch(
     }
     if (!shared || !disconnected) {
       if (isOfflineShared.value && shared) {
-        notify.success("Đã kết nối lại phòng P2P", {
-          description: "Thay đổi sẽ được đồng bộ tự động.",
+        notify.success("Đã kết nối lại phòng", {
           id: "p2p-connection",
           system: "unfocused",
         });
@@ -971,8 +944,7 @@ watch(
       offlineGraceTimer = null;
       if (isRoomDisconnected.value && !isOfflineShared.value) {
         isOfflineShared.value = true;
-        notify.warning("Mất kết nối phòng P2P", {
-          description: "Thay đổi vẫn được lưu cục bộ và sẽ tự hợp nhất khi có mạng lại.",
+        notify.warning("Mất kết nối phòng — đang lưu cục bộ", {
           id: "p2p-connection",
           system: "unfocused",
         });
@@ -1017,8 +989,7 @@ watch(
   () => mergeConflicts.value.length,
   (nextCount, prevCount = 0) => {
     if (nextCount > 0 && prevCount === 0) {
-      notify.warning("Phát hiện xung đột khi hợp nhất", {
-        description: `Có ${nextCount} thay đổi cần bạn chọn phiên bản giữ lại.`,
+      notify.warning(`Có ${nextCount} xung đột cần hợp nhất`, {
         id: "merge-conflicts",
         system: true,
       });
@@ -1116,25 +1087,20 @@ async function bindMergeConflicts(boardId: string): Promise<void> {
         boardId,
         (event) => {
           if (event.concurrent) {
-            const description = event.resolvedByIsLocal
-              ? "Hai máy vừa áp dụng cùng lúc — đã giữ bản lựa chọn của bạn."
+            const title = event.resolvedByIsLocal
+              ? "Đã giữ bản hợp nhất của bạn"
               : event.resolverName
-                ? `Hai máy vừa áp dụng cùng lúc — đã đồng bộ theo bản của ${event.resolverName}.`
-                : "Hai máy vừa áp dụng cùng lúc — cả phòng đã hội tụ về cùng một bản.";
-            notify.info("Đã đồng bộ xung đột", {
-              description,
-              id: "merge-conflict-resolved",
-            });
+                ? `Đã đồng bộ theo bản của ${event.resolverName}`
+                : "Đã đồng bộ bản hợp nhất";
+            notify.info(title, { id: "merge-conflict-resolved" });
           } else {
             const actor = event.resolverName?.trim();
             const countText =
               event.resolvedCount > 0 ? `${event.resolvedCount} xung đột` : "xung đột";
-            notify.info("Xung đột đã được hợp nhất", {
-              description: actor
-                ? `${actor} đã xử lý ${countText} cho cả phòng.`
-                : `Một thành viên trong phòng đã xử lý ${countText}.`,
-              id: "merge-conflict-resolved",
-            });
+            notify.info(
+              actor ? `${actor} đã hợp nhất ${countText}` : `Đã hợp nhất ${countText}`,
+              { id: "merge-conflict-resolved" }
+            );
           }
         }
       );
@@ -1176,10 +1142,7 @@ async function handleResolveConflicts(choices: ConflictResolutionEntry[]): Promi
   try {
     await props.adapter.resolveMergeConflicts(activeBoardId.value, choices);
     mergeConflicts.value = [];
-    notify.success("Đã áp dụng lựa chọn hợp nhất", {
-      description: "Các thành viên khác trong phòng sẽ tự động đồng bộ theo bản này.",
-      id: "merge-conflict-resolved",
-    });
+    notify.success("Đã áp dụng bản hợp nhất", { id: "merge-conflict-resolved" });
   } catch (err: unknown) {
     conflictError.value =
       typeof err === "string"
@@ -1317,8 +1280,7 @@ async function handleCreateSnapshot(label: string | null): Promise<void> {
   try {
     await props.adapter.createSnapshot(activeBoardId.value, label, false);
     await loadSnapshots(activeBoardId.value);
-    notify.success("Đã lưu bản snapshot", {
-      description: label || "Mốc thời gian mới đã được ghi lại.",
+    notify.success(label ? `Đã lưu mốc "${label}"` : "Đã lưu bản snapshot", {
       id: "snapshot-create",
     });
   } catch (err: unknown) {
@@ -1336,10 +1298,7 @@ async function handleRestoreSnapshot(snapshotId: string): Promise<void> {
   try {
     await props.adapter.restoreSnapshot(activeBoardId.value, snapshotId);
     await loadSnapshots(activeBoardId.value);
-    notify.success("Đã khôi phục bản snapshot", {
-      description: "Hệ thống đã tự lưu mốc 'Trước khi khôi phục' để bạn quay lại nếu cần.",
-      id: "snapshot-restore",
-    });
+    notify.success("Đã khôi phục bản snapshot", { id: "snapshot-restore" });
   } catch (err: unknown) {
     snapshotsError.value = formatFsdErrorMessage(err, "Không thể khôi phục bản snapshot.");
   } finally {

@@ -149,13 +149,10 @@ async function openFsdAtPath(filePath: string, displayName?: string): Promise<vo
     notifyMissingAssets(result.missingAssets, (msg) =>
       notify.warning("Một số tài nguyên bị thiếu", { description: msg })
     );
-    notify.success(`Đã mở ${fileName}`, {
-      description:
-        result.role === "can_view"
-          ? "Đang mở ở chế độ chỉ xem."
-          : "Tệp đã liên kết và tự động đồng bộ khi lưu.",
-      id: "open-fsd",
-    });
+    notify.success(
+      result.role === "can_view" ? `Đã mở ${fileName} (Chỉ xem)` : `Đã mở ${fileName}`,
+      { id: "open-fsd" }
+    );
     openBoardWithTab(result.snapshot.meta);
   } catch (err: unknown) {
     notify.error("Không thể mở tệp .fsd", {
@@ -321,5 +318,5 @@ onBeforeUnmount(() => {
     </div>
   </div>
   <ShortcutsModal :open="shortcutsOpen" @close="shortcutsOpen = false" />
-  <AppToaster />
+  <AppToaster :offset-bottom="activeBoard ? 112 : 24" />
 </template>

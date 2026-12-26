@@ -3,7 +3,6 @@ import { computed, reactive, watch } from "vue";
 import {
   AlertTriangle,
   Check,
-  GitMerge,
   Layers,
   Loader2,
   Move,
@@ -11,13 +10,21 @@ import {
   SlidersHorizontal,
   Trash2,
   Type,
-  Users,
 } from "lucide-vue-next";
 import type { ConflictResolutionEntry, NodeConflict, ShapeNode } from "@drawteam/contract";
 import type { RoomPeerPresence } from "../../adapters/backendAdapter";
 import ConflictNodePreview from "./ConflictNodePreview.vue";
 
 type ResolutionChoice = "keep_local" | "keep_remote";
+
+interface PeerAvatar {
+  peerId: string;
+  name: string;
+  tooltip: string;
+  initials: string;
+  color: string;
+  isLocal: boolean;
+}
 
 interface FieldMeta {
   label: string;
@@ -71,21 +78,51 @@ const props = withDefaults(
   }
 );
 
-const onlineEditorNames = computed<string[]>(() => {
-  const seen = new Set<string>();
-  const names: string[] = [];
-  for (const peer of props.onlineEditors) {
-    if (seen.has(peer.peerId)) continue;
-    seen.add(peer.peerId);
-    const raw = peer.displayName?.trim();
-    if (peer.peerId === "local") {
-      names.push(raw && raw !== "You" ? `${raw} (Bạn)` : "Bạn");
-    } else if (raw) {
-      names.push(raw);
-    }
+const PEER_COLORS = ["#10b981", "#7c3aed", "#d97706", "#2563eb", "#db2777", "#0891b2"] as const;
+
+function peerColor(peerId: string): string {
+  if (peerId === "local") return "#18181b";
+  let hash = 0;
+  for (let i = 0; i < peerId.length; i += 1) {
+    hash = (hash * 31 + peerId.charCodeAt(i)) >>> 0;
   }
-  return names;
+  return PEER_COLORS[hash % PEER_COLORS.length];
+}
+
+function peerInitials(displayName: string, peerId: string): string {
+  const source = (displayName.trim() || peerId.trim() || "?").replace(/[^a-zA-Z0-9\p{L}\s]/gu, "");
+  const parts = source.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  return source.slice(0, 2).toUpperCase() || "?";
+}
+
+const onlineEditorAvatars = computed<PeerAvatar[]>(() => {
+  const seen = new Set<string>();
+  const list: PeerAvatar[] = [];
+  for (const peer of props.onlineEditors) {
+    if (!peer.peerId || seen.has(peer.peerId)) continue;
+    seen.add(peer.peerId);
+    const isLocal = peer.peerId === "local";
+    const raw = peer.displayName?.trim() || (isLocal ? "Bạn" : peer.peerId);
+    const name = isLocal && raw === "You" ? "Bạn" : raw;
+    list.push({
+      peerId: peer.peerId,
+      name,
+      tooltip: isLocal ? (name === "Bạn" ? "Bạn (đang online)" : `${name} (Bạn)`) : name,
+      initials: peerInitials(name, peer.peerId),
+      color: peerColor(peer.peerId),
+      isLocal,
+    });
+  }
+  return list.sort((a, b) => Number(b.isLocal) - Number(a.isLocal));
 });
+
+const visibleHeaderAvatars = computed(() => onlineEditorAvatars.value.slice(0, 4));
+const hiddenHeaderAvatarCount = computed(() =>
+  Math.max(0, onlineEditorAvatars.value.length - visibleHeaderAvatars.value.length)
+);
 
 const emit = defineEmits<{
   (e: "resolve", choices: ConflictResolutionEntry[]): void;
@@ -238,29 +275,21 @@ function formatScalarValue(conflict: NodeConflict, val: unknown): string {
     if (meta.isColor || HEX_COLOR_RE.test(trimmed)) return trimmed.toUpperCase();
     return ENUM_LABELS[trimmed] ?? val;
   }
-  try {
-    return JSON.stringify(val);
-  } catch {
-    return String(val);
-  }
+  return "Đã cập nhật";
 }
 
 function summarizeNodeObject(node: Record<string, unknown>): {
   kindLabel: string;
   text: string | null;
-  coords: string | null;
+  size: string | null;
   fill: string | null;
 } {
   const kindRaw = typeof node.kind === "string" ? node.kind : "";
   const kindLabel = ENUM_LABELS[kindRaw] ?? (kindRaw || "Khối");
   const text = typeof node.text === "string" && node.text.trim() ? node.text.trim() : null;
-  const x = typeof node.x === "number" ? Math.round(node.x) : null;
-  const y = typeof node.y === "number" ? Math.round(node.y) : null;
   const w = typeof node.width === "number" ? Math.round(node.width) : null;
   const h = typeof node.height === "number" ? Math.round(node.height) : null;
-  const parts: string[] = [];
-  if (x !== null && y !== null) parts.push(`(${x}, ${y})`);
-  if (w !== null && h !== null) parts.push(`${w}×${h}px`);
+  const size = w !== null && h !== null ? `${w}×${h}px` : null;
   const style =
     typeof node.style === "object" && node.style !== null
       ? (node.style as Record<string, unknown>)
@@ -272,17 +301,9 @@ function summarizeNodeObject(node: Record<string, unknown>): {
   return {
     kindLabel,
     text,
-    coords: parts.length > 0 ? parts.join(" · ") : null,
+    size,
     fill,
   };
-}
-
-function formatRawJson(val: unknown): string {
-  try {
-    return JSON.stringify(val, null, 2);
-  } catch {
-    return String(val);
-  }
 }
 
 interface SideOption {
@@ -294,7 +315,6 @@ interface SideOption {
   nodeSummary: ReturnType<typeof summarizeNodeObject> | null;
   formattedValue: string;
   isEmptyScalar: boolean;
-  rawJson: string | null;
 }
 
 function getSideOptions(conflict: NodeConflict): SideOption[] {
@@ -317,7 +337,6 @@ function getSideOptions(conflict: NodeConflict): SideOption[] {
       nodeSummary,
       formattedValue: formatScalarValue(conflict, value),
       isEmptyScalar: value === null || value === undefined || value === "",
-      rawJson: nodeSummary ? formatRawJson(value) : null,
     };
   });
 }
@@ -485,91 +504,147 @@ function handleAutoMergeAll(): void {
   if (!props.canEdit || props.resolving) return;
   emit("auto-merge-all");
 }
+
+function isSingleDeleteConflict(group: ConflictGroup): boolean {
+  return (
+    Boolean(group.preview) &&
+    group.conflicts.length === 1 &&
+    group.conflicts[0].kind !== "field_modified"
+  );
+}
+
+function getSingleDeleteSize(group: ConflictGroup): string | null {
+  if (!isSingleDeleteConflict(group) || !group.preview) return null;
+  const node = group.preview.localNode ?? group.preview.remoteNode;
+  if (!node) return null;
+  const w = Math.round(node.width);
+  const h = Math.round(node.height);
+  return `${w}×${h}px`;
+}
+
+function isMixedGroup(group: ConflictGroup): boolean {
+  return group.selectedLocalCount > 0 && group.selectedRemoteCount > 0;
+}
 </script>
 
 <template>
   <Teleport to="body">
     <div
       v-if="open"
-      class="fixed inset-0 z-50 flex items-center justify-center bg-black/40 p-4 backdrop-blur-[2px]"
+      class="fixed inset-0 z-50 flex items-center justify-center overflow-hidden overscroll-contain bg-black/40 p-4 backdrop-blur-[2px]"
       role="dialog"
       aria-modal="true"
       aria-labelledby="merge-diff-title"
       aria-describedby="merge-diff-desc"
     >
       <div
-        class="flex max-h-[86vh] w-full max-w-[860px] flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[0_24px_60px_-16px_rgba(9,9,11,0.32)]"
+        class="flex max-h-[84vh] w-full max-w-[780px] flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[0_24px_64px_-16px_rgba(9,9,11,0.28)]"
       >
         <!-- Header -->
-        <header class="border-b border-[var(--border-default)] px-6 py-4">
-          <div class="flex items-start gap-3.5">
-            <div
-              class="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-[var(--warning)]/25 bg-[var(--warning-soft)] text-[var(--warning)]"
-            >
-              <GitMerge class="h-5 w-5" aria-hidden="true" />
-            </div>
+        <header class="shrink-0 border-b border-[var(--border-default)]">
+          <div class="flex items-start justify-between gap-4 px-5 py-4">
             <div class="min-w-0 flex-1">
-              <div class="flex flex-wrap items-center gap-2">
+              <div class="flex flex-wrap items-baseline gap-2">
                 <h2
                   id="merge-diff-title"
-                  class="text-[16px] leading-6 font-bold tracking-[-0.015em]"
+                  class="text-[15px] leading-6 font-semibold tracking-[-0.015em] text-[var(--text-primary)]"
                 >
                   Xung đột khi hợp nhất
                 </h2>
                 <span
-                  class="inline-flex items-center rounded-full border border-[var(--warning)]/30 bg-[var(--warning-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--warning)]"
+                  v-if="conflicts.length > 1"
+                  class="text-[12px] text-[var(--text-secondary)] tabular-nums"
                 >
-                  {{ conflicts.length }} thay đổi · {{ groupedConflicts.length }} khối
+                  {{
+                    groupedConflicts.length > 1
+                      ? `${conflicts.length} mục · ${groupedConflicts.length} khối`
+                      : `${conflicts.length} mục`
+                  }}
                 </span>
               </div>
               <p
                 id="merge-diff-desc"
-                class="mt-1 text-[12.5px] leading-relaxed text-[var(--text-secondary)]"
+                class="mt-0.5 text-[12.5px] leading-relaxed text-[var(--text-secondary)]"
               >
-                Hai máy cùng sửa một thuộc tính khi tách kết nối. Chọn phiên bản muốn giữ cho từng
-                mục để tiếp tục chỉnh sửa.
+                {{
+                  onlineEditorAvatars.length > 1
+                    ? "Chọn phiên bản muốn giữ. Chỉ cần 1 người áp dụng để đồng bộ cả phòng."
+                    : "Chọn phiên bản muốn giữ để tiếp tục."
+                }}
               </p>
             </div>
+
+            <!-- Online editors avatar stack -->
+            <div
+              v-if="onlineEditorAvatars.length > 0"
+              class="flex shrink-0 items-center pt-0.5"
+              :aria-label="`${onlineEditorAvatars.length} người đang online cùng phòng`"
+            >
+              <div class="flex items-center -space-x-1.5">
+                <span
+                  v-for="person in visibleHeaderAvatars"
+                  :key="person.peerId"
+                  :title="person.tooltip"
+                  :aria-label="person.tooltip"
+                  class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white ring-2 ring-[var(--bg-elevated)] transition-transform hover:z-10 hover:scale-105"
+                  :style="{ backgroundColor: person.color }"
+                >
+                  {{ person.initials }}
+                </span>
+                <span
+                  v-if="hiddenHeaderAvatarCount > 0"
+                  :title="`Còn ${hiddenHeaderAvatarCount} người khác đang online`"
+                  class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--bg-canvas)] text-[10px] font-semibold text-[var(--text-secondary)] ring-2 ring-[var(--bg-elevated)]"
+                >
+                  +{{ hiddenHeaderAvatarCount }}
+                </span>
+              </div>
+            </div>
           </div>
 
-          <!-- Online editors coordination strip -->
+          <!-- Bulk toolbar (only useful when multiple conflicts exist) -->
           <div
-            v-if="onlineEditorNames.length > 1"
-            class="mt-3 flex items-center gap-2 rounded-xl border border-[var(--accent-primary)]/20 bg-[var(--accent-soft)]/70 px-3 py-2 text-[12px] text-[var(--text-primary)]"
+            v-if="conflicts.length > 1"
+            class="flex flex-wrap items-center justify-between gap-2 border-t border-[var(--border-default)]/70 bg-[var(--bg-surface)]/55 px-5 py-2.5"
           >
-            <Users class="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]" aria-hidden="true" />
-            <p class="min-w-0 leading-snug">
-              <span class="font-medium">Đang online cùng phòng:</span>
-              <span class="ml-1 font-semibold">{{ onlineEditorNames.join(", ") }}</span>
-              <span class="text-[var(--text-secondary)]">
-                — chỉ cần 1 người bấm Áp dụng, các máy còn lại sẽ tự đồng bộ và đóng bảng này.
+            <div class="flex items-center gap-3 text-[12px] text-[var(--text-secondary)]">
+              <span class="inline-flex items-center gap-1.5">
+                <span
+                  class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--primary)]"
+                  aria-hidden="true"
+                />
+                <span>
+                  Của bạn:
+                  <strong class="font-semibold text-[var(--text-primary)] tabular-nums">{{
+                    localCount
+                  }}</strong>
+                </span>
               </span>
-            </p>
-          </div>
 
-          <!-- Bulk toolbar -->
-          <div
-            class="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2"
-          >
-            <div class="flex flex-wrap items-center gap-3 text-[12px]">
-              <span class="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                <span class="h-2 w-2 rounded-full bg-[var(--success)]" aria-hidden="true" />
-                Của bạn: <strong>{{ localCount }}</strong>
-              </span>
-              <span class="inline-flex items-center gap-1.5 font-medium text-[var(--text-primary)]">
-                <span class="h-2 w-2 rounded-full bg-[var(--accent-primary)]" aria-hidden="true" />
-                Từ nhóm: <strong>{{ remoteCount }}</strong>
+              <span class="text-[var(--border-strong)]" aria-hidden="true">·</span>
+
+              <span class="inline-flex items-center gap-1.5">
+                <span
+                  class="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent-primary)]"
+                  aria-hidden="true"
+                />
+                <span>
+                  Từ nhóm:
+                  <strong class="font-semibold text-[var(--text-primary)] tabular-nums">{{
+                    remoteCount
+                  }}</strong>
+                </span>
               </span>
             </div>
 
-            <div class="flex items-center gap-1.5">
+            <div class="inline-flex items-center rounded-lg bg-[var(--bg-canvas)] p-0.5">
               <button
                 type="button"
-                class="cursor-pointer rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
+                class="cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
                 :class="
                   remoteCount === 0
-                    ? 'border-[var(--success)]/40 bg-[var(--success-soft)] text-[var(--success)]'
-                    : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(9,9,11,0.08)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 "
                 :disabled="!canEdit || resolving"
                 @click="selectAll('keep_local')"
@@ -578,11 +653,11 @@ function handleAutoMergeAll(): void {
               </button>
               <button
                 type="button"
-                class="cursor-pointer rounded-lg border px-2.5 py-1 text-[11.5px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
+                class="cursor-pointer rounded-md px-2.5 py-1 text-[11.5px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
                 :class="
                   localCount === 0
-                    ? 'border-[var(--accent-primary)]/40 bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-                    : 'border-[var(--border-default)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+                    ? 'bg-[var(--bg-elevated)] text-[var(--text-primary)] shadow-[0_1px_2px_rgba(9,9,11,0.08)]'
+                    : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
                 "
                 :disabled="!canEdit || resolving"
                 @click="selectAll('keep_remote')"
@@ -594,10 +669,12 @@ function handleAutoMergeAll(): void {
         </header>
 
         <!-- Body -->
-        <div class="flex-1 space-y-3 overflow-y-auto bg-[var(--bg-surface)]/55 px-6 py-4">
+        <div
+          class="min-h-0 flex-1 space-y-3.5 overflow-y-auto overscroll-contain bg-[var(--bg-surface)]/45 px-5 py-4"
+        >
           <div
             v-if="error"
-            class="flex items-start gap-2 rounded-xl border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-3.5 py-2.5 text-[12.5px] text-[var(--danger)]"
+            class="flex items-start gap-2 rounded-xl border border-[var(--danger)]/25 bg-[var(--danger-soft)] px-3.5 py-2.5 text-[12.5px] text-[var(--danger)]"
           >
             <AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>{{ error }}</span>
@@ -605,7 +682,7 @@ function handleAutoMergeAll(): void {
 
           <div
             v-if="!canEdit"
-            class="rounded-xl border border-[var(--warning)]/30 bg-[var(--warning-soft)] px-3.5 py-2.5 text-[12.5px] text-[var(--warning)]"
+            class="rounded-xl border border-[var(--warning)]/25 bg-[var(--warning-soft)] px-3.5 py-2.5 text-[12.5px] text-[var(--warning)]"
           >
             Bạn đang ở quyền <strong>Chỉ xem</strong> nên không thể ghi đè xung đột của phòng.
           </div>
@@ -614,129 +691,131 @@ function handleAutoMergeAll(): void {
           <section
             v-for="group in groupedConflicts"
             :key="group.key"
-            class="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] shadow-[0_1px_2px_rgba(9,9,11,0.04)]"
+            class="overflow-hidden rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)]"
           >
             <header
-              class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-2.5"
+              class="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border-default)]/75 px-4 py-2.5"
             >
               <div class="flex min-w-0 items-center gap-2">
-                <Layers class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+                <Layers
+                  class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+                  aria-hidden="true"
+                />
                 <h3 class="truncate text-[13px] font-semibold text-[var(--text-primary)]">
                   {{ group.nodeName }}
                 </h3>
                 <span
                   v-if="group.tabLabel"
-                  class="shrink-0 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)]"
+                  class="shrink-0 text-[11.5px] text-[var(--text-secondary)]"
                 >
                   {{ group.tabLabel }}
                 </span>
                 <span
-                  class="shrink-0 rounded-full bg-[var(--border-default)]/70 px-2 py-0.5 text-[10.5px] font-semibold text-[var(--text-secondary)]"
+                  v-if="getSingleDeleteSize(group)"
+                  class="shrink-0 text-[11.5px] text-[var(--text-secondary)] tabular-nums"
                 >
-                  {{ group.conflicts.length }} mục
+                  · {{ getSingleDeleteSize(group) }}
                 </span>
                 <span
-                  class="shrink-0 rounded-full px-2 py-0.5 text-[10.5px] font-semibold"
-                  :class="
-                    group.selectedRemoteCount === 0
-                      ? 'bg-[var(--success)] text-white'
-                      : group.selectedLocalCount === 0
-                        ? 'bg-[var(--accent-primary)] text-white'
-                        : 'border border-[var(--warning)]/40 bg-[var(--warning-soft)] text-[var(--warning)]'
-                  "
+                  v-else-if="group.conflicts.length > 1"
+                  class="shrink-0 text-[11.5px] text-[var(--text-secondary)] tabular-nums"
                 >
-                  {{
-                    group.selectedRemoteCount === 0
-                      ? "Đang giữ: Của bạn"
-                      : group.selectedLocalCount === 0
-                        ? "Đang giữ: Từ nhóm"
-                        : `Đang trộn: ${group.selectedLocalCount} bạn · ${group.selectedRemoteCount} nhóm`
-                  }}
+                  · {{ group.conflicts.length }} mục
                 </span>
               </div>
 
-              <div v-if="group.conflicts.length > 1" class="flex items-center gap-1">
-                <button
-                  type="button"
-                  class="cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
-                  :class="
-                    group.selectedRemoteCount === 0
-                      ? 'bg-[var(--success-soft)] text-[var(--success)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                  "
-                  :disabled="!canEdit || resolving"
-                  @click="selectGroup(group, 'keep_local')"
+              <div
+                v-if="isMixedGroup(group) || group.conflicts.length > 1"
+                class="flex items-center gap-3"
+              >
+                <span
+                  v-if="isMixedGroup(group)"
+                  class="inline-flex items-center gap-1.5 text-[11.5px] font-medium text-[var(--warning)]"
                 >
-                  Giữ khối này
-                </button>
-                <span class="text-[var(--border-strong)]" aria-hidden="true">·</span>
-                <button
-                  type="button"
-                  class="cursor-pointer rounded-md px-2 py-0.5 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
-                  :class="
-                    group.selectedLocalCount === 0
-                      ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-                      : 'text-[var(--text-secondary)] hover:bg-[var(--bg-elevated)] hover:text-[var(--text-primary)]'
-                  "
-                  :disabled="!canEdit || resolving"
-                  @click="selectGroup(group, 'keep_remote')"
-                >
-                  Lấy từ nhóm
-                </button>
+                  <span class="h-1.5 w-1.5 rounded-full bg-[var(--warning)]" aria-hidden="true" />
+                  Trộn {{ group.selectedLocalCount }}·{{ group.selectedRemoteCount }}
+                </span>
+
+                <div v-if="group.conflicts.length > 1" class="flex items-center gap-1 text-[11px]">
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded px-1.5 py-0.5 font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
+                    :class="
+                      group.selectedRemoteCount === 0
+                        ? 'text-[var(--text-primary)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]'
+                    "
+                    :disabled="!canEdit || resolving"
+                    @click="selectGroup(group, 'keep_local')"
+                  >
+                    Của bạn
+                  </button>
+                  <span class="text-[var(--border-strong)]" aria-hidden="true">/</span>
+                  <button
+                    type="button"
+                    class="cursor-pointer rounded px-1.5 py-0.5 font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
+                    :class="
+                      group.selectedLocalCount === 0
+                        ? 'text-[var(--accent-primary)]'
+                        : 'text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]'
+                    "
+                    :disabled="!canEdit || resolving"
+                    @click="selectGroup(group, 'keep_remote')"
+                  >
+                    Từ nhóm
+                  </button>
+                </div>
               </div>
             </header>
 
-            <!-- Visual side-by-side component comparison -->
-            <div
-              v-if="group.preview"
-              class="border-b border-[var(--border-default)] bg-[var(--bg-surface)]/45 px-4 py-3"
-            >
+            <!-- Visual side-by-side comparison -->
+            <div v-if="group.preview" class="p-3.5">
               <div
-                class="grid grid-cols-1 gap-2.5"
-                :class="
-                  group.selectedLocalCount > 0 && group.selectedRemoteCount > 0
-                    ? 'sm:grid-cols-3'
-                    : 'sm:grid-cols-2'
-                "
+                class="grid grid-cols-1 gap-3"
+                :class="isMixedGroup(group) ? 'sm:grid-cols-3' : 'sm:grid-cols-2'"
               >
+                <!-- Local preview card -->
                 <button
                   type="button"
-                  class="flex cursor-pointer flex-col gap-2 rounded-xl p-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--success)] disabled:cursor-not-allowed"
+                  class="flex h-full cursor-pointer flex-col gap-2.5 rounded-xl border p-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--text-primary)] disabled:cursor-not-allowed"
                   :class="
                     group.selectedRemoteCount === 0
-                      ? 'border-2 border-[var(--success)] bg-[var(--success-soft)] shadow-[0_2px_10px_-4px_rgba(22,163,74,0.35)]'
+                      ? 'border-[var(--text-primary)] bg-[var(--bg-elevated)] shadow-[0_1px_4px_rgba(9,9,11,0.08)]'
                       : group.selectedLocalCount > 0
-                        ? 'border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:border-[var(--success)]/70'
-                        : 'border-2 border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)]/60 opacity-60 hover:opacity-95'
+                        ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:border-[var(--text-primary)]/70'
+                        : 'border-[var(--border-default)] bg-[var(--bg-surface)]/45 opacity-65 hover:border-[var(--border-strong)] hover:opacity-100'
                   "
                   :disabled="!canEdit || resolving"
                   @click="selectGroup(group, 'keep_local')"
                 >
-                  <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center justify-between gap-2 px-0.5">
                     <span
-                      class="text-[11.5px] font-semibold"
+                      class="truncate text-[12px] font-medium"
                       :class="
                         group.selectedRemoteCount === 0
-                          ? 'text-[var(--success)]'
+                          ? 'text-[var(--text-primary)]'
                           : 'text-[var(--text-secondary)]'
                       "
                     >
                       Bản của bạn
                     </span>
+
                     <span
-                      v-if="group.selectedRemoteCount === 0"
-                      class="inline-flex items-center gap-1 rounded-full bg-[var(--success)] px-2 py-0.5 text-[10px] font-semibold text-white"
+                      class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition"
+                      :class="
+                        group.selectedRemoteCount === 0
+                          ? 'bg-[var(--primary)] text-[var(--primary-fg)]'
+                          : 'border border-[var(--border-strong)] bg-[var(--bg-elevated)]'
+                      "
+                      aria-hidden="true"
                     >
-                      <Check class="h-2.5 w-2.5 stroke-[3]" />
-                      Đang chọn
-                    </span>
-                    <span
-                      v-else-if="group.selectedLocalCount === 0"
-                      class="text-[10px] font-medium text-[var(--text-secondary)]"
-                    >
-                      Bỏ qua
+                      <Check
+                        v-if="group.selectedRemoteCount === 0"
+                        class="h-2.5 w-2.5 stroke-[3]"
+                      />
                     </span>
                   </div>
+
                   <ConflictNodePreview
                     :node="group.preview.localNode"
                     :deleted="group.preview.localDeleted"
@@ -746,22 +825,23 @@ function handleAutoMergeAll(): void {
                   />
                 </button>
 
+                <!-- Remote preview card -->
                 <button
                   type="button"
-                  class="flex cursor-pointer flex-col gap-2 rounded-xl p-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed"
+                  class="flex h-full cursor-pointer flex-col gap-2.5 rounded-xl border p-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed"
                   :class="
                     group.selectedLocalCount === 0
-                      ? 'border-2 border-[var(--accent-primary)] bg-[var(--accent-soft)] shadow-[0_2px_10px_-4px_rgba(37,99,235,0.35)]'
+                      ? 'border-[var(--accent-primary)] bg-[var(--bg-elevated)] shadow-[0_1px_4px_rgba(37,99,235,0.14)]'
                       : group.selectedRemoteCount > 0
-                        ? 'border border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:border-[var(--accent-primary)]/70'
-                        : 'border-2 border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)]/60 opacity-60 hover:opacity-95'
+                        ? 'border-[var(--border-strong)] bg-[var(--bg-elevated)] hover:border-[var(--accent-primary)]/70'
+                        : 'border-[var(--border-default)] bg-[var(--bg-surface)]/45 opacity-65 hover:border-[var(--border-strong)] hover:opacity-100'
                   "
                   :disabled="!canEdit || resolving"
                   @click="selectGroup(group, 'keep_remote')"
                 >
-                  <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center justify-between gap-2 px-0.5">
                     <span
-                      class="text-[11.5px] font-semibold"
+                      class="truncate text-[12px] font-medium"
                       :class="
                         group.selectedLocalCount === 0
                           ? 'text-[var(--accent-primary)]'
@@ -770,20 +850,20 @@ function handleAutoMergeAll(): void {
                     >
                       Bản từ nhóm
                     </span>
+
                     <span
-                      v-if="group.selectedLocalCount === 0"
-                      class="inline-flex items-center gap-1 rounded-full bg-[var(--accent-primary)] px-2 py-0.5 text-[10px] font-semibold text-white"
+                      class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition"
+                      :class="
+                        group.selectedLocalCount === 0
+                          ? 'bg-[var(--accent-primary)] text-white'
+                          : 'border border-[var(--border-strong)] bg-[var(--bg-elevated)]'
+                      "
+                      aria-hidden="true"
                     >
-                      <Check class="h-2.5 w-2.5 stroke-[3]" />
-                      Đang chọn
-                    </span>
-                    <span
-                      v-else-if="group.selectedRemoteCount === 0"
-                      class="text-[10px] font-medium text-[var(--text-secondary)]"
-                    >
-                      Bỏ qua
+                      <Check v-if="group.selectedLocalCount === 0" class="h-2.5 w-2.5 stroke-[3]" />
                     </span>
                   </div>
+
                   <ConflictNodePreview
                     :node="group.preview.remoteNode"
                     :deleted="group.preview.remoteDeleted"
@@ -795,18 +875,14 @@ function handleAutoMergeAll(): void {
 
                 <!-- Hybrid live preview when mixed -->
                 <div
-                  v-if="group.selectedLocalCount > 0 && group.selectedRemoteCount > 0"
-                  class="flex flex-col gap-2 rounded-xl border-2 border-[var(--warning)] bg-[var(--warning-soft)] p-2.5 text-left"
+                  v-if="isMixedGroup(group)"
+                  class="flex flex-col gap-2.5 rounded-xl border border-[var(--warning)]/40 bg-[var(--warning-soft)]/35 p-2.5 text-left"
                 >
-                  <div class="flex items-center justify-between gap-2">
-                    <span class="text-[11.5px] font-semibold text-[var(--warning)]">
-                      Kết quả sau hợp nhất
+                  <div class="flex items-center justify-between gap-2 px-0.5">
+                    <span class="text-[12px] font-medium text-[var(--text-primary)]">
+                      Kết quả hợp nhất
                     </span>
-                    <span
-                      class="inline-flex items-center gap-1 rounded-full bg-[var(--warning)] px-2 py-0.5 text-[10px] font-semibold text-white"
-                    >
-                      Đang trộn
-                    </span>
+                    <span class="text-[10.5px] font-medium text-[var(--warning)]">Đang trộn</span>
                   </div>
                   <ConflictNodePreview
                     :node="group.preview.mergedNode"
@@ -819,47 +895,47 @@ function handleAutoMergeAll(): void {
               </div>
             </div>
 
-            <!-- Field diff rows -->
-            <div class="divide-y divide-[var(--border-default)]">
+            <!-- Field diff rows (hidden when already unified into single delete preview) -->
+            <div
+              v-if="!isSingleDeleteConflict(group)"
+              class="divide-y divide-[var(--border-default)]/70"
+              :class="group.preview ? 'border-t border-[var(--border-default)]/75' : ''"
+            >
               <div
                 v-for="conflict in group.conflicts"
                 :key="conflict.id"
-                class="grid grid-cols-1 gap-2.5 px-4 py-3 md:grid-cols-[180px_1fr] md:items-start"
+                class="grid grid-cols-1 gap-2.5 px-4 py-3 md:grid-cols-[156px_1fr] md:items-start"
               >
                 <!-- Field column -->
-                <div class="flex items-start gap-2 md:pt-1.5">
-                  <div
-                    class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]"
-                  >
-                    <Palette
-                      v-if="getFieldMeta(conflict).category === 'style'"
-                      class="h-3.5 w-3.5"
-                    />
-                    <Type
-                      v-else-if="getFieldMeta(conflict).category === 'text'"
-                      class="h-3.5 w-3.5"
-                    />
-                    <Move
-                      v-else-if="getFieldMeta(conflict).category === 'layout'"
-                      class="h-3.5 w-3.5"
-                    />
-                    <Trash2
-                      v-else-if="getFieldMeta(conflict).category === 'delete'"
-                      class="h-3.5 w-3.5 text-[var(--danger)]"
-                    />
-                    <SlidersHorizontal v-else class="h-3.5 w-3.5" />
-                  </div>
-                  <div class="min-w-0">
-                    <p
-                      class="truncate text-[12.5px] font-semibold text-[var(--text-primary)]"
-                      :title="conflict.field"
-                    >
-                      {{ getFieldMeta(conflict).label }}
-                    </p>
-                    <p class="font-mono text-[10.5px] text-[var(--text-secondary)]">
-                      {{ conflict.kind === "field_modified" ? conflict.field : "xóa / chỉnh sửa" }}
-                    </p>
-                  </div>
+                <div class="flex items-center gap-2 md:pt-2.5">
+                  <Palette
+                    v-if="getFieldMeta(conflict).category === 'style'"
+                    class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+                    aria-hidden="true"
+                  />
+                  <Type
+                    v-else-if="getFieldMeta(conflict).category === 'text'"
+                    class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+                    aria-hidden="true"
+                  />
+                  <Move
+                    v-else-if="getFieldMeta(conflict).category === 'layout'"
+                    class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+                    aria-hidden="true"
+                  />
+                  <Trash2
+                    v-else-if="getFieldMeta(conflict).category === 'delete'"
+                    class="h-3.5 w-3.5 shrink-0 text-[var(--danger)]/85"
+                    aria-hidden="true"
+                  />
+                  <SlidersHorizontal
+                    v-else
+                    class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
+                    aria-hidden="true"
+                  />
+                  <p class="truncate text-[12.5px] font-medium text-[var(--text-primary)]">
+                    {{ getFieldMeta(conflict).label }}
+                  </p>
                 </div>
 
                 <!-- Choice buttons -->
@@ -868,129 +944,110 @@ function handleAutoMergeAll(): void {
                   role="radiogroup"
                   :aria-label="`${group.nodeName} - ${getFieldMeta(conflict).label}`"
                 >
-                  <div
+                  <button
                     v-for="side in getSideOptions(conflict)"
                     :key="side.choice"
-                    class="flex flex-col gap-1.5"
+                    type="button"
+                    role="radio"
+                    :aria-checked="isChoiceSelected(conflict.id, side.choice)"
+                    class="flex h-full cursor-pointer flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left transition focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-60"
+                    :class="
+                      isChoiceSelected(conflict.id, side.choice)
+                        ? side.choice === 'keep_local'
+                          ? 'border-[var(--text-primary)] bg-[var(--bg-elevated)] focus-visible:ring-[var(--text-primary)]'
+                          : 'border-[var(--accent-primary)] bg-[var(--bg-elevated)] focus-visible:ring-[var(--accent-primary)]'
+                        : 'border-[var(--border-default)] bg-[var(--bg-surface)]/45 opacity-70 hover:border-[var(--border-strong)] hover:opacity-100 focus-visible:ring-[var(--border-strong)]'
+                    "
+                    :disabled="!canEdit || resolving"
+                    @click="setChoice(conflict.id, side.choice)"
                   >
-                    <button
-                      type="button"
-                      role="radio"
-                      :aria-checked="isChoiceSelected(conflict.id, side.choice)"
-                      class="group flex h-full cursor-pointer flex-col gap-1.5 rounded-lg px-3 py-2 text-left transition focus-visible:outline-none focus-visible:ring-2 disabled:cursor-not-allowed disabled:opacity-60"
-                      :class="
-                        isChoiceSelected(conflict.id, side.choice)
-                          ? side.choice === 'keep_local'
-                            ? 'border-2 border-[var(--success)] bg-[var(--success-soft)] focus-visible:ring-[var(--success)]'
-                            : 'border-2 border-[var(--accent-primary)] bg-[var(--accent-soft)] focus-visible:ring-[var(--accent-primary)]'
-                          : 'border-2 border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/40 opacity-60 hover:opacity-95 focus-visible:ring-[var(--border-strong)]'
-                      "
-                      :disabled="!canEdit || resolving"
-                      @click="setChoice(conflict.id, side.choice)"
-                    >
-                      <div class="flex items-center justify-between gap-2">
-                        <span
-                          class="text-[11px] font-semibold"
-                          :class="
-                            isChoiceSelected(conflict.id, side.choice)
-                              ? side.choice === 'keep_local'
-                                ? 'text-[var(--success)]'
-                                : 'text-[var(--accent-primary)]'
-                              : 'text-[var(--text-secondary)]'
-                          "
-                        >
-                          {{ side.label }}
-                        </span>
-                        <span
+                    <div class="flex items-center justify-between gap-2">
+                      <span
+                        class="text-[11px] font-medium"
+                        :class="
+                          isChoiceSelected(conflict.id, side.choice)
+                            ? side.choice === 'keep_local'
+                              ? 'text-[var(--text-primary)]'
+                              : 'text-[var(--accent-primary)]'
+                            : 'text-[var(--text-secondary)]'
+                        "
+                      >
+                        {{ side.label }}
+                      </span>
+
+                      <span
+                        class="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full transition"
+                        :class="
+                          isChoiceSelected(conflict.id, side.choice)
+                            ? side.choice === 'keep_local'
+                              ? 'bg-[var(--primary)] text-[var(--primary-fg)]'
+                              : 'bg-[var(--accent-primary)] text-white'
+                            : 'border border-[var(--border-strong)] bg-[var(--bg-elevated)]'
+                        "
+                        aria-hidden="true"
+                      >
+                        <Check
                           v-if="isChoiceSelected(conflict.id, side.choice)"
-                          class="inline-flex items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-semibold text-white"
-                          :class="
-                            side.choice === 'keep_local'
-                              ? 'bg-[var(--success)]'
-                              : 'bg-[var(--accent-primary)]'
-                          "
-                        >
-                          <Check class="h-2.5 w-2.5 stroke-[3]" />
-                          Đang chọn
-                        </span>
-                        <span v-else class="text-[10px] font-medium text-[var(--text-secondary)]">
-                          Bỏ qua
-                        </span>
-                      </div>
-
-                      <!-- Color value -->
-                      <div
-                        v-if="side.isColor"
-                        class="flex items-center gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2 py-1.5"
-                      >
-                        <span
-                          class="h-5 w-5 shrink-0 rounded border border-[var(--border-strong)] shadow-inner"
-                          :style="{ backgroundColor: String(side.value) }"
+                          class="h-2.5 w-2.5 stroke-[3]"
                         />
-                        <span class="font-mono text-[12px] font-medium text-[var(--text-primary)]">
-                          {{ String(side.value).toUpperCase() }}
-                        </span>
-                      </div>
+                      </span>
+                    </div>
 
-                      <!-- Deleted / Node summary -->
+                    <!-- Color value -->
+                    <div v-if="side.isColor" class="flex items-center gap-2 pt-0.5">
+                      <span
+                        class="h-4 w-4 shrink-0 rounded border border-[var(--border-strong)]"
+                        :style="{ backgroundColor: String(side.value) }"
+                      />
+                      <span class="font-mono text-[12px] font-medium text-[var(--text-primary)]">
+                        {{ String(side.value).toUpperCase() }}
+                      </span>
+                    </div>
+
+                    <!-- Deleted / Node summary -->
+                    <div v-else-if="side.isDeleteConflict" class="pt-0.5 text-[12px]">
                       <div
-                        v-else-if="side.isDeleteConflict"
-                        class="rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-2 text-[12px]"
+                        v-if="!side.nodeSummary"
+                        class="inline-flex items-center gap-1.5 font-medium text-[var(--danger)]/90"
                       >
+                        <Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+                        <span>Đã xóa khối này</span>
+                      </div>
+                      <template v-else>
                         <div
-                          v-if="!side.nodeSummary"
-                          class="inline-flex items-center gap-1.5 font-medium text-[var(--danger)]"
+                          class="flex items-center gap-1.5 font-medium text-[var(--text-primary)]"
                         >
-                          <Trash2 class="h-3.5 w-3.5" />
-                          <span>Đã xóa khối này</span>
+                          <span
+                            v-if="side.nodeSummary.fill"
+                            class="h-2.5 w-2.5 shrink-0 rounded-sm border border-[var(--border-strong)]"
+                            :style="{ backgroundColor: side.nodeSummary.fill }"
+                          />
+                          <span>{{ side.nodeSummary.kindLabel }}</span>
+                          <span
+                            v-if="side.nodeSummary.size"
+                            class="text-[11px] font-normal text-[var(--text-secondary)] tabular-nums"
+                          >
+                            · {{ side.nodeSummary.size }}
+                          </span>
                         </div>
-                        <template v-else>
-                          <div
-                            class="flex items-center gap-1.5 font-medium text-[var(--text-primary)]"
-                          >
-                            <span
-                              v-if="side.nodeSummary.fill"
-                              class="h-3 w-3 shrink-0 rounded-sm border border-[var(--border-strong)]"
-                              :style="{ backgroundColor: side.nodeSummary.fill }"
-                            />
-                            <span>{{ side.nodeSummary.kindLabel }}</span>
-                          </div>
-                          <p
-                            v-if="side.nodeSummary.text"
-                            class="mt-0.5 truncate text-[11.5px] text-[var(--text-secondary)]"
-                          >
-                            “{{ side.nodeSummary.text }}”
-                          </p>
-                          <p
-                            v-if="side.nodeSummary.coords"
-                            class="mt-0.5 font-mono text-[10.5px] text-[var(--text-secondary)]"
-                          >
-                            {{ side.nodeSummary.coords }}
-                          </p>
-                        </template>
-                      </div>
+                        <p
+                          v-if="side.nodeSummary.text"
+                          class="mt-0.5 truncate text-[11.5px] text-[var(--text-secondary)]"
+                        >
+                          “{{ side.nodeSummary.text }}”
+                        </p>
+                      </template>
+                    </div>
 
-                      <!-- Scalar / Text value -->
-                      <div
-                        v-else
-                        class="rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-[12.5px] break-words text-[var(--text-primary)]"
-                        :class="{ 'italic text-[var(--text-secondary)]': side.isEmptyScalar }"
-                      >
-                        {{ side.formattedValue }}
-                      </div>
-                    </button>
-
-                    <details v-if="side.rawJson" class="px-1">
-                      <summary
-                        class="cursor-pointer text-[10.5px] font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
-                      >
-                        Xem dữ liệu chi tiết
-                      </summary>
-                      <pre
-                        class="mt-1 max-h-28 overflow-auto rounded border border-[var(--border-default)] bg-[var(--bg-surface)] p-1.5 font-mono text-[10px] text-[var(--text-secondary)]"
-                        >{{ side.rawJson }}</pre>
-                    </details>
-                  </div>
+                    <!-- Scalar / Text value -->
+                    <p
+                      v-else
+                      class="pt-0.5 text-[12.5px] leading-snug break-words text-[var(--text-primary)]"
+                      :class="{ 'italic text-[var(--text-secondary)]': side.isEmptyScalar }"
+                    >
+                      {{ side.formattedValue }}
+                    </p>
+                  </button>
                 </div>
               </div>
             </div>
@@ -999,12 +1056,12 @@ function handleAutoMergeAll(): void {
 
         <!-- Footer -->
         <footer
-          class="flex flex-wrap items-center justify-between gap-3 border-t border-[var(--border-default)] bg-[var(--bg-elevated)] px-6 py-3.5"
+          class="flex shrink-0 flex-wrap items-center justify-between gap-3 border-t border-[var(--border-default)] bg-[var(--bg-elevated)] px-5 py-3"
         >
           <button
             type="button"
-            title="Giữ kết quả tự động hội tụ theo CRDT mà không ghi đè thủ công"
-            class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-2 text-[12.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
+            title="Để hệ thống tự động hợp nhất thay đổi của cả hai bên"
+            class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-[12.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50"
             :disabled="!canEdit || resolving"
             @click="handleAutoMergeAll"
           >
@@ -1013,12 +1070,14 @@ function handleAutoMergeAll(): void {
 
           <button
             type="button"
-            class="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[var(--primary)] px-4 py-2 text-[12.5px] font-semibold text-[var(--primary-fg)] transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-50"
+            class="inline-flex cursor-pointer items-center gap-2 rounded-lg bg-[var(--primary)] px-4 py-1.5 text-[12.5px] font-medium text-[var(--primary-fg)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50"
             :disabled="!canEdit || resolving || !allSelected"
             @click="handleApplySelected"
           >
-            <Loader2 v-if="resolving" class="h-3.5 w-3.5 animate-spin" />
-            <span>Áp dụng lựa chọn ({{ conflicts.length }})</span>
+            <Loader2 v-if="resolving" class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+            <span>{{
+              conflicts.length > 1 ? `Áp dụng lựa chọn (${conflicts.length})` : "Áp dụng lựa chọn"
+            }}</span>
           </button>
         </footer>
       </div>

@@ -190,6 +190,9 @@ pub fn remove_doc_sidecars(path: &Path) {
     let _ = fs::remove_file(path);
     let _ = fs::remove_file(&bak_path);
     let _ = remove_wal_file(&wal_path);
+    if let Some(stem) = path.file_name().and_then(|n| n.to_str()) {
+        let _ = fs::remove_file(path.with_file_name(format!("{stem}.conflicts.json")));
+    }
 
     let legacy_tmp = path.with_extension("loro.tmp");
     let _ = fs::remove_file(legacy_tmp);

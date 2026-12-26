@@ -47,7 +47,7 @@ use crate::{
     },
     utils::{
         LoadSource, append_wal_frame_sync, load_loro_doc_with_recovery, remove_doc_sidecars,
-        save_doc_to_disk, should_compact_wal, sync_dir, wal_path_for,
+        save_doc_to_disk, should_compact_wal, sync_dir, wal_path_for, write_bytes_atomic_durable,
     },
 };
 
@@ -264,6 +264,7 @@ impl FSDCore {
         let doc = if let Some(bytes) = snapshot_bytes {
             let doc = LoroDoc::new();
             doc.import(&bytes)?;
+            Self::persist_pending_conflicts_sync(&snapshot_path, &[]);
             doc
         } else {
             let path_for_load = snapshot_path.clone();
@@ -303,6 +304,21 @@ impl FSDCore {
                     wal_truncated: recovered.wal_truncated,
                     quarantined_files,
                 });
+            }
+
+            let persisted_conflicts = Self::load_pending_conflicts_from_disk(&snapshot_path);
+            if !persisted_conflicts.is_empty() {
+                if Self::get_peer_role_from_doc(&recovered.doc, &my_endpoint_id.to_string())
+                    .can_edit()
+                {
+                    *pending_conflicts.write().await = persisted_conflicts.clone();
+                    let _ = event_tx.send(CoreEvent::ConflictsDetected {
+                        topic_id,
+                        conflicts: persisted_conflicts,
+                    });
+                } else {
+                    Self::persist_pending_conflicts_sync(&snapshot_path, &[]);
+                }
             }
 
             recovered.doc
@@ -568,6 +584,7 @@ impl FSDCore {
                 .strip_suffix(".fsd")
                 .or_else(|| file_name.strip_suffix(".fsd.bak"))
                 .or_else(|| file_name.strip_suffix(".fsd.wal"))
+                .or_else(|| file_name.strip_suffix(".fsd.conflicts.json"))
                 .or_else(|| {
                     file_name
                         .split_once(".fsd.corrupt-")
@@ -1791,6 +1808,7 @@ impl FSDCore {
                                             &stamps_before,
                                             analysis,
                                             &pending_conflicts,
+                                            &snapshot_path,
                                             &event_tx,
                                         )
                                         .await;
@@ -1911,6 +1929,7 @@ impl FSDCore {
                                             &stamps_before,
                                             analysis,
                                             &pending_conflicts,
+                                            &snapshot_path,
                                             &event_tx,
                                         )
                                         .await;
@@ -2083,9 +2102,63 @@ impl FSDCore {
         }
     }
 
-    /// Gộp conflict mới vào danh sách đang chờ (khử trùng theo `id`) và trả về danh sách đầy đủ.
+    /// Đường dẫn file sidecar lưu `pending_conflicts` cạnh snapshot phòng: `<topic_id>.fsd.conflicts.json`.
+    fn conflicts_path_for(snapshot_path: &Path) -> PathBuf {
+        let stem = snapshot_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("room.fsd");
+        snapshot_path.with_file_name(format!("{stem}.conflicts.json"))
+    }
+
+    fn load_pending_conflicts_from_disk(snapshot_path: &Path) -> Vec<NodeConflict> {
+        let path = Self::conflicts_path_for(snapshot_path);
+        let Ok(bytes) = std::fs::read(&path) else {
+            return Vec::new();
+        };
+        match serde_json::from_slice::<Vec<NodeConflict>>(&bytes) {
+            Ok(conflicts) => conflicts,
+            Err(err) => {
+                log_warn(&format!(
+                    "[CONFLICT] Không đọc được sidecar xung đột {path:?}: {err}"
+                ));
+                Vec::new()
+            }
+        }
+    }
+
+    fn persist_pending_conflicts_sync(snapshot_path: &Path, conflicts: &[NodeConflict]) {
+        let path = Self::conflicts_path_for(snapshot_path);
+        if conflicts.is_empty() {
+            if let Err(err) = std::fs::remove_file(&path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                log_warn(&format!(
+                    "[CONFLICT] Không xóa được sidecar xung đột {path:?}: {err}"
+                ));
+            }
+            return;
+        }
+        match serde_json::to_vec(conflicts) {
+            Ok(bytes) => {
+                if let Err(err) = write_bytes_atomic_durable(&path, &bytes, false) {
+                    log_warn(&format!(
+                        "[CONFLICT] Không lưu được sidecar xung đột {path:?}: {err}"
+                    ));
+                }
+            }
+            Err(err) => {
+                log_warn(&format!(
+                    "[CONFLICT] Không serialize được danh sách xung đột {path:?}: {err}"
+                ));
+            }
+        }
+    }
+
+    /// Gộp conflict mới vào danh sách đang chờ (khử trùng theo `id`), lưu bền xuống đĩa và trả về danh sách đầy đủ.
     async fn record_pending_conflicts(
         pending_conflicts: &RwLock<Vec<NodeConflict>>,
+        snapshot_path: &Path,
         incoming: Vec<NodeConflict>,
     ) -> Vec<NodeConflict> {
         let mut guard = pending_conflicts.write().await;
@@ -2096,7 +2169,9 @@ impl FSDCore {
                 guard.push(conflict);
             }
         }
-        guard.clone()
+        let snapshot = guard.clone();
+        Self::persist_pending_conflicts_sync(snapshot_path, &snapshot);
+        snapshot
     }
 
     /// Đồng bộ hóa `pending_conflicts` sau khi import gói `MSG_SYNC_RES` / `MSG_DELTA`:
@@ -2104,6 +2179,7 @@ impl FSDCore {
     /// - Nếu gói tin chứa `_conflict_resolutions` stamp mới -> tự đóng modal các mục đã giải quyết
     ///   (kể cả `AutoMergeAll`) và phát `CoreEvent::ConflictsResolved`.
     /// - Nếu 2 máy bấm giải quyết đúng cùng lúc -> không mở lại modal ping-pong, hội tụ theo Loro CRDT.
+    #[allow(clippy::too_many_arguments)]
     async fn reconcile_conflicts_after_import(
         topic_id: TopicId,
         doc: &LoroDoc,
@@ -2111,12 +2187,14 @@ impl FSDCore {
         stamps_before: &BTreeMap<String, String>,
         analysis: ConflictAnalysis,
         pending_conflicts: &RwLock<Vec<NodeConflict>>,
+        snapshot_path: &Path,
         event_tx: &mpsc::UnboundedSender<CoreEvent>,
     ) {
         if !new_role.can_edit() {
             let mut guard = pending_conflicts.write().await;
             if !guard.is_empty() {
                 guard.clear();
+                Self::persist_pending_conflicts_sync(snapshot_path, &guard);
                 drop(guard);
                 let _ = event_tx.send(CoreEvent::ConflictsDetected {
                     topic_id,
@@ -2152,6 +2230,9 @@ impl FSDCore {
                     ))
             });
             let cleared = before_len.saturating_sub(guard.len());
+            if cleared > 0 {
+                Self::persist_pending_conflicts_sync(snapshot_path, &guard);
+            }
             (cleared, guard.clone())
         } else {
             (0, pending_conflicts.read().await.clone())
@@ -2210,8 +2291,12 @@ impl FSDCore {
         }
 
         if !incoming_conflicts.is_empty() {
-            let all_pending =
-                Self::record_pending_conflicts(pending_conflicts, incoming_conflicts).await;
+            let all_pending = Self::record_pending_conflicts(
+                pending_conflicts,
+                snapshot_path,
+                incoming_conflicts,
+            )
+            .await;
             if !all_pending.is_empty() {
                 let _ = event_tx.send(CoreEvent::ConflictsDetected {
                     topic_id,
@@ -2246,7 +2331,12 @@ impl FSDCore {
             session.doc.import(&local_bytes)?;
             let delta = session.doc.export(ExportMode::updates(&before_vv))?;
             let fresh = if !analysis.conflicts.is_empty() {
-                Self::record_pending_conflicts(&session.pending_conflicts, analysis.conflicts).await
+                Self::record_pending_conflicts(
+                    &session.pending_conflicts,
+                    &session.snapshot_path,
+                    analysis.conflicts,
+                )
+                .await
             } else {
                 Vec::new()
             };
@@ -2364,6 +2454,7 @@ impl FSDCore {
                     resolved_ids.iter().map(String::as_str).collect();
                 guard.retain(|c| !resolved_set.contains(c.id.as_str()));
             }
+            Self::persist_pending_conflicts_sync(&session.snapshot_path, &guard);
             drop(guard);
 
             (
@@ -3931,6 +4022,177 @@ mod crdt_sync_tests {
 
         attacker.shutdown().await;
         victim.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn pending_conflicts_persist_across_restart_and_clear_on_resolve() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "fsd-conflict-persist-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let key = FSDCore::load_or_create_secret_key(&base_dir).unwrap();
+        let core = FSDCore::init(Some(key), base_dir.clone()).await.unwrap();
+        let my_id = core.endpoint.id().to_string();
+        let presence = PeerPresence {
+            peer_id: my_id.clone(),
+            display_name: "Host".to_string(),
+            color: "#112233".to_string(),
+            in_editor: true,
+        };
+
+        let (tx1, _rx1) = mpsc::unbounded_channel();
+        let topic_id = core.create_room(presence.clone(), tx1).await.unwrap();
+
+        let conflict = NodeConflict {
+            id: make_conflict_id(None, "node-1", "text"),
+            node_id: "node-1".to_string(),
+            node_name: "Card".to_string(),
+            field: "text".to_string(),
+            kind: fsd_contract::ConflictKind::FieldModified,
+            local_value: Some(serde_json::json!("local")),
+            remote_value: Some(serde_json::json!("remote")),
+            tab_id: None,
+        };
+
+        let snapshot_path = {
+            let rooms = core.active_rooms.read().await;
+            let session = rooms.get(&topic_id).unwrap();
+            let node_map = session
+                .doc
+                .get_map("nodes")
+                .ensure_mergeable_map("node-1")
+                .unwrap();
+            node_map.insert("text", "local").unwrap();
+            session.doc.commit();
+            save_doc_to_disk(&session.doc, &session.snapshot_path)
+                .await
+                .unwrap();
+            FSDCore::record_pending_conflicts(
+                &session.pending_conflicts,
+                &session.snapshot_path,
+                vec![conflict.clone()],
+            )
+            .await;
+            session.snapshot_path.clone()
+        };
+
+        let conflicts_path = FSDCore::conflicts_path_for(&snapshot_path);
+        assert!(
+            conflicts_path.exists(),
+            "conflicts sidecar must be persisted to disk"
+        );
+
+        // Simulate app/machine restart
+        core.shutdown().await;
+        let key2 = FSDCore::load_or_create_secret_key(&base_dir).unwrap();
+        let core2 = FSDCore::init(Some(key2), base_dir.clone()).await.unwrap();
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        core2
+            .open_room(topic_id, None, vec![], presence.clone(), tx2)
+            .await
+            .unwrap();
+
+        let restored = core2.get_pending_conflicts(&topic_id).await;
+        assert_eq!(restored, vec![conflict.clone()]);
+
+        let mut saw_event = false;
+        while let Ok(ev) = rx2.try_recv() {
+            if let CoreEvent::ConflictsDetected {
+                topic_id: ev_topic,
+                conflicts,
+            } = ev
+                && ev_topic == topic_id
+            {
+                assert_eq!(conflicts, vec![conflict.clone()]);
+                saw_event = true;
+            }
+        }
+        assert!(
+            saw_event,
+            "reopening room with persisted conflicts must emit CoreEvent::ConflictsDetected"
+        );
+
+        // Resolving clears both in-memory list and disk sidecar
+        core2
+            .resolve_conflicts(
+                &topic_id,
+                vec![ConflictResolutionEntry {
+                    conflict_id: conflict.id.clone(),
+                    choice: fsd_contract::ConflictResolution::KeepLocal,
+                }],
+            )
+            .await
+            .unwrap();
+        assert!(core2.get_pending_conflicts(&topic_id).await.is_empty());
+        assert!(
+            !conflicts_path.exists(),
+            "conflicts sidecar must be removed after resolution"
+        );
+
+        // Orphan sidecar cleanup & remove_doc_sidecars
+        let orphan_hex = "cc".repeat(32);
+        let orphan_conflicts = base_dir
+            .join("rooms")
+            .join(format!("{orphan_hex}.fsd.conflicts.json"));
+        std::fs::write(&orphan_conflicts, b"[]").unwrap();
+        let pruned = core2.prune_orphan_room_snapshots(&HashSet::new()).await;
+        assert!(pruned >= 1);
+        assert!(!orphan_conflicts.exists());
+
+        std::fs::write(&conflicts_path, b"[]").unwrap();
+        remove_doc_sidecars(&snapshot_path);
+        assert!(!conflicts_path.exists());
+
+        // Read-only peer reopening with stale sidecar clears it without emitting conflicts
+        let ro_dir = base_dir.join("readonly");
+        let ro_key = FSDCore::load_or_create_secret_key(&ro_dir).unwrap();
+        let ro_core = FSDCore::init(Some(ro_key), ro_dir.clone()).await.unwrap();
+        let ro_id = ro_core.endpoint.id().to_string();
+        let ro_snapshot_path = ro_dir.join("rooms").join(format!("{topic_id}.fsd"));
+        std::fs::create_dir_all(ro_snapshot_path.parent().unwrap()).unwrap();
+        let ro_doc = LoroDoc::new();
+        ro_doc
+            .get_map("permissions")
+            .insert(&my_id, RoomRole::Owner.as_str())
+            .unwrap();
+        ro_doc
+            .get_map("permissions")
+            .insert(&ro_id, RoomRole::ReadOnly.as_str())
+            .unwrap();
+        ro_doc.commit();
+        save_doc_to_disk(&ro_doc, &ro_snapshot_path).await.unwrap();
+        FSDCore::persist_pending_conflicts_sync(&ro_snapshot_path, std::slice::from_ref(&conflict));
+        let ro_conflicts_path = FSDCore::conflicts_path_for(&ro_snapshot_path);
+        assert!(ro_conflicts_path.exists());
+
+        let (ro_tx, mut ro_rx) = mpsc::unbounded_channel();
+        ro_core
+            .open_room(
+                topic_id,
+                None,
+                vec![],
+                PeerPresence {
+                    peer_id: ro_id,
+                    display_name: "Viewer".to_string(),
+                    color: "#445566".to_string(),
+                    in_editor: true,
+                },
+                ro_tx,
+            )
+            .await
+            .unwrap();
+        assert!(ro_core.get_pending_conflicts(&topic_id).await.is_empty());
+        assert!(!ro_conflicts_path.exists());
+        while let Ok(ev) = ro_rx.try_recv() {
+            assert!(!matches!(ev, CoreEvent::ConflictsDetected { .. }));
+        }
+
+        ro_core.shutdown().await;
+        core2.shutdown().await;
         let _ = std::fs::remove_dir_all(&base_dir);
     }
 }

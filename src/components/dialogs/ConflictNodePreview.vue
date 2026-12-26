@@ -174,15 +174,15 @@ const coordsLabel = computed(() => {
 
 <template>
   <div
-    class="preview-grid relative flex min-h-[104px] w-full flex-col items-center justify-center overflow-hidden rounded-lg border border-[var(--border-default)] px-3 py-3"
+    class="preview-grid relative flex min-h-[96px] w-full flex-col items-center justify-center overflow-hidden rounded-lg px-3 py-3"
   >
     <!-- Deleted state -->
     <div
       v-if="deleted"
-      class="flex flex-col items-center gap-1 rounded-lg border border-dashed border-[var(--danger)]/50 bg-[var(--danger-soft)]/60 px-3 py-2 text-[var(--danger)]"
+      class="flex items-center gap-1.5 rounded-md border border-dashed border-[var(--border-strong)] bg-[var(--bg-elevated)]/85 px-2.5 py-1.5 text-[var(--text-secondary)]"
     >
-      <Trash2 class="h-4 w-4" aria-hidden="true" />
-      <span class="text-[11px] font-semibold">Đã xóa khối này</span>
+      <Trash2 class="h-3.5 w-3.5 text-[var(--danger)]/80" aria-hidden="true" />
+      <span class="text-[11.5px] font-medium">Đã xóa khối này</span>
     </div>
 
     <!-- Node preview -->
@@ -225,7 +225,7 @@ const coordsLabel = computed(() => {
 
       <span
         v-if="!node.visible"
-        class="mt-1.5 inline-flex items-center gap-1 rounded bg-[var(--bg-elevated)]/90 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)] shadow-sm"
+        class="mt-1.5 inline-flex items-center gap-1 rounded bg-[var(--bg-elevated)]/90 px-1.5 py-0.5 text-[10px] font-medium text-[var(--text-secondary)]"
       >
         <EyeOff class="h-3 w-3" aria-hidden="true" />
         Đang ẩn
@@ -233,7 +233,7 @@ const coordsLabel = computed(() => {
 
       <span
         v-if="showCoords"
-        class="mt-1.5 rounded border border-[var(--border-default)] bg-[var(--bg-elevated)]/90 px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]"
+        class="mt-1.5 rounded bg-[var(--bg-elevated)]/90 px-1.5 py-0.5 font-mono text-[10px] text-[var(--text-secondary)]"
       >
         {{ coordsLabel }}
       </span>
@@ -245,7 +245,7 @@ const coordsLabel = computed(() => {
 .preview-grid {
   background-color: var(--bg-canvas);
   background-image: radial-gradient(
-    color-mix(in srgb, var(--border-strong) 45%, transparent) 1px,
+    color-mix(in srgb, var(--border-strong) 34%, transparent) 1px,
     transparent 1px
   );
   background-size: 12px 12px;

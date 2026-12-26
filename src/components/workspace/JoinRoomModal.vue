@@ -80,10 +80,7 @@ async function handlePasteJoinCode(): Promise<void> {
       ? "Không đọc được bộ nhớ tạm — hãy dán mã mời thủ công."
       : "Bộ nhớ tạm đang trống — hãy sao chép mã mời từ chủ phòng.";
     localError.value = message;
-    notify.info(readFailed ? "Không thể đọc bộ nhớ tạm" : "Bộ nhớ tạm đang trống", {
-      description: readFailed
-        ? "Hãy dán mã mời thủ công vào ô bên dưới."
-        : "Sao chép liên kết mời từ chủ phòng rồi thử lại.",
+    notify.info(readFailed ? "Không đọc được bộ nhớ tạm" : "Bộ nhớ tạm đang trống", {
       id: "paste-invite",
     });
     focusJoinCode();

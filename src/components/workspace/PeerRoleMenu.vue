@@ -53,10 +53,7 @@ function selectRole(next: BoardAccessRole) {
 
 function handleKick() {
   open.value = false;
-  notify.info("Tính năng sắp ra mắt", {
-    description: "Xóa thành viên khỏi phòng sẽ được hỗ trợ trong bản cập nhật tới.",
-    id: "kick-soon",
-  });
+  notify.info("Xóa thành viên sắp ra mắt", { id: "kick-soon" });
   emit("kick");
 }
 

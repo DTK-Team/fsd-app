@@ -17,6 +17,8 @@ export interface NotifyOptions {
   duration?: number;
   id?: string | number;
   action?: NotifyAction;
+  /** Mặc định chỉ bật nút X cho toast lỗi; có thể bật/tắt tường minh khi cần. */
+  closeButton?: boolean;
   /**
    * `true`: luôn gửi notification hệ thống (lỗi lưu/WAL, xung đột hợp nhất).
    * `"unfocused"`: chỉ gửi notification hệ thống khi cửa sổ đang ẩn hoặc mất focus.
@@ -25,10 +27,10 @@ export interface NotifyOptions {
 }
 
 const DEFAULT_DURATIONS: Record<NotificationKind, number> = {
-  success: 3200,
-  info: 3600,
-  warning: 4200,
-  error: 5400,
+  success: 2600,
+  info: 3000,
+  warning: 3800,
+  error: 5200,
 };
 
 let cachedPermissionGranted: boolean | null = null;
@@ -132,6 +134,7 @@ function show(
     id: resolvedId,
     description: cleanDescription,
     duration: opts.duration ?? DEFAULT_DURATIONS[kind],
+    closeButton: opts.closeButton ?? kind === "error",
     action: opts.action
       ? {
           label: opts.action.label,
@@ -165,6 +168,7 @@ export const notify = {
       id: opts.id,
       description: opts.description?.trim() || undefined,
       duration: opts.duration ?? Number.POSITIVE_INFINITY,
+      closeButton: opts.closeButton ?? false,
     });
   },
   dismiss(id?: string | number): void {
@@ -172,15 +176,9 @@ export const notify = {
     toast.dismiss(id);
   },
   readOnly(): string | number | undefined {
-    return show("warning", "Đang ở chế độ chỉ xem", {
-      description: "Liên hệ chủ phòng để được cấp quyền chỉnh sửa.",
-      id: "guard:read-only",
-    });
+    return show("warning", "Chế độ chỉ xem", { id: "guard:read-only" });
   },
   locked(): string | number | undefined {
-    return show("warning", "Khối đang bị khóa", {
-      description: "Mở khóa khối trong bảng Layers hoặc Inspector để tiếp tục.",
-      id: "guard:locked",
-    });
+    return show("warning", "Khối đang bị khóa", { id: "guard:locked" });
   },
 };
