@@ -9,6 +9,7 @@ import { useBoard } from "../../composables/useBoard";
 import { useTextEditor } from "../../composables/useTextEditor";
 import { useSelection } from "../../composables/useSelection";
 import { useViewport } from "../../composables/useViewport";
+import { useTheme } from "../../composables/useTheme";
 import { useConnectors } from "../../composables/useConnectors";
 import { useClipboard } from "../../composables/useClipboard";
 import { useKeyPan } from "../../composables/useKeyPan";
@@ -220,37 +221,42 @@ function onDoubleClick(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
   if (nodeId) textEditor.open(nodeId);
 }
 
+const { isDark } = useTheme();
+
 // ---------- Lưới chấm (chỉ vẽ phần nhìn thấy, không tạo node) ----------
 let gridView: GridView | null = null;
 let gridOffset = { x: 0, y: 0 };
 // Vẽ theo điểm ảnh màn hình nên khoảng cách và cỡ chấm không đổi theo mức zoom.
-const gridConfig = computed(() => ({
-  listening: false,
-  visible: viewport.gridVisible.value,
-  sceneFunc(ctx: Context) {
-    const stage = getStage();
-    if (!stage) return;
-    const view = { x: stage.x(), y: stage.y(), scale: stage.scaleX() };
-    gridOffset = gridView ? nextGridOffset(gridOffset, gridView, view) : { x: view.x, y: view.y };
-    gridView = view;
-    const ratio = ctx.getCanvas().getPixelRatio();
-    const radius = GRID_DOT_RADIUS * ratio;
-    const xs = gridPositions(gridOffset.x, stage.width(), GRID_SIZE, ratio);
-    const ys = gridPositions(gridOffset.y, stage.height(), GRID_SIZE, ratio);
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.beginPath();
-    for (const y of ys) {
-      for (const x of xs) {
-        ctx.moveTo(x + radius, y);
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
+const gridConfig = computed(() => {
+  const dotColor = isDark.value ? "#3f3f46" : CANVAS_COLORS.gridDot;
+  return {
+    listening: false,
+    visible: viewport.gridVisible.value,
+    sceneFunc(ctx: Context) {
+      const stage = getStage();
+      if (!stage) return;
+      const view = { x: stage.x(), y: stage.y(), scale: stage.scaleX() };
+      gridOffset = gridView ? nextGridOffset(gridOffset, gridView, view) : { x: view.x, y: view.y };
+      gridView = view;
+      const ratio = ctx.getCanvas().getPixelRatio();
+      const radius = GRID_DOT_RADIUS * ratio;
+      const xs = gridPositions(gridOffset.x, stage.width(), GRID_SIZE, ratio);
+      const ys = gridPositions(gridOffset.y, stage.height(), GRID_SIZE, ratio);
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.beginPath();
+      for (const y of ys) {
+        for (const x of xs) {
+          ctx.moveTo(x + radius, y);
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+        }
       }
-    }
-    ctx.fillStyle = CANVAS_COLORS.gridDot;
-    ctx.fill();
-    ctx.restore();
-  },
-}));
+      ctx.fillStyle = dotColor;
+      ctx.fill();
+      ctx.restore();
+    },
+  };
+});
 
 // ---------- Vòng đời ----------
 let resizeObserver: ResizeObserver | null = null;
@@ -847,7 +853,6 @@ defineExpose({
       @zoom-to="viewport.zoomTo"
       @zoom-fit="zoomToFit"
     />
-    <div v-if="guard.toast.value" class="canvas-toast" role="status">{{ guard.toast.value }}</div>
   </div>
 </template>
 
@@ -858,7 +863,7 @@ defineExpose({
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: v-bind("CANVAS_COLORS.background");
+  background: var(--bg-canvas);
 }
 .canvas-host.is-drawing :deep(canvas) {
   cursor: crosshair;
@@ -867,19 +872,6 @@ defineExpose({
   position: absolute;
   z-index: 1;
   margin: 8px;
-  color: v-bind("CANVAS_COLORS.danger");
-}
-.canvas-toast {
-  position: absolute;
-  bottom: 80px; /* trên thanh công cụ */
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 8px 14px;
-  border-radius: 8px;
-  background: #18181b;
-  color: #fff;
-  font:
-    13px system-ui,
-    sans-serif;
+  color: var(--danger);
 }
 </style>

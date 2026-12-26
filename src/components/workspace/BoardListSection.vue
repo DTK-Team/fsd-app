@@ -1,21 +1,22 @@
 <script setup lang="ts">
-import { nextTick, ref } from "vue";
-import { ChevronDown, MoreHorizontal, Pencil, Plus, RefreshCw, Trash2, X } from "lucide-vue-next";
-import WorkspaceItemIcon from "./WorkspaceItemIcon.vue";
+import { nextTick, onBeforeUnmount, onMounted, ref } from "vue";
+import { ChevronDown, FileText, RefreshCw, Trash2 } from "lucide-vue-next";
 import type {
   WorkspaceBoardItem,
   WorkspaceFilter,
   WorkspaceViewMode,
 } from "../../composables/useBoards";
-import { formatDateTime } from "../../lib/format";
+import { formatRelativeTime } from "../../lib/format";
 
-defineProps<{
+const PEER_COLORS = ["#18181b", "#059669", "#7c3aed", "#d97706", "#2563eb", "#db2777"] as const;
+
+const props = defineProps<{
   loading: boolean;
   error: string | null;
   activeFilter: WorkspaceFilter;
   activeView: WorkspaceViewMode;
   filteredItems: readonly WorkspaceBoardItem[];
-  teamGroups: readonly [string, WorkspaceBoardItem[]][];
+  ownerInitials: string;
 }>();
 
 const emit = defineEmits<{
@@ -23,33 +24,76 @@ const emit = defineEmits<{
   (e: "open-board", item: WorkspaceBoardItem, tabId?: string): void;
   (e: "rename-board", item: WorkspaceBoardItem, nextTitle: string): void;
   (e: "delete-board", item: WorkspaceBoardItem): void;
-  (e: "create-team-tab", item: WorkspaceBoardItem): void;
-  (e: "delete-team-tab", item: WorkspaceBoardItem, tabId: string): void;
   (e: "open-access", item: WorkspaceBoardItem): void;
 }>();
 
-const collapsedSpaces = ref<Record<string, boolean>>({});
+const expandedSheets = ref<Record<string, boolean>>({});
+const nowMs = ref(Date.now());
+let clockTimer: ReturnType<typeof setInterval> | null = null;
+
+onMounted(() => {
+  clockTimer = setInterval(() => {
+    nowMs.value = Date.now();
+  }, 30_000);
+});
+
+onBeforeUnmount(() => {
+  if (clockTimer) clearInterval(clockTimer);
+});
 const editingBoardId = ref<string | null>(null);
 const editingTitle = ref("");
 const renameInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null);
 const isComposing = ref(false);
 
-function displayName(name: string): string {
+function toggleSheets(boardId: string): void {
+  expandedSheets.value[boardId] = !expandedSheets.value[boardId];
+}
+
+function baseName(name: string): string {
   return name.replace(/\.fsd$/i, "");
 }
 
-function spaceTypeLabel(item: WorkspaceBoardItem): string {
-  return item.space === "team" ? "Team Space" : "Solo (Local)";
+function initialsFrom(name: string): string {
+  const cleaned = name.trim().replace(/[^a-zA-Z0-9\p{L}\s]/gu, "");
+  const parts = cleaned.split(/\s+/).filter(Boolean);
+  if (parts.length >= 2) {
+    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+  }
+  return cleaned.slice(0, 2).toUpperCase() || "?";
 }
 
-function toggleSpaceCollapse(boardId: string): void {
-  if (editingBoardId.value === boardId) return;
-  collapsedSpaces.value[boardId] = !collapsedSpaces.value[boardId];
+function peerColor(peerId: string): string {
+  if (peerId === "local") return "#18181b";
+  let hash = 0;
+  for (let i = 0; i < peerId.length; i += 1) {
+    hash = (hash * 31 + peerId.charCodeAt(i)) >>> 0;
+  }
+  return PEER_COLORS[1 + (hash % (PEER_COLORS.length - 1))];
+}
+
+function itemAvatars(item: WorkspaceBoardItem): { initials: string; color: string }[] {
+  if (item.peers && item.peers.length > 0) {
+    return item.peers.slice(0, 3).map((peer) => ({
+      initials: initialsFrom(peer.displayName || peer.peerId),
+      color: peerColor(peer.peerId),
+    }));
+  }
+  return [{ initials: props.ownerInitials, color: "#18181b" }];
+}
+
+function roleDisplay(item: WorkspaceBoardItem): { label: string; tone: "owner" | "edit" | "view" } {
+  if (item.role === "Can view") {
+    return { label: "View", tone: "view" };
+  }
+  if (item.isOwner) {
+    return { label: "Chủ phòng", tone: "owner" };
+  }
+  return { label: "Edit", tone: "edit" };
 }
 
 function startRename(item: WorkspaceBoardItem): void {
   editingBoardId.value = item.id;
-  editingTitle.value = displayName(item.name);
+  editingTitle.value = baseName(item.name);
   isComposing.value = false;
   void nextTick(() => {
     const input = Array.isArray(renameInputRef.value)
@@ -72,7 +116,7 @@ function commitRename(item: WorkspaceBoardItem): void {
     .trim()
     .replace(/\.fsd$/i, "")
     .trim();
-  const currentBase = displayName(item.name).trim();
+  const currentBase = baseName(item.name).trim();
   cancelRename();
   if (!nextTitle || nextTitle === currentBase) return;
   emit("rename-board", item, nextTitle);
@@ -88,10 +132,16 @@ function onRenameKeydown(event: KeyboardEvent, item: WorkspaceBoardItem): void {
     cancelRename();
   }
 }
+
+function tableColCount(): number {
+  if (props.activeFilter === "solo") return 5;
+  return 6;
+}
 </script>
 
 <template>
-  <div v-if="loading" class="grid-view" aria-busy="true">
+  <!-- Loading -->
+  <div v-if="loading" class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3" aria-busy="true">
     <div
       v-for="i in 3"
       :key="i"
@@ -99,6 +149,7 @@ function onRenameKeydown(event: KeyboardEvent, item: WorkspaceBoardItem): void {
     />
   </div>
 
+  <!-- Error -->
   <div
     v-else-if="error"
     role="alert"
@@ -115,808 +166,414 @@ function onRenameKeydown(event: KeyboardEvent, item: WorkspaceBoardItem): void {
     </button>
   </div>
 
-  <div v-else-if="filteredItems.length === 0" class="empty-state">
-    <div class="empty-title">Chưa có tệp .fsd nào khớp</div>
-    <div class="empty-desc">Tạo tệp mới ở góc trên hoặc mở phòng P2P bằng mã mời.</div>
+  <!-- Empty -->
+  <div
+    v-else-if="filteredItems.length === 0"
+    class="rounded-2xl border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)]/50 px-6 py-12 text-center"
+  >
+    <p class="text-sm font-semibold text-[var(--text-primary)]">Chưa có tệp .fsd nào</p>
+    <p class="mt-1 text-xs text-[var(--text-secondary)]">
+      Nhấn "Tạo board mới" hoặc biểu tượng tham gia phòng P2P ở góc trên để bắt đầu.
+    </p>
   </div>
 
-  <div v-else-if="activeFilter === 'team'" class="space-grid">
-    <section
-      v-for="item in filteredItems"
-      :key="item.id"
-      class="space-node"
-      :class="{ collapsed: collapsedSpaces[item.id] }"
-    >
-      <div
-        class="space-header"
-        role="button"
-        tabindex="0"
-        :aria-expanded="!collapsedSpaces[item.id]"
-        @click="toggleSpaceCollapse(item.id)"
-        @keydown.enter.self="toggleSpaceCollapse(item.id)"
-        @keydown.space.prevent.self="toggleSpaceCollapse(item.id)"
-      >
-        <div class="space-header-left">
-          <span class="space-chevron" aria-hidden="true">
-            <ChevronDown class="h-3.5 w-3.5" :stroke-width="1.75" />
-          </span>
-          <span class="space-box" aria-hidden="true">
-            <WorkspaceItemIcon :kind="collapsedSpaces[item.id] ? 'space' : 'space-open'" />
-          </span>
-          <input
-            v-if="editingBoardId === item.id"
-            ref="renameInputRef"
-            v-model="editingTitle"
-            type="text"
-            aria-label="Đổi tên tệp Team Space"
-            class="space-title-input"
-            @click.stop
-            @compositionstart="isComposing = true"
-            @compositionend="isComposing = false"
-            @keydown="onRenameKeydown($event, item)"
-            @blur="commitRename(item)"
-          />
-          <button
-            v-else
-            type="button"
-            class="space-title cursor-pointer truncate border-0 bg-transparent p-0 text-left hover:underline"
-            :title="`Mở ${displayName(item.name)} — Nhấp đúp để đổi tên`"
-            @click.stop="emit('open-board', item, item.tabs[0]?.id)"
-            @dblclick.stop="startRename(item)"
-          >
-            {{ displayName(item.name) }}
-          </button>
-          <span v-if="editingBoardId !== item.id" class="space-meta-inline">
-            {{ item.tabs.length }} tab ·
-            {{ item.peersOnline > 0 ? `${item.peersOnline} online` : "Offline" }}
-          </span>
-        </div>
-        <div class="space-header-actions">
-          <span class="role-badge mr-1" :class="{ edit: item.role === 'Can edit' }">{{
-            item.role
-          }}</span>
-          <button
-            type="button"
-            class="space-add-btn"
-            :aria-label="`Đổi tên ${displayName(item.name)}`"
-            :title="`Đổi tên ${displayName(item.name)}`"
-            @click.stop="startRename(item)"
-          >
-            <Pencil class="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            class="space-add-btn"
-            :aria-label="`Thêm tab mới trong ${displayName(item.name)}`"
-            :title="`Thêm tab mới trong ${displayName(item.name)}`"
-            @click.stop="emit('create-team-tab', item)"
-          >
-            <Plus class="h-3.5 w-3.5" />
-          </button>
-          <button
-            type="button"
-            class="space-gear"
-            :aria-label="`Tùy chọn ${displayName(item.name)}`"
-            :title="`Quản lý quyền ${displayName(item.name)}`"
-            @click.stop="emit('open-access', item)"
-          >
-            <MoreHorizontal class="h-4 w-4" />
-          </button>
-          <button
-            type="button"
-            class="delete-btn"
-            :title="`Xóa ${displayName(item.name)}`"
-            :aria-label="`Xóa ${displayName(item.name)}`"
-            @click.stop="emit('delete-board', item)"
-          >
-            <Trash2 class="h-3.5 w-3.5" />
-          </button>
-        </div>
-      </div>
-
-      <div v-if="activeView === 'grid'" class="space-children space-children--grid">
-        <div
-          v-for="(tab, idx) in item.tabs"
-          :key="tab.id"
-          class="board-card"
-          role="button"
-          tabindex="0"
-          @click="emit('open-board', item, tab.id)"
-          @keydown.enter="emit('open-board', item, tab.id)"
-          @keydown.space.prevent="emit('open-board', item, tab.id)"
-        >
-          <div class="board-preview" aria-hidden="true">
-            <div class="wire-mock">
-              <div class="wire-bar" />
-              <div class="wire-cols">
-                <div class="wire-box" />
-                <div class="wire-box" />
-              </div>
-            </div>
-          </div>
-          <div class="board-body">
-            <div class="board-top">
-              <span class="file-cell">
-                <span class="file-icon" aria-hidden="true">
-                  <WorkspaceItemIcon kind="board" />
-                </span>
-                <span class="file-name">{{ tab.title }}</span>
-              </span>
-              <button
-                v-if="item.tabs.length > 1"
-                type="button"
-                class="delete-btn"
-                :title="`Xóa tab ${tab.title}`"
-                :aria-label="`Xóa tab ${tab.title}`"
-                @click.stop="emit('delete-team-tab', item, tab.id)"
-              >
-                <X class="h-3.5 w-3.5" :stroke-width="1.75" />
-              </button>
-            </div>
-            <div class="board-foot">
-              <span class="tabular-nums">Tab {{ idx + 1 }}</span>
-              <span class="peer" :class="{ live: item.peersOnline > 0 }">
-                <span class="peer-dot" />
-                {{ item.peersOnline > 0 ? `${item.peersOnline} online` : "Offline" }}
-              </span>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <div v-else class="space-children">
-        <div
-          v-for="(tab, idx) in item.tabs"
-          :key="tab.id"
-          class="space-doc-row"
-          role="button"
-          tabindex="0"
-          @click="emit('open-board', item, tab.id)"
-          @keydown.enter="emit('open-board', item, tab.id)"
-          @keydown.space.prevent="emit('open-board', item, tab.id)"
-        >
-          <span class="file-cell">
-            <span class="file-icon" aria-hidden="true">
-              <WorkspaceItemIcon kind="board" />
-            </span>
-            <span class="file-name">{{ tab.title }}</span>
-          </span>
-          <span class="space-doc-right">
-            <span class="text-[11px] text-[var(--text-secondary)] tabular-nums">
-              Tab {{ idx + 1 }}
-            </span>
-            <button
-              v-if="item.tabs.length > 1"
-              type="button"
-              class="delete-btn"
-              :title="`Xóa tab ${tab.title}`"
-              :aria-label="`Xóa tab ${tab.title}`"
-              @click.stop="emit('delete-team-tab', item, tab.id)"
-            >
-              <X class="h-3.5 w-3.5" :stroke-width="1.75" />
-            </button>
-          </span>
-        </div>
-      </div>
-    </section>
-  </div>
-
-  <div v-else-if="activeView === 'list'" class="table-wrap">
-    <table>
+  <!-- ==================== LIST VIEW (Frames 20, 21, 22) ==================== -->
+  <div
+    v-else-if="activeView === 'list'"
+    class="overflow-x-auto rounded-2xl border border-[var(--border-default)] bg-[var(--bg-app)]"
+  >
+    <table class="w-full border-collapse text-left text-[13px]">
       <thead>
-        <tr>
-          <th>Tên</th>
-          <th>Space</th>
-          <th>Quyền</th>
-          <th>Peer online</th>
-          <th>Cập nhật</th>
-          <th class="action-col" aria-label="Thao tác" />
+        <tr class="border-b border-[var(--border-default)] bg-[var(--bg-surface)]/80">
+          <th class="px-5 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]">
+            Tên file (.fsd)
+          </th>
+          <th
+            class="px-4 py-3 text-center text-[11.5px] font-semibold text-[var(--text-secondary)]"
+          >
+            Số Sheet
+          </th>
+          <th
+            v-if="activeFilter === 'all'"
+            class="px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
+          >
+            Folder
+          </th>
+          <th class="px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]">
+            Trạng thái
+          </th>
+          <th
+            v-if="activeFilter === 'team'"
+            class="px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
+          >
+            Quyền
+          </th>
+          <th class="px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]">
+            Cập nhật
+          </th>
+          <th class="w-12 px-4 py-3" aria-label="Thao tác" />
         </tr>
       </thead>
-      <tbody>
-        <tr
-          v-for="item in filteredItems"
-          :key="item.id"
-          tabindex="0"
-          @click="emit('open-board', item)"
-          @keydown.enter="emit('open-board', item)"
-          @keydown.space.prevent="emit('open-board', item)"
-        >
-          <td>
-            <div class="file-cell">
-              <span class="file-icon" aria-hidden="true">
-                <WorkspaceItemIcon :kind="item.space === 'team' ? 'space' : 'board'" />
-              </span>
-              <span class="file-name">{{ displayName(item.name) }}</span>
-            </div>
-          </td>
-          <td>
-            <span class="space-tag">{{ spaceTypeLabel(item) }}</span>
-          </td>
-          <td>
-            <span class="role-badge" :class="{ edit: item.role === 'Can edit' }">{{
-              item.role
-            }}</span>
-          </td>
-          <td>
-            <span v-if="item.space === 'solo'" class="peer">
-              <span class="peer-dot" />
-              Local
-            </span>
-            <span v-else class="peer" :class="{ live: item.peersOnline > 0 }">
-              <span class="peer-dot" />
-              {{ item.peersOnline > 0 ? `${item.peersOnline} online` : "Offline" }}
-            </span>
-          </td>
-          <td class="updated-cell">{{ formatDateTime(item.updatedAt) }}</td>
-          <td class="action-col">
-            <button
-              type="button"
-              class="delete-btn"
-              :title="`Xóa ${displayName(item.name)}`"
-              :aria-label="`Xóa ${displayName(item.name)}`"
-              @click.stop="emit('delete-board', item)"
+      <tbody class="divide-y divide-[var(--border-default)]/70">
+        <template v-for="item in filteredItems" :key="item.id">
+          <tr
+            tabindex="0"
+            class="cursor-pointer transition hover:bg-[var(--bg-surface)]/65 focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none"
+            @click="emit('open-board', item)"
+            @keydown.enter="emit('open-board', item)"
+            @keydown.space.prevent="emit('open-board', item)"
+          >
+            <!-- Tên file (.fsd) + nút mũi tên nhỏ mở danh sách sheet khi > 1 sheet -->
+            <td class="px-5 py-3.5">
+              <div class="flex items-start gap-3">
+                <span
+                  class="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
+                  :class="
+                    item.space === 'team'
+                      ? 'border-[var(--accent-primary)]/20 bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                  "
+                >
+                  <FileText class="h-4 w-4" />
+                </span>
+
+                <div class="min-w-0">
+                  <input
+                    v-if="editingBoardId === item.id"
+                    ref="renameInputRef"
+                    v-model="editingTitle"
+                    type="text"
+                    aria-label="Đổi tên tệp"
+                    class="h-7 w-52 rounded-md border border-[var(--accent-primary)] bg-[var(--bg-app)] px-2 text-[13px] font-semibold text-[var(--text-primary)] outline-none ring-2 ring-[var(--accent-soft)]"
+                    @click.stop
+                    @compositionstart="isComposing = true"
+                    @compositionend="isComposing = false"
+                    @keydown="onRenameKeydown($event, item)"
+                    @blur="commitRename(item)"
+                  />
+                  <div
+                    v-else
+                    class="truncate text-[13.5px] font-semibold text-[var(--text-primary)]"
+                    :title="`${item.name} — Nhấp đúp để đổi tên`"
+                    @dblclick.stop="startRename(item)"
+                  >
+                    {{ item.name }}
+                  </div>
+
+                  <!-- Nút mũi tên nhỏ ở dưới khi file có > 1 sheet -->
+                  <button
+                    v-if="item.tabs.length > 1"
+                    type="button"
+                    :aria-expanded="Boolean(expandedSheets[item.id])"
+                    class="mt-1 inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
+                    @click.stop="toggleSheets(item.id)"
+                  >
+                    <span>{{ item.tabs.length }} sheets</span>
+                    <ChevronDown
+                      class="h-3 w-3 transition-transform duration-150"
+                      :class="expandedSheets[item.id] ? 'rotate-180' : ''"
+                    />
+                  </button>
+                </div>
+              </div>
+            </td>
+
+            <!-- Số Sheet -->
+            <td
+              class="px-4 py-3.5 text-center text-[13px] font-semibold text-[var(--text-primary)] tabular-nums"
             >
-              <Trash2 class="h-3.5 w-3.5" />
-            </button>
-          </td>
-        </tr>
+              {{ item.tabs.length }}
+            </td>
+
+            <!-- Folder (chỉ hiện ở All files) -->
+            <td
+              v-if="activeFilter === 'all'"
+              class="px-4 py-3.5 text-[12.5px] font-medium text-[var(--text-secondary)]"
+            >
+              {{ item.space === "team" ? "Team Space" : "Personal" }}
+            </td>
+
+            <!-- Trạng thái -->
+            <td class="px-4 py-3.5">
+              <div v-if="item.space === 'solo'" class="inline-flex items-center gap-2">
+                <span
+                  class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-canvas)] text-[10px] font-semibold text-[var(--text-secondary)]"
+                >
+                  {{ ownerInitials }}
+                </span>
+                <span class="text-xs text-[var(--text-secondary)]">Riêng tư</span>
+              </div>
+
+              <button
+                v-else
+                type="button"
+                title="Quản lý quyền truy cập phòng P2P"
+                class="inline-flex cursor-pointer items-center gap-2.5 rounded-lg px-1.5 py-1 transition hover:bg-[var(--bg-canvas)]"
+                @click.stop="emit('open-access', item)"
+              >
+                <span class="flex items-center -space-x-1.5">
+                  <span
+                    v-for="(av, idx) in itemAvatars(item)"
+                    :key="idx"
+                    class="inline-flex h-6 w-6 items-center justify-center rounded-full border-2 border-[var(--bg-app)] text-[9.5px] font-semibold text-white"
+                    :style="{ backgroundColor: av.color }"
+                  >
+                    {{ av.initials }}
+                  </span>
+                </span>
+                <span
+                  v-if="item.peersOnline > 0"
+                  class="inline-flex items-center gap-1.5 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--success)]"
+                >
+                  <span class="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
+                  Online
+                </span>
+                <span
+                  v-else
+                  class="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                >
+                  <span class="h-1.5 w-1.5 rounded-full bg-[var(--text-secondary)]/60" />
+                  Offline
+                </span>
+              </button>
+            </td>
+
+            <!-- Quyền (chỉ hiện ở Team Space) -->
+            <td v-if="activeFilter === 'team'" class="px-4 py-3.5 text-[12.5px]">
+              <span
+                :class="
+                  roleDisplay(item).tone === 'owner'
+                    ? 'font-bold text-[var(--text-primary)]'
+                    : roleDisplay(item).tone === 'edit'
+                      ? 'font-semibold text-[var(--accent-primary)]'
+                      : 'font-medium text-[var(--text-secondary)]'
+                "
+              >
+                {{ roleDisplay(item).label }}
+              </span>
+            </td>
+
+            <!-- Cập nhật -->
+            <td class="px-4 py-3.5 text-xs text-[var(--text-secondary)] tabular-nums">
+              {{ formatRelativeTime(item.updatedAt, nowMs) }}
+            </td>
+
+            <!-- Xóa -->
+            <td class="px-4 py-3.5 text-right">
+              <button
+                type="button"
+                :title="`Xóa ${item.name}`"
+                :aria-label="`Xóa ${item.name}`"
+                class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                @click.stop="emit('delete-board', item)"
+              >
+                <Trash2 class="h-4 w-4" />
+              </button>
+            </td>
+          </tr>
+
+          <!-- Sub-row: danh sách sheet khi bấm mũi tên nhỏ -->
+          <tr
+            v-if="item.tabs.length > 1 && expandedSheets[item.id]"
+            class="bg-[var(--bg-surface)]/55"
+          >
+            <td :colspan="tableColCount()" class="px-5 py-2.5 pl-[68px]">
+              <div class="flex flex-wrap items-center gap-2">
+                <button
+                  v-for="tab in item.tabs"
+                  :key="tab.id"
+                  type="button"
+                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--accent-primary)]/50 hover:bg-[var(--accent-soft)]/50 hover:text-[var(--accent-primary)]"
+                  @click.stop="emit('open-board', item, tab.id)"
+                >
+                  <FileText class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                  <span>{{ tab.title }}</span>
+                </button>
+              </div>
+            </td>
+          </tr>
+        </template>
       </tbody>
     </table>
   </div>
 
-  <div v-else class="grid-view">
+  <!-- ==================== GRID VIEW (Auto-designed) ==================== -->
+  <div v-else class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
     <div
       v-for="item in filteredItems"
       :key="item.id"
-      class="board-card"
       role="button"
       tabindex="0"
+      class="group flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-app)] transition hover:border-[var(--border-strong)] hover:shadow-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
       @click="emit('open-board', item)"
       @keydown.enter="emit('open-board', item)"
       @keydown.space.prevent="emit('open-board', item)"
     >
-      <div class="board-preview" aria-hidden="true">
-        <div class="wire-mock">
-          <div class="wire-bar" />
-          <div class="wire-cols">
-            <div class="wire-box" />
-            <div class="wire-box" />
+      <!-- Minimal wireframe preview top -->
+      <div
+        class="relative flex h-28 items-center justify-center border-b border-[var(--border-default)]/70 p-4"
+        :class="item.space === 'team' ? 'bg-[var(--accent-soft)]/35' : 'bg-[var(--bg-surface)]'"
+      >
+        <div
+          class="w-36 rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] p-2.5 shadow-2xs transition duration-200 group-hover:-translate-y-0.5"
+          aria-hidden="true"
+        >
+          <div
+            class="h-2 w-14 rounded-full"
+            :class="item.space === 'team' ? 'bg-[var(--accent-primary)]/70' : 'bg-zinc-700/70'"
+          />
+          <div class="mt-2 grid grid-cols-2 gap-1.5">
+            <div class="h-8 rounded bg-[var(--bg-surface)]" />
+            <div class="h-8 rounded bg-[var(--bg-surface)]" />
           </div>
         </div>
+
+        <!-- Delete button top-right -->
+        <button
+          type="button"
+          :title="`Xóa ${item.name}`"
+          :aria-label="`Xóa ${item.name}`"
+          class="absolute top-2.5 right-2.5 inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-[var(--bg-app)]/90 text-[var(--text-secondary)] opacity-0 shadow-2xs transition group-hover:opacity-100 hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] focus-visible:opacity-100"
+          @click.stop="emit('delete-board', item)"
+        >
+          <Trash2 class="h-3.5 w-3.5" />
+        </button>
+
+        <!-- Sheet count badge top-left -->
+        <span
+          class="absolute top-2.5 left-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)]/95 px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] tabular-nums"
+        >
+          {{ item.tabs.length }} {{ item.tabs.length > 1 ? "sheets" : "sheet" }}
+        </span>
       </div>
-      <div class="board-body">
-        <div class="board-top">
-          <span class="file-name">{{ displayName(item.name) }}</span>
-          <span class="role-badge" :class="{ edit: item.role === 'Can edit' }">{{
-            item.role
-          }}</span>
-        </div>
-        <div class="board-foot">
-          <span>{{ spaceTypeLabel(item) }}</span>
-          <span class="card-foot-right">
-            <span v-if="item.space === 'solo'" class="peer">
-              <span class="peer-dot" />
-              Local
-            </span>
-            <span v-else class="peer live">
-              <span class="peer-dot" />
-              {{ item.peersOnline }} online
-            </span>
-            <button
-              type="button"
-              class="delete-btn"
-              :title="`Xóa ${displayName(item.name)}`"
-              :aria-label="`Xóa ${displayName(item.name)}`"
-              @click.stop="emit('delete-board', item)"
+
+      <!-- Card body -->
+      <div class="flex flex-1 flex-col justify-between gap-3 p-4">
+        <div class="flex items-start justify-between gap-2">
+          <div class="min-w-0 flex-1">
+            <input
+              v-if="editingBoardId === item.id"
+              ref="renameInputRef"
+              v-model="editingTitle"
+              type="text"
+              aria-label="Đổi tên tệp"
+              class="h-7 w-full rounded-md border border-[var(--accent-primary)] bg-[var(--bg-app)] px-2 text-[13px] font-semibold text-[var(--text-primary)] outline-none ring-2 ring-[var(--accent-soft)]"
+              @click.stop
+              @compositionstart="isComposing = true"
+              @compositionend="isComposing = false"
+              @keydown="onRenameKeydown($event, item)"
+              @blur="commitRename(item)"
+            />
+            <div
+              v-else
+              class="truncate text-[13.5px] font-semibold text-[var(--text-primary)]"
+              :title="`${item.name} — Nhấp đúp để đổi tên`"
+              @dblclick.stop="startRename(item)"
             >
-              <Trash2 class="h-3.5 w-3.5" />
-            </button>
+              {{ item.name }}
+            </div>
+            <p class="mt-0.5 text-[11.5px] text-[var(--text-secondary)] tabular-nums">
+              {{ item.space === "team" ? "Team Space" : "Personal" }} ·
+              {{ formatRelativeTime(item.updatedAt, nowMs) }}
+            </p>
+          </div>
+
+          <span
+            v-if="activeFilter === 'team'"
+            class="shrink-0 text-[11.5px]"
+            :class="
+              roleDisplay(item).tone === 'owner'
+                ? 'font-bold text-[var(--text-primary)]'
+                : roleDisplay(item).tone === 'edit'
+                  ? 'font-semibold text-[var(--accent-primary)]'
+                  : 'font-medium text-[var(--text-secondary)]'
+            "
+          >
+            {{ roleDisplay(item).label }}
           </span>
+        </div>
+
+        <!-- Status footer row -->
+        <div class="flex items-center justify-between gap-2">
+          <div v-if="item.space === 'solo'" class="inline-flex items-center gap-2">
+            <span
+              class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-canvas)] text-[10px] font-semibold text-[var(--text-secondary)]"
+            >
+              {{ ownerInitials }}
+            </span>
+            <span class="text-xs text-[var(--text-secondary)]">Riêng tư</span>
+          </div>
+
+          <button
+            v-else
+            type="button"
+            title="Quản lý quyền truy cập phòng P2P"
+            class="inline-flex cursor-pointer items-center gap-2 rounded-lg px-1 py-0.5 transition hover:bg-[var(--bg-surface)]"
+            @click.stop="emit('open-access', item)"
+          >
+            <span class="flex items-center -space-x-1.5">
+              <span
+                v-for="(av, idx) in itemAvatars(item)"
+                :key="idx"
+                class="inline-flex h-6 w-6 items-center justify-center rounded-full border-2 border-[var(--bg-app)] text-[9.5px] font-semibold text-white"
+                :style="{ backgroundColor: av.color }"
+              >
+                {{ av.initials }}
+              </span>
+            </span>
+            <span
+              v-if="item.peersOnline > 0"
+              class="inline-flex items-center gap-1 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--success)]"
+            >
+              <span class="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
+              Online
+            </span>
+            <span
+              v-else
+              class="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+            >
+              <span class="h-1.5 w-1.5 rounded-full bg-[var(--text-secondary)]/60" />
+              Offline
+            </span>
+          </button>
+        </div>
+      </div>
+
+      <!-- Nút mũi tên nhỏ ở đáy card khi file có > 1 sheet -->
+      <div
+        v-if="item.tabs.length > 1"
+        class="border-t border-[var(--border-default)]/70 bg-[var(--bg-surface)]/55"
+        @click.stop
+      >
+        <button
+          type="button"
+          :aria-expanded="Boolean(expandedSheets[item.id])"
+          class="flex w-full cursor-pointer items-center justify-between px-4 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          @click="toggleSheets(item.id)"
+        >
+          <span>Chọn sheet ({{ item.tabs.length }})</span>
+          <ChevronDown
+            class="h-3.5 w-3.5 transition-transform duration-150"
+            :class="expandedSheets[item.id] ? 'rotate-180' : ''"
+          />
+        </button>
+
+        <div
+          v-if="expandedSheets[item.id]"
+          class="flex flex-col gap-1 border-t border-[var(--border-default)]/60 px-3 py-2"
+        >
+          <button
+            v-for="tab in item.tabs"
+            :key="tab.id"
+            type="button"
+            class="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-app)] hover:text-[var(--accent-primary)]"
+            @click="emit('open-board', item, tab.id)"
+          >
+            <FileText class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+            <span class="truncate">{{ tab.title }}</span>
+          </button>
         </div>
       </div>
     </div>
   </div>
 </template>
-
-<style scoped>
-.space-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  align-items: start;
-  gap: 14px;
-}
-
-.space-node {
-  border: 1px solid var(--border-default);
-  border-radius: 12px;
-  background: var(--bg-app);
-  overflow: hidden;
-  display: flex;
-  flex-direction: column;
-}
-
-.space-header {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 11px 14px;
-  background: var(--bg-canvas);
-  border-bottom: 1px solid var(--border-default);
-  cursor: pointer;
-  user-select: none;
-}
-
-.space-header:hover {
-  background: var(--bg-surface);
-}
-
-.space-header:focus-visible {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: -2px;
-}
-
-.space-header-left {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-  flex: 1;
-}
-
-.space-chevron {
-  width: 14px;
-  height: 14px;
-  color: var(--text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-  transition:
-    transform 120ms ease,
-    color 120ms ease;
-}
-
-.space-node.collapsed .space-chevron {
-  transform: rotate(-90deg);
-}
-
-.space-box {
-  width: 20px;
-  height: 20px;
-  color: var(--text-primary);
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  transition: color 120ms ease;
-}
-
-.space-node.collapsed .space-box {
-  color: var(--text-secondary);
-}
-
-.space-header:hover .space-box,
-.space-header:hover .space-chevron {
-  color: var(--text-primary);
-}
-
-.space-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  color: var(--text-primary);
-  min-width: 0;
-}
-
-.space-title-input {
-  height: 26px;
-  min-width: 100px;
-  max-width: 240px;
-  flex: 1;
-  padding: 0 8px;
-  border: 1px solid var(--accent-primary);
-  border-radius: 6px;
-  background: var(--bg-app);
-  color: var(--text-primary);
-  font-size: 13px;
-  font-weight: 600;
-  outline: none;
-  box-shadow: 0 0 0 2px var(--accent-soft);
-}
-
-.space-meta-inline {
-  font-size: 11.5px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-  flex-shrink: 0;
-}
-
-.space-header-actions {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  flex-shrink: 0;
-}
-
-.space-header-actions button {
-  opacity: 0.68;
-  transition:
-    opacity 120ms ease,
-    background-color 120ms ease,
-    color 120ms ease;
-}
-
-.space-header:hover .space-header-actions button,
-.space-header:focus-within .space-header-actions button,
-.space-header-actions button:focus-visible {
-  opacity: 1;
-}
-
-.space-add-btn,
-.space-gear {
-  width: 26px;
-  height: 26px;
-  border: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  border-radius: 6px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-}
-
-.space-add-btn:hover,
-.space-gear:hover {
-  background: var(--bg-app);
-  color: var(--text-primary);
-}
-
-.space-children {
-  padding: 6px;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.space-children--grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
-  gap: 14px;
-  padding: 12px 14px 16px;
-}
-
-.space-node.collapsed .space-children,
-.space-node.collapsed .space-children--grid {
-  display: none;
-}
-
-.space-node.collapsed .space-header {
-  border-bottom: 0;
-}
-
-.space-doc-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 10px;
-  border-radius: 6px;
-  font-size: 13px;
-  color: var(--text-primary);
-  cursor: pointer;
-}
-
-.space-doc-row:hover {
-  background: var(--bg-surface);
-}
-
-.space-doc-row:focus-visible {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: -2px;
-}
-
-.space-doc-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  flex-shrink: 0;
-}
-
-.table-wrap {
-  border: 1px solid var(--border-default);
-  border-radius: 12px;
-  overflow-x: auto;
-  background: var(--bg-app);
-  box-shadow: 0 1px 2px rgba(9, 9, 11, 0.03);
-}
-
-table {
-  width: 100%;
-  border-collapse: collapse;
-  font-size: 13px;
-}
-
-th {
-  text-align: left;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--text-secondary);
-  background: var(--bg-surface);
-  padding: 10px 16px;
-  border-bottom: 1px solid var(--border-default);
-}
-
-td {
-  padding: 12px 16px;
-  border-bottom: 1px solid var(--bg-canvas);
-  color: var(--text-primary);
-  vertical-align: middle;
-  white-space: nowrap;
-}
-
-tbody tr:last-child td {
-  border-bottom: 0;
-}
-
-tbody tr {
-  cursor: pointer;
-  transition: background-color 120ms ease;
-}
-
-tbody tr:hover {
-  background: var(--bg-surface);
-}
-
-tbody tr:focus-visible {
-  outline: 2px solid var(--accent-primary);
-  outline-offset: -2px;
-}
-
-.file-cell {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  min-width: 0;
-}
-
-.file-icon {
-  width: 20px;
-  height: 20px;
-  color: var(--text-secondary);
-  display: grid;
-  place-items: center;
-  flex-shrink: 0;
-  transition: color 120ms ease;
-}
-
-.space-doc-row:hover .file-icon,
-tbody tr:hover .file-icon,
-.board-card:hover .file-icon {
-  color: var(--text-primary);
-}
-
-.file-name {
-  font-weight: 500;
-  letter-spacing: -0.01em;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.space-tag {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-}
-
-.role-badge {
-  display: inline-flex;
-  align-items: center;
-  padding: 2px 8px;
-  border-radius: 999px;
-  font-size: 11.5px;
-  font-weight: 500;
-  border: 1px solid var(--border-default);
-  background: var(--bg-canvas);
-  color: var(--text-secondary);
-}
-
-.role-badge.edit {
-  background: var(--accent-soft);
-  border-color: color-mix(in srgb, var(--accent-primary) 28%, transparent);
-  color: var(--accent-primary);
-}
-
-.peer {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.peer.live {
-  color: var(--success);
-  font-weight: 500;
-}
-
-.peer-dot {
-  width: 7px;
-  height: 7px;
-  border-radius: 999px;
-  background: var(--border-strong);
-}
-
-.peer.live .peer-dot {
-  width: 6px;
-  height: 6px;
-  background: var(--success);
-}
-
-.updated-cell {
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  font-variant-numeric: tabular-nums;
-}
-
-.action-col {
-  width: 48px;
-  text-align: right;
-  padding-right: 12px;
-}
-
-.card-foot-right {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.delete-btn {
-  width: 26px;
-  height: 26px;
-  padding: 0;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  transition:
-    background-color 120ms ease,
-    color 120ms ease;
-}
-
-.delete-btn:hover {
-  background: var(--danger-soft);
-  color: var(--danger);
-}
-
-.grid-view {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
-}
-
-.board-card {
-  border: 1px solid var(--border-default);
-  border-radius: 12px;
-  background: var(--bg-app);
-  overflow: hidden;
-  cursor: pointer;
-  transition:
-    border-color 140ms ease,
-    transform 140ms ease,
-    box-shadow 140ms ease;
-}
-
-.board-card:hover {
-  border-color: var(--border-strong);
-  transform: translateY(-1px);
-  box-shadow: 0 8px 20px -12px rgba(9, 9, 11, 0.14);
-}
-
-.board-preview {
-  height: 112px;
-  background:
-    radial-gradient(circle at 1px 1px, var(--canvas-grid) 1px, transparent 0),
-    linear-gradient(180deg, var(--bg-surface) 0%, var(--bg-canvas) 100%);
-  background-size:
-    16px 16px,
-    100% 100%;
-  border-bottom: 1px solid var(--border-default);
-  padding: 14px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-}
-
-.wire-mock {
-  width: 100%;
-  height: 100%;
-  border-radius: 6px;
-  background: var(--bg-app);
-  border: 1px solid var(--border-default);
-  padding: 8px 10px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.wire-bar {
-  height: 6px;
-  width: 46%;
-  border-radius: 999px;
-  background: var(--border-default);
-}
-
-.wire-cols {
-  display: grid;
-  grid-template-columns: 1.4fr 1fr;
-  gap: 6px;
-  flex: 1;
-}
-
-.wire-box {
-  border-radius: 4px;
-  background: var(--bg-canvas);
-  border: 1px dashed var(--border-strong);
-}
-
-.board-body {
-  padding: 12px 14px;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-
-.board-top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-
-.board-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 12px;
-  color: var(--text-secondary);
-}
-
-.empty-state {
-  border: 1px solid var(--border-default);
-  border-radius: 12px;
-  padding: 56px 24px;
-  text-align: center;
-  background: linear-gradient(180deg, var(--bg-app) 0%, var(--bg-surface) 100%);
-}
-
-.empty-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  letter-spacing: -0.01em;
-  color: var(--text-primary);
-}
-
-.empty-desc {
-  margin-top: 4px;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-}
-
-@media (max-width: 900px) {
-  .space-grid,
-  .grid-view {
-    grid-template-columns: 1fr;
-  }
-}
-</style>

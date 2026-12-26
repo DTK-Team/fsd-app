@@ -1,28 +1,19 @@
 <script setup lang="ts">
-import { ref } from "vue";
-import { Plus, Search, UserPlus } from "lucide-vue-next";
+import { nextTick, ref } from "vue";
+import { ChevronLeft, LayoutGrid, List, Plus, Search, UserPlus, X } from "lucide-vue-next";
 import type { WorkspaceFilter, WorkspaceViewMode } from "../../composables/useBoards";
+import FolderIllustration, { type FolderAvatarItem } from "./FolderIllustration.vue";
 
-const FILTER_OPTIONS: readonly { value: WorkspaceFilter; label: string }[] = [
-  { value: "all", label: "Tất cả" },
-  { value: "solo", label: "Solo" },
-  { value: "team", label: "Team" },
-];
-
-const VIEW_OPTIONS: readonly { value: WorkspaceViewMode; label: string }[] = [
-  { value: "list", label: "List" },
-  { value: "grid", label: "Grid" },
-];
-
-const props = defineProps<{
+defineProps<{
   searchQuery: string;
   creatingBoard: boolean;
-  workspaceTitle: string;
-  workspaceMeta: string;
   activeFilter: WorkspaceFilter;
   activeView: WorkspaceViewMode;
-  filterCounts: Record<WorkspaceFilter, number>;
-  workspaceTitles: Record<WorkspaceFilter, string>;
+  soloCount: number;
+  soloSheetsCount: number;
+  teamCount: number;
+  teamSheetsCount: number;
+  teamAvatars: readonly FolderAvatarItem[];
 }>();
 
 const emit = defineEmits<{
@@ -31,351 +22,261 @@ const emit = defineEmits<{
   (e: "update:activeView", value: WorkspaceViewMode): void;
   (e: "open-join"): void;
   (e: "create-solo"): void;
+  (e: "create-team"): void;
 }>();
 
+const searchExpanded = ref(false);
 const searchInputRef = ref<HTMLInputElement | null>(null);
 
-defineExpose({ focusSearch: () => searchInputRef.value?.focus() });
-
-function getFilterTooltip(filter: WorkspaceFilter): string {
-  return `${props.workspaceTitles[filter]} (${props.filterCounts[filter]})`;
+function openSearch(): void {
+  searchExpanded.value = true;
+  void nextTick(() => searchInputRef.value?.focus());
 }
+
+function closeSearch(): void {
+  emit("update:searchQuery", "");
+  searchExpanded.value = false;
+}
+
+defineExpose({ focusSearch: openSearch });
 </script>
 
 <template>
-  <header class="topbar">
-    <div class="topbar-left">
-      <div class="brand">
-        <img
-          src="/brand/logo-light-bg.png"
-          alt="DrawTeam (FSD)"
-          class="h-7 w-7 shrink-0 rounded-lg border border-[var(--border-default)] object-contain"
-        />
-        <span class="brand-title">FSD</span>
+  <header class="w-full px-10 pt-6">
+    <!-- Top action row: Title/Back on left, Search + Join on right -->
+    <div class="flex items-center justify-between gap-4">
+      <div class="flex items-center gap-2.5">
+        <template v-if="activeFilter === 'all'">
+          <h1 class="text-[18px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+            Folders
+          </h1>
+        </template>
+        <template v-else>
+          <button
+            type="button"
+            aria-label="Quay lại Trang chủ"
+            class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] text-[var(--text-primary)] transition hover:bg-[var(--bg-surface)]"
+            @click="emit('update:activeFilter', 'all')"
+          >
+            <ChevronLeft class="h-4 w-4" />
+          </button>
+          <h1 class="text-[18px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
+            {{ activeFilter === "solo" ? "Personal" : "Team Space" }}
+          </h1>
+        </template>
+      </div>
+
+      <div class="flex items-center gap-2.5">
+        <!-- Expandable search -->
+        <div
+          v-if="searchExpanded || searchQuery"
+          class="flex h-9 w-[240px] items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 transition focus-within:border-[var(--border-strong)] focus-within:bg-[var(--bg-app)]"
+        >
+          <Search class="h-4 w-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+          <input
+            ref="searchInputRef"
+            :value="searchQuery"
+            type="text"
+            placeholder="Tìm file .fsd..."
+            aria-label="Tìm kiếm tệp .fsd"
+            class="w-full min-w-0 bg-transparent text-[13px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]/70"
+            @input="emit('update:searchQuery', ($event.target as HTMLInputElement).value)"
+            @keydown.escape="closeSearch"
+          />
+          <button
+            type="button"
+            aria-label="Đóng tìm kiếm"
+            class="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
+            @click="closeSearch"
+          >
+            <X class="h-3.5 w-3.5" />
+          </button>
+        </div>
+        <button
+          v-else
+          type="button"
+          title="Tìm kiếm (Ctrl+K)"
+          aria-label="Tìm kiếm"
+          class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+          @click="openSearch"
+        >
+          <Search class="h-[18px] w-[18px]" />
+        </button>
+
+        <!-- Join P2P room button -->
+        <button
+          type="button"
+          title="Tham gia phòng P2P"
+          aria-label="Tham gia phòng P2P"
+          class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] shadow-xs transition hover:opacity-90"
+          @click="emit('open-join')"
+        >
+          <UserPlus class="h-[17px] w-[17px]" />
+        </button>
       </div>
     </div>
 
-    <div class="search-box">
-      <Search class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
-      <input
-        ref="searchInputRef"
-        :value="searchQuery"
-        type="text"
-        placeholder="Tìm board hoặc .fsd..."
-        aria-label="Tìm kiếm board hoặc tệp .fsd"
-        @input="emit('update:searchQuery', ($event.target as HTMLInputElement).value)"
-      />
-      <span class="kbd">⌘K</span>
-    </div>
-
-    <div class="actions">
+    <!-- Homepage: 3 large folder cards (Frame 20) -->
+    <div v-if="activeFilter === 'all'" class="mt-4 grid grid-cols-1 gap-6 md:grid-cols-3">
+      <!-- Personal card -->
       <button
         type="button"
-        class="icon-btn"
-        data-tooltip="Tham gia"
-        aria-label="Tham gia phòng P2P"
-        @click="emit('open-join')"
+        class="group flex h-[230px] cursor-pointer flex-col items-center justify-center gap-4 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)]/75 p-6 transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)] hover:shadow-xs"
+        @click="emit('update:activeFilter', 'solo')"
       >
-        <UserPlus class="h-[15px] w-[15px]" />
+        <div class="transition duration-200 group-hover:-translate-y-0.5">
+          <FolderIllustration variant="personal" size="lg" />
+        </div>
+        <span class="text-[16px] font-bold tracking-[-0.01em] text-[var(--text-primary)]">
+          Personal
+        </span>
       </button>
+
+      <!-- Team Space card -->
       <button
         type="button"
-        class="icon-btn primary"
-        data-tooltip="Trang Solo mới"
-        aria-label="Tạo trang Solo mới"
+        class="group flex h-[230px] cursor-pointer flex-col items-center justify-center gap-4 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)]/75 p-6 transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)] hover:shadow-xs"
+        @click="emit('update:activeFilter', 'team')"
+      >
+        <div class="transition duration-200 group-hover:-translate-y-0.5">
+          <FolderIllustration variant="team" size="lg" />
+        </div>
+        <span class="text-[16px] font-bold tracking-[-0.01em] text-[var(--text-primary)]">
+          Team Space
+        </span>
+      </button>
+
+      <!-- Create new board card -->
+      <button
+        type="button"
         :disabled="creatingBoard"
+        class="group flex h-[230px] cursor-pointer flex-col items-center justify-center gap-4 rounded-2xl border-[1.5px] border-dashed border-[var(--border-strong)] bg-[var(--bg-surface)]/45 p-6 transition hover:border-[var(--accent-primary)]/60 hover:bg-[var(--accent-soft)]/30 disabled:cursor-not-allowed disabled:opacity-60"
         @click="emit('create-solo')"
       >
-        <Plus class="h-[15px] w-[15px]" />
+        <span
+          class="inline-flex h-14 w-14 items-center justify-center rounded-full border border-[var(--accent-primary)]/25 bg-[var(--accent-soft)] text-[var(--accent-primary)] transition group-hover:scale-105"
+        >
+          <Plus class="h-7 w-7" :stroke-width="2" />
+        </span>
+        <span class="text-[16px] font-bold tracking-[-0.01em] text-[var(--text-primary)]">
+          {{ creatingBoard ? "Đang tạo..." : "Tạo board mới" }}
+        </span>
       </button>
     </div>
-  </header>
 
-  <div class="page-head">
-    <div>
-      <h1 class="page-title">{{ workspaceTitle }}</h1>
-      <p class="page-meta">{{ workspaceMeta }}</p>
+    <!-- Personal folder banner (Frame 21) -->
+    <div
+      v-else-if="activeFilter === 'solo'"
+      class="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)]/75 px-6 py-5"
+    >
+      <div class="flex items-center gap-4">
+        <FolderIllustration variant="personal" size="sm" />
+        <div>
+          <h2 class="text-[16px] font-bold text-[var(--text-primary)]">Personal</h2>
+          <p class="mt-0.5 text-xs text-[var(--text-secondary)] tabular-nums">
+            {{ soloCount }} files · {{ soloSheetsCount }} sheets
+          </p>
+        </div>
+      </div>
+
+      <button
+        type="button"
+        :disabled="creatingBoard"
+        class="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-[var(--primary)] px-4 text-[13px] font-semibold text-[var(--primary-fg)] shadow-xs transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+        @click="emit('create-solo')"
+      >
+        <Plus class="h-4 w-4" />
+        <span>{{ creatingBoard ? "Đang tạo..." : "Tạo board mới" }}</span>
+      </button>
     </div>
 
-    <div class="toolbar-right">
-      <nav class="filter-tabs" aria-label="Bộ lọc không gian">
-        <button
-          v-for="opt in FILTER_OPTIONS"
-          :key="opt.value"
-          type="button"
-          class="filter-tab"
-          :class="{ active: activeFilter === opt.value }"
-          :aria-pressed="activeFilter === opt.value"
-          :title="getFilterTooltip(opt.value)"
-          @click="emit('update:activeFilter', opt.value)"
-        >
-          {{ opt.label }}
-        </button>
-      </nav>
+    <!-- Team Space folder banner (Frame 22) -->
+    <div
+      v-else
+      class="mt-4 flex flex-wrap items-center justify-between gap-4 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-surface)]/75 px-6 py-5"
+    >
+      <div class="flex items-center gap-4">
+        <FolderIllustration variant="team" size="sm" />
+        <div>
+          <h2 class="text-[16px] font-bold text-[var(--text-primary)]">Team Space</h2>
+          <p class="mt-0.5 text-xs text-[var(--text-secondary)] tabular-nums">
+            {{ teamCount }} files · {{ teamSheetsCount }} sheets
+          </p>
+        </div>
+      </div>
 
-      <div class="seg" role="group" aria-label="Chế độ hiển thị">
+      <div class="flex items-center gap-4">
+        <div v-if="teamAvatars.length > 0" class="flex items-center -space-x-1.5">
+          <span
+            v-for="(av, idx) in teamAvatars.slice(0, 4)"
+            :key="idx"
+            class="inline-flex h-7 w-7 items-center justify-center rounded-full border-2 border-[var(--bg-app)] text-[10px] font-semibold text-white"
+            :style="{ backgroundColor: av.color }"
+          >
+            {{ av.initials }}
+          </span>
+        </div>
+
         <button
-          v-for="opt in VIEW_OPTIONS"
-          :key="opt.value"
           type="button"
-          :class="{ active: activeView === opt.value }"
-          :aria-pressed="activeView === opt.value"
-          @click="emit('update:activeView', opt.value)"
+          :disabled="creatingBoard"
+          class="inline-flex h-10 cursor-pointer items-center gap-2 rounded-xl bg-[var(--primary)] px-4 text-[13px] font-semibold text-[var(--primary-fg)] shadow-xs transition hover:opacity-90 disabled:cursor-not-allowed disabled:opacity-60"
+          @click="emit('create-team')"
         >
-          {{ opt.label }}
+          <Plus class="h-4 w-4" />
+          <span>{{ creatingBoard ? "Đang tạo..." : "Tạo board mới" }}</span>
         </button>
       </div>
     </div>
-  </div>
+
+    <!-- Files section heading + List / Grid toggle -->
+    <div class="mt-7 flex items-center justify-between gap-4">
+      <h2 class="text-[16px] font-bold tracking-[-0.015em] text-[var(--text-primary)]">
+        {{
+          activeFilter === "all"
+            ? "All files"
+            : activeFilter === "solo"
+              ? "Personal files"
+              : "Team Space files"
+        }}
+      </h2>
+
+      <div
+        class="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] p-0.5"
+        role="group"
+        aria-label="Chế độ hiển thị"
+      >
+        <button
+          type="button"
+          title="Dạng danh sách"
+          aria-label="Dạng danh sách"
+          :aria-pressed="activeView === 'list'"
+          class="inline-flex h-7 w-8 cursor-pointer items-center justify-center rounded-md transition"
+          :class="
+            activeView === 'list'
+              ? 'bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          "
+          @click="emit('update:activeView', 'list')"
+        >
+          <List class="h-4 w-4" />
+        </button>
+        <button
+          type="button"
+          title="Dạng lưới"
+          aria-label="Dạng lưới"
+          :aria-pressed="activeView === 'grid'"
+          class="inline-flex h-7 w-8 cursor-pointer items-center justify-center rounded-md transition"
+          :class="
+            activeView === 'grid'
+              ? 'bg-[var(--bg-app)] text-[var(--text-primary)] shadow-2xs'
+              : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+          "
+          @click="emit('update:activeView', 'grid')"
+        >
+          <LayoutGrid class="h-4 w-4" />
+        </button>
+      </div>
+    </div>
+  </header>
 </template>
-
-<style scoped>
-.topbar {
-  height: 52px;
-  padding: 0 16px;
-  border-bottom: 1px solid var(--border-default);
-  display: grid;
-  grid-template-columns: auto minmax(220px, 380px) auto;
-  align-items: center;
-  gap: 16px;
-  background: var(--bg-app);
-  flex-shrink: 0;
-}
-
-.topbar-left {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  min-width: 0;
-}
-
-.brand {
-  display: flex;
-  align-items: center;
-  gap: 9px;
-  min-width: 0;
-}
-
-.brand-title {
-  font-size: 13.5px;
-  font-weight: 600;
-  letter-spacing: -0.015em;
-  line-height: 1.2;
-}
-
-.search-box {
-  width: 100%;
-  height: 34px;
-  border: 1px solid var(--border-default);
-  border-radius: 8px;
-  background: var(--bg-canvas);
-  padding: 0 8px 0 11px;
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.search-box:focus-within {
-  background: var(--bg-app);
-  border-color: var(--border-strong);
-}
-
-.search-box input {
-  flex: 1;
-  min-width: 0;
-  border: 0;
-  background: transparent;
-  outline: none;
-  font-size: 13px;
-  color: var(--text-primary);
-}
-
-.search-box input::placeholder {
-  color: var(--text-secondary);
-}
-
-.kbd {
-  font-size: 11px;
-  color: var(--text-secondary);
-  background: var(--bg-app);
-  border: 1px solid var(--border-default);
-  border-radius: 5px;
-  padding: 2px 6px;
-  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
-  flex-shrink: 0;
-}
-
-.actions {
-  display: flex;
-  align-items: center;
-  justify-self: end;
-  gap: 8px;
-  flex-shrink: 0;
-}
-
-.icon-btn {
-  position: relative;
-  height: 32px;
-  width: 32px;
-  padding: 0;
-  border-radius: 6px;
-  border: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  white-space: nowrap;
-}
-
-.icon-btn:hover {
-  background: var(--bg-surface);
-  color: var(--text-primary);
-}
-
-.icon-btn::after {
-  content: attr(data-tooltip);
-  position: absolute;
-  top: calc(100% + 7px);
-  left: 50%;
-  transform: translateX(-50%) translateY(-2px);
-  padding: 4px 8px;
-  border-radius: 6px;
-  background: var(--primary);
-  color: var(--primary-fg);
-  font-size: 11px;
-  font-weight: 500;
-  white-space: nowrap;
-  pointer-events: none;
-  opacity: 0;
-  transition:
-    opacity 130ms ease,
-    transform 130ms ease;
-  z-index: 30;
-}
-
-.icon-btn:hover::after,
-.icon-btn:focus-visible::after {
-  opacity: 1;
-  transform: translateX(-50%) translateY(0);
-}
-
-.actions .icon-btn:last-child::after {
-  left: auto;
-  right: 0;
-  transform: translateY(-2px);
-}
-
-.actions .icon-btn:last-child:hover::after,
-.actions .icon-btn:last-child:focus-visible::after {
-  transform: translateY(0);
-}
-
-.icon-btn.primary {
-  background: var(--primary);
-  border: 1px solid var(--primary);
-  color: var(--primary-fg);
-  box-shadow: 0 1px 2px rgba(9, 9, 11, 0.12);
-}
-
-.icon-btn.primary:hover {
-  opacity: 0.9;
-  color: var(--primary-fg);
-}
-
-.page-head {
-  padding: 20px 28px 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  flex-wrap: wrap;
-}
-
-.page-title {
-  margin: 0;
-  font-size: 20px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-  line-height: 1.25;
-}
-
-.page-meta {
-  margin: 3px 0 0;
-  font-size: 12.5px;
-  color: var(--text-secondary);
-  font-variant-numeric: tabular-nums;
-}
-
-.toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.filter-tabs,
-.seg {
-  display: inline-flex;
-  align-items: center;
-  gap: 2px;
-  padding: 2px;
-  border-radius: 8px;
-  border: 1px solid var(--border-default);
-  background: var(--bg-canvas);
-}
-
-.filter-tab,
-.seg button {
-  display: inline-flex;
-  align-items: center;
-  padding: 4px 10px;
-  border-radius: 6px;
-  border: 0;
-  background: transparent;
-  color: var(--text-secondary);
-  font-size: 12.5px;
-  font-weight: 500;
-  cursor: pointer;
-  white-space: nowrap;
-  transition:
-    background-color 140ms ease,
-    color 140ms ease;
-}
-
-.seg button {
-  font-size: 12px;
-  padding: 4px 9px;
-}
-
-.filter-tab:hover,
-.seg button:hover {
-  color: var(--text-primary);
-}
-
-.filter-tab.active,
-.seg button.active {
-  background: var(--bg-app);
-  color: var(--text-primary);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.06);
-}
-
-@media (max-width: 900px) {
-  .topbar {
-    grid-template-columns: 1fr auto;
-    height: auto;
-    padding: 12px 16px;
-  }
-
-  .search-box {
-    grid-column: 1 / -1;
-    order: 3;
-  }
-
-  .page-head {
-    padding: 16px 16px 0;
-    flex-direction: column;
-    align-items: flex-start;
-  }
-}
-</style>
