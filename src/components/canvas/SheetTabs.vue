@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, onMounted, ref, watch } from "vue";
 import { Plus } from "lucide-vue-next";
-import { toast } from "vue-sonner";
 import type { BackendAdapter } from "../../adapters/backendAdapter";
 import { useSheets } from "../../composables/useSheets";
 import { SHEET_TITLE_MAX, validateSheetTitle, type Sheet } from "../../lib/canvas/sheets";
@@ -20,7 +19,7 @@ const DRAG_TYPE = "application/x-fsd-sheet";
 const { sheets, ready, add, rename, remove, move, countNodes } = useSheets(
   props.adapter,
   props.boardId,
-  (message) => toast.error(message)
+  (message) => console.error(message)
 );
 
 const stripRef = ref<HTMLElement | null>(null);
@@ -72,8 +71,7 @@ function commitRename() {
     edit.title,
     sheets.value.filter((item) => item.id !== edit.id)
   );
-  if (error) toast.error(error);
-  else void rename(edit.id, edit.title.trim());
+  if (!error) void rename(edit.id, edit.title.trim());
 }
 
 function onRenameKey(e: KeyboardEvent) {

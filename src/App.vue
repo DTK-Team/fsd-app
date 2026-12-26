@@ -1,18 +1,14 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import { Toaster, toast } from "vue-sonner";
 import { CURRENT_SCHEMA_VERSION, type BoardMeta } from "@drawteam/contract";
 import HomeView from "./views/HomeView.vue";
 import EditorView from "./views/EditorView.vue";
+import WebMenuBar from "./components/layout/WebMenuBar.vue";
+import ShortcutsModal from "./components/dialogs/ShortcutsModal.vue";
 import { PersistedMockAdapter } from "./lib/canvas/persistedMockAdapter";
 import { TauriAdapter } from "./adapters/tauriAdapter";
-import type { BackendAdapter, Unsubscribe } from "./adapters/backendAdapter";
-import {
-  extractFsdFileName,
-  formatFsdErrorMessage,
-  notifyMissingAssets,
-  setSavedFsdPath,
-} from "./lib/fsdArchiveUi";
+import type { BackendAdapter, FileMenuAction, Unsubscribe } from "./adapters/backendAdapter";
+import { setSavedFsdPath } from "./lib/fsdArchiveUi";
 
 const hasTauriRuntime = Boolean(
   (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke
@@ -76,6 +72,7 @@ function clearSharedSpace(boardId: string): void {
 
 const activeBoard = ref<BoardMeta | null>(null);
 const activeInitialTabId = ref<string | null>(null);
+const shortcutsOpen = ref(false);
 const editorRef = ref<InstanceType<typeof EditorView> | null>(null);
 const archiveInputRef = ref<HTMLInputElement | null>(null);
 let unsubscribeMenu: Unsubscribe | null = null;
@@ -100,26 +97,20 @@ async function createUntitledBoard(): Promise<void> {
     const snapshot = await adapter.createBoard?.(meta);
     openBoardWithTab(snapshot?.meta ?? meta);
   } catch (err: unknown) {
-    toast.error(err instanceof Error ? err.message : "Không thể tạo board.");
+    console.error("Không thể tạo board:", err);
   }
 }
 
-async function openFsdAtPath(filePath: string, displayName?: string): Promise<void> {
+async function openFsdAtPath(filePath: string): Promise<void> {
   try {
-    if (!adapter.openFsdArchive) {
-      toast.error("Adapter hiện tại chưa hỗ trợ mở tệp .fsd.");
-      return;
-    }
+    if (!adapter.openFsdArchive) return;
     const result = await adapter.openFsdArchive(filePath);
     if (adapter.mode === "tauri") {
       setSavedFsdPath(result.snapshot.meta.id, filePath);
     }
-    const roleState = result.role === "can_view" ? "Can view" : "Can edit";
-    notifyMissingAssets(result.missingAssets, (msg) => toast.warning(msg));
-    toast.success(`Đã mở ${displayName ?? extractFsdFileName(filePath)} (${roleState})`);
     openBoardWithTab(result.snapshot.meta);
   } catch (err: unknown) {
-    toast.error(formatFsdErrorMessage(err, "Không thể mở tệp .fsd."));
+    console.error("Không thể mở tệp .fsd:", err);
   }
 }
 
@@ -130,7 +121,7 @@ async function handleOpenArchive(): Promise<void> {
       if (!picked) return;
       await openFsdAtPath(picked);
     } catch (err: unknown) {
-      toast.error(formatFsdErrorMessage(err, "Không thể mở hộp thoại chọn tệp .fsd."));
+      console.error("Không thể mở hộp thoại chọn tệp .fsd:", err);
     }
     return;
   }
@@ -144,55 +135,96 @@ async function handleArchiveFileChange(event: Event): Promise<void> {
   if (!file) return;
 
   const filePath = (file as File & { path?: string }).path || file.name;
-  await openFsdAtPath(filePath, file.name);
+  await openFsdAtPath(filePath);
+}
+
+function handleMenuAction(action: FileMenuAction): void {
+  if (action === "new") void createUntitledBoard();
+  else if (action === "open") void handleOpenArchive();
+  else if (action === "save") void editorRef.value?.save();
+  else if (action === "save_as") void editorRef.value?.saveAs();
+  else if (action === "close") {
+    activeInitialTabId.value = null;
+    activeBoard.value = null;
+  } else if (action === "shortcuts") {
+    shortcutsOpen.value = true;
+  }
+}
+
+function handleGlobalShortcut(e: KeyboardEvent): void {
+  if (e.isComposing) return;
+  const mod = e.ctrlKey || e.metaKey;
+  if (!mod || e.altKey) return;
+  const key = e.key.toLowerCase();
+  if (key === "/") {
+    e.preventDefault();
+    shortcutsOpen.value = !shortcutsOpen.value;
+    return;
+  }
+  if (key === "n" && !e.shiftKey) {
+    e.preventDefault();
+    handleMenuAction("new");
+  } else if (key === "o" && !e.shiftKey) {
+    e.preventDefault();
+    handleMenuAction("open");
+  } else if (key === "s" && activeBoard.value) {
+    e.preventDefault();
+    handleMenuAction(e.shiftKey ? "save_as" : "save");
+  } else if (key === "e" && !e.shiftKey && activeBoard.value) {
+    e.preventDefault();
+    handleMenuAction("export");
+  } else if (key === "w" && !e.shiftKey && activeBoard.value) {
+    e.preventDefault();
+    handleMenuAction("close");
+  }
 }
 
 onMounted(async () => {
+  window.addEventListener("keydown", handleGlobalShortcut);
   if (!adapter.subscribeFileMenu) return;
-  unsubscribeMenu = await adapter
-    .subscribeFileMenu((action) => {
-      if (action === "new") void createUntitledBoard();
-      else if (action === "open") void handleOpenArchive();
-      else if (action === "save") void editorRef.value?.save();
-      else if (action === "save_as") void editorRef.value?.saveAs();
-      else if (action === "close") {
-        activeInitialTabId.value = null;
-        activeBoard.value = null;
-      }
-    })
-    .catch(() => null);
+  unsubscribeMenu = await adapter.subscribeFileMenu(handleMenuAction).catch(() => null);
 });
 
 onBeforeUnmount(() => {
+  window.removeEventListener("keydown", handleGlobalShortcut);
   unsubscribeMenu?.();
   unsubscribeMenu = null;
 });
 </script>
 
 <template>
-  <input
-    ref="archiveInputRef"
-    type="file"
-    accept=".fsd"
-    class="hidden"
-    aria-label="Chọn tệp .fsd"
-    @change="handleArchiveFileChange"
-  />
-  <HomeView v-if="!activeBoard" :adapter="adapter" @open-board="openBoardWithTab" />
-  <EditorView
-    v-else
-    ref="editorRef"
-    :adapter="adapter"
-    :board="activeBoard"
-    :initial-tab-id="activeInitialTabId"
-    @go-home="
-      activeInitialTabId = null;
-      activeBoard = null;
-    "
-    @board-shared="
-      persistSharedSpace($event.boardId, $event.joinCode, $event.peersOnline, $event.title)
-    "
-    @board-unshared="clearSharedSpace($event)"
-  />
-  <Toaster position="bottom-right" rich-colors />
+  <div class="flex h-full flex-col overflow-hidden">
+    <WebMenuBar
+      :has-active-board="Boolean(activeBoard)"
+      :is-desktop="hasTauriRuntime"
+      @action="handleMenuAction"
+    />
+    <input
+      ref="archiveInputRef"
+      type="file"
+      accept=".fsd"
+      class="hidden"
+      aria-label="Chọn tệp .fsd"
+      @change="handleArchiveFileChange"
+    />
+    <div class="min-h-0 flex-1 overflow-hidden">
+      <HomeView v-if="!activeBoard" :adapter="adapter" @open-board="openBoardWithTab" />
+      <EditorView
+        v-else
+        ref="editorRef"
+        :adapter="adapter"
+        :board="activeBoard"
+        :initial-tab-id="activeInitialTabId"
+        @go-home="
+          activeInitialTabId = null;
+          activeBoard = null;
+        "
+        @board-shared="
+          persistSharedSpace($event.boardId, $event.joinCode, $event.peersOnline, $event.title)
+        "
+        @board-unshared="clearSharedSpace($event)"
+      />
+    </div>
+  </div>
+  <ShortcutsModal :open="shortcutsOpen" @close="shortcutsOpen = false" />
 </template>

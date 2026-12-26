@@ -7,6 +7,7 @@
 }
 
 :root {
+  color-scheme: light;
   --bg-app: #ffffff;
   --bg-surface: #f8f9fa;
   --bg-canvas: #f4f4f5;
@@ -35,6 +36,7 @@
 }
 
 .dark {
+  color-scheme: dark;
   --bg-app: #141416;
   --bg-surface: #1c1c1f;
   --bg-canvas: #111113;

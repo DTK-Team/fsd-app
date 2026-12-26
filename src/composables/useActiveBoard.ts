@@ -1,5 +1,4 @@
 import { onMounted, ref, watch } from "vue";
-import { toast } from "vue-sonner";
 import type { BoardMeta } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
 
@@ -36,7 +35,6 @@ export function useActiveBoard(adapter: BackendAdapter) {
     } catch (err: unknown) {
       console.error("Không mở lại được board trước đó:", err);
       saveId(null);
-      toast.info("Không mở lại được board trước đó.");
     }
   });
 

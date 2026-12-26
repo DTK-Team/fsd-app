@@ -1,5 +1,4 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from "vue";
-import { toast } from "vue-sonner";
 import type { ShapeNode, ShapeStylePatch } from "@drawteam/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
 import { useBoard, type Board } from "./useBoard";
@@ -65,14 +64,7 @@ export function useProperties(
   const hasTextNode = computed(() => selectedNodes.value.some((n) => hasTextSupport(n.kind)));
 
   function ensureWritable(): Board | null {
-    if (!canEdit.value) {
-      toast.warning("Bạn chỉ có quyền xem trong phòng này.");
-      return null;
-    }
-    if (allLocked.value) {
-      toast.warning("Khối đang bị khóa, không thể chỉnh sửa.");
-      return null;
-    }
+    if (!canEdit.value || allLocked.value) return null;
     return boardRef.value;
   }
 
@@ -89,15 +81,11 @@ export function useProperties(
       await board.dispatch(command);
     } catch (err: unknown) {
       console.error("[useProperties] CommitTransform thất bại:", err);
-      toast.error("Không thể cập nhật vị trí/kích thước khối.");
     }
   }
 
   async function setLocked(locked: boolean): Promise<void> {
-    if (!canEdit.value) {
-      toast.warning("Bạn chỉ có quyền xem trong phòng này.");
-      return;
-    }
+    if (!canEdit.value) return;
     const board = boardRef.value;
     if (!board || selectedNodes.value.length === 0) return;
     try {
@@ -110,7 +98,6 @@ export function useProperties(
       }
     } catch (err: unknown) {
       console.error("[useProperties] UpdateProps(locked) thất bại:", err);
-      toast.error("Không thể thay đổi trạng thái khóa.");
     }
   }
 
@@ -129,7 +116,6 @@ export function useProperties(
       }
     } catch (err: unknown) {
       console.error("[useProperties] UpdateProps(style) thất bại:", err);
-      toast.error("Không thể cập nhật giao diện khối.");
     }
   }
 
@@ -154,7 +140,6 @@ export function useProperties(
     } catch (err: unknown) {
       pendingTextPayload = null;
       console.error("[useProperties] UpdateProps(text) thất bại:", err);
-      toast.error("Không thể cập nhật nội dung chữ.");
     } finally {
       textDispatchInFlight = false;
     }
@@ -185,7 +170,6 @@ export function useProperties(
       }
     } catch (err: unknown) {
       console.error("[useProperties] ReorderLayer thất bại:", err);
-      toast.error("Không thể thay đổi thứ tự lớp.");
     }
   }
 

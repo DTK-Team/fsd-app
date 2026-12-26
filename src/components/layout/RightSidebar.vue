@@ -13,11 +13,11 @@ defineProps<{
 
 const emit = defineEmits<{ (e: "toggle-grid"): void }>();
 
-type SidebarTab = "property" | "layer";
-const activeTab = ref<SidebarTab>("property");
+type SidebarTab = "properties" | "layers";
+const activeTab = ref<SidebarTab>("properties");
 const TABS: { key: SidebarTab; label: string; icon: Component }[] = [
-  { key: "property", label: "Property", icon: SlidersHorizontal },
-  { key: "layer", label: "Layer", icon: Layers },
+  { key: "properties", label: "Properties", icon: SlidersHorizontal },
+  { key: "layers", label: "Layers", icon: Layers },
 ];
 </script>
 
@@ -50,7 +50,7 @@ const TABS: { key: SidebarTab; label: string; icon: Component }[] = [
       </button>
     </div>
 
-    <div v-if="activeTab === 'layer'" class="min-h-0 flex-1">
+    <div v-if="activeTab === 'layers'" class="min-h-0 flex-1">
       <slot name="layers" />
     </div>
     <div v-else class="min-h-0 flex-1 overflow-y-auto">

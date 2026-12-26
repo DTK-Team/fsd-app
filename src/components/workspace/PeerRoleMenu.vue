@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { Check, ChevronDown } from "lucide-vue-next";
-import { toast } from "vue-sonner";
 import type { BoardAccessRole } from "@drawteam/contract";
 
 const props = defineProps<{
@@ -54,8 +53,6 @@ function selectRole(next: BoardAccessRole) {
 function handleKick() {
   open.value = false;
   emit("kick");
-  // shortcut: backend chưa hỗ trợ kick peer, giữ sẵn nút UI theo thiết kế Figma
-  toast.info("Tính năng mời ra khỏi phòng sẽ sớm được hỗ trợ.");
 }
 
 function handlePointerDown(e: MouseEvent) {

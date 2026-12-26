@@ -487,6 +487,7 @@ impl AppState {
                 return Ok(None);
             }
             record.meta.title = base_title.to_string();
+            record.meta.updated_at = current_iso_timestamp();
             (record.board_dir.clone(), record.meta.clone())
         };
         let meta_ret = meta.clone();
@@ -517,6 +518,7 @@ impl AppState {
             return Ok(record.meta.clone());
         }
         record.meta.title = base_title.to_string();
+        record.meta.updated_at = current_iso_timestamp();
         persist_manifest(&record.board_dir, &record.meta)?;
 
         Ok(record.meta.clone())
@@ -767,6 +769,10 @@ fn apply_command_to_record(
             }
         }
 
+        if !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty() {
+            record.meta.updated_at = current_iso_timestamp();
+        }
+
         let snapshot = BoardSnapshot {
             meta: record.meta.clone(),
             nodes: record.document.nodes.clone(),
@@ -814,9 +820,35 @@ impl AppState {
     }
 }
 
+fn current_iso_timestamp() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let sod = secs % 86_400;
+    let hour = sod / 3_600;
+    let minute = (sod % 3_600) / 60;
+    let second = sod % 60;
+
+    // Howard Hinnant civil-from-days algorithm (UTC Gregorian calendar).
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if month <= 2 { y + 1 } else { y };
+
+    format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
 fn build_default_board_record(data_root: &Path, board_id: &str) -> StoredBoardRecord {
     let board_dir = data_root.join("boards").join(board_id);
-    let now = "2026-12-24T00:00:00Z".to_string();
+    let now = current_iso_timestamp();
     let meta = BoardMeta {
         id: board_id.to_string(),
         title: format!("Board {board_id}"),
@@ -948,13 +980,14 @@ impl Default for AppState {
             .unwrap_or_else(|_| PathBuf::from("."))
             .join(".fsd-data");
         let state = Self::new(fallback_root);
+        let now = current_iso_timestamp();
         let default_meta = BoardMeta {
             id: "default".to_string(),
             title: "Untitled Board".to_string(),
             schema_version: CURRENT_SCHEMA_VERSION,
             app_version: env!("CARGO_PKG_VERSION").to_string(),
-            created_at: "2026-12-24T00:00:00Z".to_string(),
-            updated_at: "2026-12-24T00:00:00Z".to_string(),
+            created_at: now.clone(),
+            updated_at: now,
         };
         let default_doc = BoardDocument {
             nodes: Vec::new(),

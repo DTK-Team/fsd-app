@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref, watch } from "vue";
 import { ClipboardPaste, Link2, Loader2, X } from "lucide-vue-next";
-import { toast } from "vue-sonner";
 
 export interface CursorColorOption {
   color: string;
@@ -76,11 +75,9 @@ async function handlePasteJoinCode(): Promise<void> {
   }
 
   if (!clipboardText) {
-    toast.info(
-      readFailed
-        ? "Không đọc được clipboard — hãy dán mã mời thủ công."
-        : "Clipboard đang trống — hãy sao chép mã mời từ chủ phòng."
-    );
+    localError.value = readFailed
+      ? "Không đọc được clipboard — hãy dán mã mời thủ công."
+      : "Clipboard đang trống — hãy sao chép mã mời từ chủ phòng.";
     focusJoinCode();
     return;
   }
@@ -94,7 +91,6 @@ async function handlePasteJoinCode(): Promise<void> {
   pasteTimer = setTimeout(() => {
     pastedFeedback.value = false;
   }, 1500);
-  toast.success("Đã dán mã mời P2P");
 }
 
 function handleSubmit(): void {

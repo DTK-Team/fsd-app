@@ -12,10 +12,11 @@
   "app": {
     "windows": [
       {
-        "title": "DrawTeam (FSD)",
+        "title": "FSD",
         "width": 1280,
         "height": 800,
-        "resizable": true
+        "resizable": true,
+        "decorations": false
       }
     ]
   },

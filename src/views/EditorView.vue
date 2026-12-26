@@ -1,13 +1,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { toast } from "vue-sonner";
 import type { BoardAccessRole, BoardMeta, EphemeralPayload } from "@drawteam/contract";
 import type { BackendAdapter, RoomPeerPresence } from "../adapters/backendAdapter";
 import {
-  extractFsdFileName,
   formatFsdErrorMessage,
   getSavedFsdPath,
-  notifyMissingAssets,
   resolveAccessRoleLabel,
   setSavedFsdPath,
 } from "../lib/fsdArchiveUi";
@@ -294,10 +291,7 @@ watch(
 );
 
 function handleAddBlock(blockId: string) {
-  if (!canEdit.value) {
-    toast.warning("Bạn chỉ có quyền xem trong phòng này.");
-    return;
-  }
+  if (!canEdit.value) return;
   void canvas.value?.createBlockAt(blockId);
   if (activeTab.value) activeTab.value.dirty = true;
 }
@@ -317,24 +311,15 @@ async function exportBoardToPath(boardId: string, destPath: string): Promise<voi
     }
     const targetTab = tabs.value.find((t) => t.id === boardId);
     if (targetTab) targetTab.dirty = false;
-    toast.success(`Đã lưu ${extractFsdFileName(destPath)}`);
   } catch (err: unknown) {
-    toast.error(formatFsdErrorMessage(err, "Không thể lưu tệp .fsd."));
+    console.error("Không thể lưu tệp .fsd:", err);
   } finally {
     exportingArchive.value = false;
   }
 }
 
 async function handleSaveAs(): Promise<void> {
-  if (!canEdit.value) {
-    toast.warning("Bạn chỉ có quyền xem trong phòng này.");
-    return;
-  }
-  if (!props.adapter.exportFsdArchive) {
-    toast.info("Adapter hiện tại chưa hỗ trợ xuất tệp .fsd.");
-    return;
-  }
-  if (exportingArchive.value) return;
+  if (!canEdit.value || !props.adapter.exportFsdArchive || exportingArchive.value) return;
 
   const boardId = activeBoardId.value;
   const defaultName = formatDocTitle(activeBoardTitle.value);
@@ -345,7 +330,7 @@ async function handleSaveAs(): Promise<void> {
       if (!picked) return;
       destPath = picked;
     } catch (err: unknown) {
-      toast.error(formatFsdErrorMessage(err, "Không thể mở hộp thoại lưu tệp .fsd."));
+      console.error("Không thể mở hộp thoại lưu tệp .fsd:", err);
       return;
     }
   }
@@ -353,15 +338,7 @@ async function handleSaveAs(): Promise<void> {
 }
 
 async function handleSave(): Promise<void> {
-  if (!canEdit.value) {
-    toast.warning("Bạn chỉ có quyền xem trong phòng này.");
-    return;
-  }
-  if (!props.adapter.exportFsdArchive) {
-    toast.info("Adapter hiện tại chưa hỗ trợ xuất tệp .fsd.");
-    return;
-  }
-  if (exportingArchive.value) return;
+  if (!canEdit.value || !props.adapter.exportFsdArchive || exportingArchive.value) return;
 
   const boardId = activeBoardId.value;
   let existingPath: string | null = null;
@@ -395,7 +372,6 @@ async function syncBoardAccessOnOpen(boardId: string): Promise<void> {
       const resolved = resolveAccessRoleLabel(result.role);
       canEdit.value = resolved.canEdit;
     }
-    notifyMissingAssets(result.missingAssets, (msg) => toast.warning(msg));
   } catch {
     if (!roomIsShared.value) {
       canEdit.value = true;
@@ -406,7 +382,6 @@ async function syncBoardAccessOnOpen(boardId: string): Promise<void> {
 function handleCreateNewBoard() {
   // TODO(DRA-10): kết nối Tauri IPC tạo tệp .fsd thật khi DRA-10 hoàn tất.
   showCreateModal.value = false;
-  toast.info("Tính năng tạo tệp .fsd mới đang được tích hợp (DRA-10).");
 }
 
 function applyRoomState(state: {
@@ -482,7 +457,6 @@ async function handleCreateInvite(displayName: string): Promise<void> {
       peersOnline: Math.max(1, roomPeers.value.filter((p) => p.online).length),
       title: activeBoardTitle.value.replace(/\.fsd$/i, "").trim(),
     });
-    toast.success("Đã tạo mã mời P2P và sao chép vào clipboard.");
   } catch (err: unknown) {
     shareError.value = formatFsdErrorMessage(err, "Không thể tạo mã mời P2P.");
   } finally {
@@ -500,7 +474,6 @@ async function handleChangePeerRole(peerId: string, role: BoardAccessRole): Prom
   try {
     const nextState = await props.adapter.setPeerRole(activeBoardId.value, peerId, role);
     applyRoomState(nextState);
-    toast.success(`Đã cập nhật quyền thành ${role === "can_edit" ? "Chỉnh sửa" : "Chỉ xem"}.`);
   } catch (err: unknown) {
     shareError.value = formatFsdErrorMessage(err, "Không thể cập nhật quyền thành viên.");
   } finally {
@@ -512,7 +485,6 @@ async function handleStopSharing(): Promise<void> {
   if (!props.adapter.closeRoom) {
     resetRoomState();
     showShareModal.value = false;
-    toast.info("Đã dừng chia sẻ tệp.");
     return;
   }
   if (shareClosing.value) return;
@@ -524,7 +496,6 @@ async function handleStopSharing(): Promise<void> {
     canEdit.value = true;
     remoteCursors.value = {};
     emit("board-unshared", activeBoardId.value);
-    toast.success("Đã dừng chia sẻ phòng P2P.");
   } catch (err: unknown) {
     shareError.value = formatFsdErrorMessage(err, "Không thể đóng phòng P2P.");
   } finally {
@@ -650,7 +621,6 @@ function handlePointerMove(e: PointerEvent): void {
 
 function handleExport() {
   // TODO(DRA-19): kết nối hộp thoại xuất PDF / PNG.
-  toast.info("Tính năng xuất PDF / PNG đang được tích hợp (DRA-19).");
 }
 
 function onKeyDown(e: KeyboardEvent) {
@@ -680,9 +650,9 @@ async function bindFsdSync(boardId: string): Promise<void> {
         }
         return;
       }
-      toast.warning(
-        `Tự động đồng bộ ${extractFsdFileName(event.path)} thất bại: ${event.error ?? "Lỗi ghi tệp"}`
-      );
+      if (!event.ok) {
+        console.warn("Tự động đồng bộ tệp .fsd thất bại:", event.path, event.error);
+      }
     });
     if (token !== fsdSyncBindToken) {
       unsub();
@@ -732,7 +702,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
 </script>
 
 <template>
-  <div class="flex h-screen flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+  <div class="flex h-full flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
     <AppTopbar
       :title="activeBoardTitle"
       :dirty="activeTab?.dirty"
@@ -862,7 +832,6 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       @create-invite="handleCreateInvite"
       @change-role="handleChangePeerRole"
       @stop-sharing="handleStopSharing"
-      @copied="toast.success('Đã sao chép mã mời P2P.')"
       @clear-error="shareError = null"
     />
   </div>

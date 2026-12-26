@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Check, Loader2, X } from "lucide-vue-next";
-import { toast } from "vue-sonner";
 import type { BoardAccessRole } from "@drawteam/contract";
 import type { RoomPeerPresence } from "../../adapters/backendAdapter";
 import PeerRoleMenu from "./PeerRoleMenu.vue";
@@ -66,19 +65,15 @@ async function handleCopyLink(): Promise<void> {
   const code = props.joinCode.trim();
   if (!code) return;
   try {
-    if (!navigator.clipboard?.writeText) {
-      toast.error("Trình duyệt không hỗ trợ sao chép tự động. Vui lòng sao chép thủ công.");
-      return;
-    }
+    if (!navigator.clipboard?.writeText) return;
     await navigator.clipboard.writeText(code);
     copied.value = true;
     if (copyTimer) clearTimeout(copyTimer);
     copyTimer = setTimeout(() => {
       copied.value = false;
     }, 1800);
-    toast.success("Đã sao chép link phòng P2P");
-  } catch {
-    toast.error("Không thể sao chép link phòng. Vui lòng sao chép thủ công.");
+  } catch (err: unknown) {
+    console.error("Không thể sao chép link phòng:", err);
   }
 }
 

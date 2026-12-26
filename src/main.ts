@@ -1,6 +1,5 @@
 import { createApp } from "vue";
 import VueKonva from "vue-konva";
-import "vue-sonner/style.css";
 import "./styles/tokens.css";
 import App from "./App.vue";
 import { ICON_FONT_FAMILY, ICONS } from "./lib/canvas/blocks/icons";
