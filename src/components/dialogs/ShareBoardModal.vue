@@ -27,6 +27,7 @@ const emit = defineEmits<{
   (e: "close"): void;
   (e: "create-invite", displayName: string): void;
   (e: "change-role", peerId: string, role: BoardAccessRole): void;
+  (e: "kick-peer", peerId: string): void;
   (e: "stop-sharing"): void;
   (e: "copied", joinCode: string): void;
   (e: "clear-error"): void;
@@ -349,9 +350,22 @@ onBeforeUnmount(() => {
                 <div class="shrink-0">
                   <span
                     v-if="peer.peerId === 'local'"
-                    class="inline-flex h-8 items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)]"
+                    class="inline-flex h-8 items-center rounded-lg border px-3 text-xs font-medium"
+                    :class="
+                      localRole === 'kicked'
+                        ? 'border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger-text)]'
+                        : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                    "
                   >
-                    {{ localIsOwner ? "Chủ phòng" : localRole === "can_edit" ? "Edit" : "View" }}
+                    {{
+                      localIsOwner
+                        ? "Chủ phòng"
+                        : localRole === "kicked"
+                          ? "Đã bị đuổi"
+                          : localRole === "can_edit"
+                            ? "Edit"
+                            : "View"
+                    }}
                   </span>
                   <span
                     v-else-if="peer.isOwner"
@@ -365,12 +379,24 @@ onBeforeUnmount(() => {
                     :peer-label="peer.displayName || peer.peerId"
                     :disabled="updatingPeerId === peer.peerId"
                     @change-role="(role) => emit('change-role', peer.peerId, role)"
+                    @kick="emit('kick-peer', peer.peerId)"
                   />
                   <span
                     v-else
-                    class="inline-flex h-8 items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)]"
+                    class="inline-flex h-8 items-center rounded-lg border px-3 text-xs font-medium"
+                    :class="
+                      peer.role === 'kicked'
+                        ? 'border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger-text)]'
+                        : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                    "
                   >
-                    {{ peer.role === "can_edit" ? "Edit" : "View" }}
+                    {{
+                      peer.role === "kicked"
+                        ? "Đã bị đuổi"
+                        : peer.role === "can_edit"
+                          ? "Edit"
+                          : "View"
+                    }}
                   </span>
                 </div>
               </div>

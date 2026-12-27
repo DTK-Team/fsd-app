@@ -114,6 +114,7 @@ export interface BackendAdapter {
   getRoomShareState?(boardId: string): Promise<RoomShareState>;
   setRoomActive?(boardId: string, active: boolean, displayName?: string): Promise<void>;
   setPeerRole?(boardId: string, peerId: string, role: BoardAccessRole): Promise<RoomShareState>;
+  kickPeer?(boardId: string, peerId: string): Promise<RoomShareState>;
   getMergeConflicts?(boardId: string): Promise<NodeConflict[]>;
   resolveMergeConflicts?(boardId: string, choices: ConflictResolutionEntry[]): Promise<number>;
   getStorageWarnings?(): Promise<StorageWarning[]>;

@@ -351,9 +351,16 @@ async function handleRoleChange(peerId: string, role: BoardAccessRole): Promise<
     if (activeAccessItem.value?.id === target.id) {
       applyAccessState(nextState);
     }
-    notify.success(role === "can_edit" ? "Đã cấp quyền chỉnh sửa" : "Đã chuyển sang chỉ xem", {
-      id: "peer-role",
-    });
+    notify.success(
+      role === "kicked"
+        ? "Đã đuổi thành viên khỏi phòng"
+        : role === "can_edit"
+          ? "Đã cấp quyền chỉnh sửa"
+          : "Đã chuyển sang chỉ xem",
+      {
+        id: "peer-role",
+      }
+    );
   } catch (err: unknown) {
     accessError.value =
       typeof err === "string"
@@ -361,6 +368,33 @@ async function handleRoleChange(peerId: string, role: BoardAccessRole): Promise<
         : err instanceof Error
           ? err.message
           : "Không thể cập nhật quyền thành viên.";
+  } finally {
+    accessUpdatingPeerId.value = null;
+  }
+}
+
+async function handleKickPeer(peerId: string): Promise<void> {
+  const target = activeAccessItem.value;
+  if (!target) return;
+  if (!props.adapter.kickPeer) {
+    accessError.value = "Môi trường hiện tại chưa hỗ trợ đuổi thành viên.";
+    return;
+  }
+  accessUpdatingPeerId.value = peerId;
+  accessError.value = null;
+  try {
+    const nextState = await props.adapter.kickPeer(target.id, peerId);
+    if (activeAccessItem.value?.id === target.id) {
+      applyAccessState(nextState);
+    }
+    notify.success("Đã đuổi thành viên khỏi phòng", { id: "peer-role" });
+  } catch (err: unknown) {
+    accessError.value =
+      typeof err === "string"
+        ? err
+        : err instanceof Error
+          ? err.message
+          : "Không thể đuổi thành viên khỏi phòng.";
   } finally {
     accessUpdatingPeerId.value = null;
   }
@@ -642,6 +676,7 @@ onBeforeUnmount(() => {
       @create-room="handleCreateAccessRoom"
       @move-to-solo="handleMoveToSolo"
       @role-change="handleRoleChange"
+      @kick-peer="handleKickPeer"
       @close-room="handleCloseRoom"
     />
   </div>

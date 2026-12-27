@@ -81,7 +81,13 @@ function itemAvatars(item: WorkspaceBoardItem): { initials: string; color: strin
   return [{ initials: props.ownerInitials, color: "#18181b" }];
 }
 
-function roleDisplay(item: WorkspaceBoardItem): { label: string; tone: "owner" | "edit" | "view" } {
+function roleDisplay(item: WorkspaceBoardItem): {
+  label: string;
+  tone: "owner" | "edit" | "view" | "kicked";
+} {
+  if (item.role === "Kicked") {
+    return { label: "Đã bị đuổi", tone: "kicked" };
+  }
   if (item.role === "Can view") {
     return { label: "View", tone: "view" };
   }
@@ -350,11 +356,13 @@ function tableColCount(): number {
             <td v-if="activeFilter === 'team'" class="px-4 py-3.5 text-[12.5px]">
               <span
                 :class="
-                  roleDisplay(item).tone === 'owner'
-                    ? 'font-bold text-[var(--text-primary)]'
-                    : roleDisplay(item).tone === 'edit'
-                      ? 'font-semibold text-[var(--accent-primary)]'
-                      : 'font-medium text-[var(--text-secondary)]'
+                  roleDisplay(item).tone === 'kicked'
+                    ? 'font-semibold text-[var(--danger-text)]'
+                    : roleDisplay(item).tone === 'owner'
+                      ? 'font-bold text-[var(--text-primary)]'
+                      : roleDisplay(item).tone === 'edit'
+                        ? 'font-semibold text-[var(--accent-primary)]'
+                        : 'font-medium text-[var(--text-secondary)]'
                 "
               >
                 {{ roleDisplay(item).label }}

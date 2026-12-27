@@ -458,11 +458,19 @@ export class MockAdapter implements BackendAdapter {
     const current = await this.getRoomShareState(boardId);
     const updated: RoomShareState = {
       ...current,
-      peers: current.peers.map((peer) => (peer.peerId === peerId ? { ...peer, role } : peer)),
+      peers: current.peers.map((peer) =>
+        peer.peerId === peerId
+          ? { ...peer, role, online: role === "kicked" ? false : peer.online }
+          : peer
+      ),
     };
     this.roomStates.set(boardId, updated);
     this.emitRoomState(boardId, updated);
     return updated;
+  }
+
+  async kickPeer(boardId: string, peerId: string): Promise<RoomShareState> {
+    return this.setPeerRole(boardId, peerId, "kicked");
   }
 
   async subscribeMergeConflicts(): Promise<Unsubscribe> {

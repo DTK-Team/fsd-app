@@ -584,7 +584,7 @@ function applyRoomState(state: {
   roomPeers.value = shared ? state.peers : [];
   roomConnectedPeerCount.value = shared ? (state.connectedPeerCount ?? 0) : 0;
   if (shared) {
-    canEdit.value = state.role !== "can_view";
+    canEdit.value = state.role === "can_edit";
     const remoteTitle = state.boardTitle
       ?.trim()
       .replace(/\.fsd$/i, "")
@@ -671,11 +671,36 @@ async function handleChangePeerRole(peerId: string, role: BoardAccessRole): Prom
   try {
     const nextState = await props.adapter.setPeerRole(activeBoardId.value, peerId, role);
     applyRoomState(nextState);
-    notify.success(role === "can_edit" ? "Đã cấp quyền chỉnh sửa" : "Đã chuyển sang chỉ xem", {
-      id: "peer-role",
-    });
+    notify.success(
+      role === "kicked"
+        ? "Đã đuổi thành viên khỏi phòng"
+        : role === "can_edit"
+          ? "Đã cấp quyền chỉnh sửa"
+          : "Đã chuyển sang chỉ xem",
+      {
+        id: "peer-role",
+      }
+    );
   } catch (err: unknown) {
     shareError.value = formatFsdErrorMessage(err, "Không thể cập nhật quyền thành viên.");
+  } finally {
+    shareUpdatingPeerId.value = null;
+  }
+}
+
+async function handleKickPeer(peerId: string): Promise<void> {
+  if (!props.adapter.kickPeer) {
+    shareError.value = "Môi trường hiện tại chưa hỗ trợ đuổi thành viên.";
+    return;
+  }
+  shareUpdatingPeerId.value = peerId;
+  shareError.value = null;
+  try {
+    const nextState = await props.adapter.kickPeer(activeBoardId.value, peerId);
+    applyRoomState(nextState);
+    notify.success("Đã đuổi thành viên khỏi phòng", { id: "peer-role" });
+  } catch (err: unknown) {
+    shareError.value = formatFsdErrorMessage(err, "Không thể đuổi thành viên khỏi phòng.");
   } finally {
     shareUpdatingPeerId.value = null;
   }
@@ -1456,6 +1481,15 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
     />
 
     <div
+      v-if="roomIsShared && roomLocalRole === 'kicked'"
+      class="flex items-center gap-2 border-b border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[var(--danger-soft)] px-4 py-1.5 text-xs font-medium text-[var(--danger-text)]"
+      role="alert"
+    >
+      <AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+      <span>Bạn đã bị chủ phòng đuổi khỏi phòng này. Bạn không thể chỉnh sửa hoặc đồng bộ nữa.</span>
+    </div>
+
+    <div
       v-for="warning in boardWarnings"
       :key="`${warning.boardId}:${warning.kind}`"
       class="flex items-center justify-between gap-2 border-b border-[color-mix(in_srgb,var(--warning)_30%,transparent)] bg-[var(--warning-soft)] px-4 py-1.5 text-xs text-[var(--warning-text)]"
@@ -1626,6 +1660,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
       @close="showShareModal = false"
       @create-invite="handleCreateInvite"
       @change-role="handleChangePeerRole"
+      @kick-peer="handleKickPeer"
       @stop-sharing="handleStopSharing"
       @copied="notify.success('Đã sao chép liên kết phòng', { id: 'copy-invite' })"
       @clear-error="shareError = null"

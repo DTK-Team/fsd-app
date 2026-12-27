@@ -22,7 +22,7 @@ export interface WorkspaceBoardItem {
   name: string;
   space: SpaceKind;
   spaceLabel: string;
-  role: "Local" | "Can edit" | "Can view";
+  role: "Local" | "Can edit" | "Can view" | "Kicked";
   isOwner?: boolean;
   peersOnline: number;
   peers?: RoomPeerPresence[];
@@ -121,7 +121,8 @@ export function parseJoinCode(rawCode: string, isMockMode: boolean): ParsedJoinC
   }
 }
 
-function formatPeerRole(role: "can_edit" | "can_view"): "Can edit" | "Can view" {
+function formatPeerRole(role: "can_edit" | "can_view" | "kicked"): "Can edit" | "Can view" | "Kicked" {
+  if (role === "kicked") return "Kicked";
   return role === "can_edit" ? "Can edit" : "Can view";
 }
 
@@ -129,7 +130,7 @@ const SHARED_SPACE_STORAGE_KEY = "fsd.workspace.sharedSpaces";
 
 interface SharedSpaceEntry {
   spaceLabel: string;
-  role: "Can edit" | "Can view";
+  role: "Can edit" | "Can view" | "Kicked";
   peersOnline: number;
   isOwner?: boolean;
 }
@@ -331,7 +332,12 @@ export function useBoards(adapter: BackendAdapter) {
             if (enriched.space === "team") {
               sharedEntries[board.id] = {
                 spaceLabel: enriched.name.replace(/\.fsd$/i, "").trim() || board.id,
-                role: enriched.role === "Can view" ? "Can view" : "Can edit",
+                role:
+                  enriched.role === "Kicked"
+                    ? "Kicked"
+                    : enriched.role === "Can view"
+                      ? "Can view"
+                      : "Can edit",
                 peersOnline: enriched.peersOnline,
                 isOwner: sharedEntries[board.id]?.isOwner ?? enriched.isOwner,
               };
@@ -508,7 +514,7 @@ export function useBoards(adapter: BackendAdapter) {
       return { ok: false, message };
     }
 
-    let role: "Can edit" | "Can view" = "Can view";
+    let role: "Can edit" | "Can view" | "Kicked" = "Can view";
     let peersOnline = 0;
     let remoteTitle: string | undefined;
     if (adapter.getRoomShareState) {

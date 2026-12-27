@@ -143,19 +143,29 @@ fn write_persisted_rooms(path: &Path, rooms: &HashMap<String, P2pRoomEntry>) -> 
 
 fn check_board_can_edit(rooms: &HashMap<String, P2pRoomEntry>, board_id: &str) -> Result<(), String> {
     if let Some(entry) = rooms.get(board_id) {
-        if entry.local_role != BoardAccessRole::CanEdit {
-            return Err("Bạn chỉ có quyền xem trong phòng này.".to_string());
-        }
-        return Ok(());
+        return match entry.local_role {
+            BoardAccessRole::CanEdit => Ok(()),
+            BoardAccessRole::Kicked => {
+                Err("Bạn đã bị chủ phòng đuổi khỏi phòng này.".to_string())
+            }
+            BoardAccessRole::CanView => Err("Bạn chỉ có quyền xem trong phòng này.".to_string()),
+        };
     }
     for entry in rooms.values() {
         if entry
             .tabs
             .as_deref()
             .is_some_and(|tabs| tabs.iter().any(|t| t.id == board_id))
-            && entry.local_role != BoardAccessRole::CanEdit
         {
-            return Err("Bạn chỉ có quyền xem trong phòng này.".to_string());
+            return match entry.local_role {
+                BoardAccessRole::CanEdit => Ok(()),
+                BoardAccessRole::Kicked => {
+                    Err("Bạn đã bị chủ phòng đuổi khỏi phòng này.".to_string())
+                }
+                BoardAccessRole::CanView => {
+                    Err("Bạn chỉ có quyền xem trong phòng này.".to_string())
+                }
+            };
         }
     }
     Ok(())
@@ -558,11 +568,12 @@ fn is_placeholder_board_title(board_id: &str, raw_title: &str) -> bool {
     false
 }
 
-// Hạ mọi role không phải Owner/Editor về CanView để tránh cấp nhầm quyền ghi ở ranh giới IPC.
+// Giữ đúng trạng thái quyền ở ranh giới IPC: chỉ Owner/Editor được ghi, Kicked bị tách riêng khỏi CanView.
 pub fn map_room_role_to_access(role: RoomRole) -> BoardAccessRole {
     match role {
         RoomRole::Owner | RoomRole::Editor => BoardAccessRole::CanEdit,
         RoomRole::ReadOnly => BoardAccessRole::CanView,
+        RoomRole::Kicked => BoardAccessRole::Kicked,
     }
 }
 
@@ -570,6 +581,7 @@ pub fn map_access_to_room_role(role: BoardAccessRole) -> RoomRole {
     match role {
         BoardAccessRole::CanEdit => RoomRole::Editor,
         BoardAccessRole::CanView => RoomRole::ReadOnly,
+        BoardAccessRole::Kicked => RoomRole::Kicked,
     }
 }
 
@@ -650,11 +662,17 @@ fn local_presence(peer_id: String, display_name: &str, in_editor: bool) -> PeerP
 fn apply_role_changed(entry: &mut P2pRoomEntry, peer_id: &str, access: BoardAccessRole) {
     if let Some(peer) = entry.peers.get_mut(peer_id) {
         peer.role = access;
+        if access == BoardAccessRole::Kicked {
+            peer.online = false;
+        }
     }
     if peer_id == "local" || (!entry.local_peer_id.is_empty() && peer_id == entry.local_peer_id) {
         entry.local_role = access;
         if let Some(local_peer) = entry.peers.get_mut("local") {
             local_peer.role = access;
+            if access == BoardAccessRole::Kicked {
+                local_peer.online = false;
+            }
         }
     }
 }
@@ -688,6 +706,10 @@ fn reconcile_peer_roles(entry: &mut P2pRoomEntry, roles: &HashMap<String, RoomRo
                 local_peer.role = local_access;
                 changed = true;
             }
+            if local_access == BoardAccessRole::Kicked && local_peer.online {
+                local_peer.online = false;
+                changed = true;
+            }
         }
     }
     for (peer_id, peer) in entry.peers.iter_mut() {
@@ -698,6 +720,10 @@ fn reconcile_peer_roles(entry: &mut P2pRoomEntry, roles: &HashMap<String, RoomRo
             let access = map_room_role_to_access(role);
             if peer.role != access {
                 peer.role = access;
+                changed = true;
+            }
+            if access == BoardAccessRole::Kicked && peer.online {
+                peer.online = false;
                 changed = true;
             }
         }
@@ -2100,6 +2126,53 @@ pub async fn set_p2p_peer_role(
             is_owner: false,
         });
         peer.role = role;
+        if role == BoardAccessRole::Kicked {
+            peer.online = false;
+        }
+        build_share_state(&board_id, Some(entry))
+    };
+    room_state.persist_rooms().await;
+    let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
+    Ok(state)
+}
+
+#[tauri::command]
+pub async fn kick_p2p_peer(
+    app: tauri::AppHandle,
+    room_state: tauri::State<'_, P2pRoomState>,
+    board_id: String,
+    peer_id: String,
+) -> Result<RoomShareState, String> {
+    let (topic_hex, local_peer_id) = room_state
+        .rooms_by_board
+        .read()
+        .await
+        .get(&board_id)
+        .map(|e| (e.topic_hex.clone(), e.local_peer_id.clone()))
+        .ok_or_else(|| "Phòng P2P chưa được mở".to_string())?;
+    if peer_id == "local" || (!local_peer_id.is_empty() && peer_id == local_peer_id) {
+        return Err("Chủ phòng không thể tự đuổi chính mình.".to_string());
+    }
+    let core = room_state.require_core().await?;
+    let topic_id = FSDCore::parse_topic_id_hex(&topic_hex).map_err(|e| e.to_string())?;
+    core.kick_peer(&topic_id, &peer_id)
+        .await
+        .map_err(|err| format!("Không thể đuổi thành viên khỏi phòng: {err}"))?;
+
+    let state = {
+        let mut guard = room_state.rooms_by_board.write().await;
+        let entry = guard
+            .get_mut(&board_id)
+            .ok_or_else(|| "Phòng P2P chưa được mở".to_string())?;
+        let peer = entry.peers.entry(peer_id.clone()).or_insert(RoomPeerPresence {
+            peer_id: peer_id.clone(),
+            display_name: peer_id.clone(),
+            role: BoardAccessRole::Kicked,
+            online: false,
+            is_owner: false,
+        });
+        peer.role = BoardAccessRole::Kicked;
+        peer.online = false;
         build_share_state(&board_id, Some(entry))
     };
     room_state.persist_rooms().await;
@@ -2175,9 +2248,48 @@ mod tests {
         assert_eq!(map_room_role_to_access(RoomRole::Owner), BoardAccessRole::CanEdit);
         assert_eq!(map_room_role_to_access(RoomRole::Editor), BoardAccessRole::CanEdit);
         assert_eq!(map_room_role_to_access(RoomRole::ReadOnly), BoardAccessRole::CanView);
+        assert_eq!(map_room_role_to_access(RoomRole::Kicked), BoardAccessRole::Kicked);
 
         assert_eq!(map_access_to_room_role(BoardAccessRole::CanEdit), RoomRole::Editor);
         assert_eq!(map_access_to_room_role(BoardAccessRole::CanView), RoomRole::ReadOnly);
+        assert_eq!(map_access_to_room_role(BoardAccessRole::Kicked), RoomRole::Kicked);
+    }
+
+    #[test]
+    fn kicked_role_marks_peer_offline_and_blocks_edit() {
+        let mut peers = HashMap::new();
+        peers.insert(
+            "guest-1".to_string(),
+            RoomPeerPresence {
+                peer_id: "guest-1".to_string(),
+                display_name: "Guest".to_string(),
+                role: BoardAccessRole::CanEdit,
+                online: true,
+                is_owner: false,
+            },
+        );
+        let mut entry = P2pRoomEntry {
+            topic_hex: "00".repeat(32),
+            join_code: "fsd-invite:test".to_string(),
+            local_peer_id: "guest-1".to_string(),
+            owner_peer_id: Some("owner-1".to_string()),
+            local_role: BoardAccessRole::CanEdit,
+            peers,
+            board_title: Some("Board".to_string()),
+            use_remote_title: false,
+            tabs: None,
+            snapshots_migrated: false,
+            connected_peers: HashSet::new(),
+        };
+        apply_role_changed(&mut entry, "guest-1", BoardAccessRole::Kicked);
+        assert_eq!(entry.local_role, BoardAccessRole::Kicked);
+        assert_eq!(entry.peers["guest-1"].role, BoardAccessRole::Kicked);
+        assert!(!entry.peers["guest-1"].online);
+
+        let mut rooms = HashMap::new();
+        rooms.insert("b1".to_string(), entry);
+        let err = check_board_can_edit(&rooms, "b1").unwrap_err();
+        assert!(err.contains("đuổi"), "unexpected error: {err}");
     }
 
     #[test]

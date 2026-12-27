@@ -199,4 +199,8 @@ export class PersistedMockAdapter implements BackendAdapter {
   setPeerRole(boardId: string, peerId: string, role: BoardAccessRole): Promise<RoomShareState> {
     return this.inner.setPeerRole(boardId, peerId, role);
   }
+
+  kickPeer(boardId: string, peerId: string): Promise<RoomShareState> {
+    return this.inner.kickPeer(boardId, peerId);
+  }
 }

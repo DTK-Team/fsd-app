@@ -38,7 +38,7 @@ const SHARED_SPACE_STORAGE_KEY = "fsd.workspace.sharedSpaces";
 
 interface SharedSpaceEntry {
   spaceLabel: string;
-  role: "Can edit" | "Can view";
+  role: "Can edit" | "Can view" | "Kicked";
   peersOnline: number;
 }
 
@@ -150,7 +150,11 @@ async function openFsdAtPath(filePath: string, displayName?: string): Promise<vo
       notify.warning("Một số tài nguyên bị thiếu", { description: msg })
     );
     notify.success(
-      result.role === "can_view" ? `Đã mở ${fileName} (Chỉ xem)` : `Đã mở ${fileName}`,
+      result.role === "kicked"
+        ? `Đã mở ${fileName} (Đã bị đuổi khỏi phòng)`
+        : result.role === "can_view"
+          ? `Đã mở ${fileName} (Chỉ xem)`
+          : `Đã mở ${fileName}`,
       { id: "open-fsd" }
     );
     openBoardWithTab(result.snapshot.meta);

@@ -232,6 +232,10 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<RoomShareState>("set_p2p_peer_role", { boardId, peerId, role });
   }
 
+  async kickPeer(boardId: string, peerId: string): Promise<RoomShareState> {
+    return getTauriInvoke()<RoomShareState>("kick_p2p_peer", { boardId, peerId });
+  }
+
   async subscribeMergeConflicts(
     boardId: string,
     listener: (conflicts: NodeConflict[]) => void

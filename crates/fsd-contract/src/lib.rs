@@ -245,6 +245,7 @@ pub struct BoardDocument {
 pub enum BoardAccessRole {
     CanView,
     CanEdit,
+    Kicked,
 }
 
 /// Full runtime IPC payload sent from Rust to Vue when opening a board.

@@ -14,7 +14,7 @@ pub use commands::fsd::{
 };
 pub use commands::p2p::{
     close_p2p_room, create_p2p_invite, get_merge_conflicts, get_p2p_room_state, join_p2p_room,
-    resolve_merge_conflicts, set_p2p_peer_role, set_p2p_room_active, sync_p2p_tabs,
+    kick_p2p_peer, resolve_merge_conflicts, set_p2p_peer_role, set_p2p_room_active, sync_p2p_tabs,
     update_p2p_cursor, P2pRoomState, RoomPeerPresence, RoomShareState, RoomTabMeta,
 };
 
@@ -610,6 +610,7 @@ pub fn run() {
             get_p2p_room_state,
             set_p2p_room_active,
             set_p2p_peer_role,
+            kick_p2p_peer,
             sync_p2p_tabs,
             close_p2p_room,
             get_merge_conflicts,
