@@ -31,6 +31,7 @@ const TABS: { key: SidebarTab; label: string; title?: string; icon: Component }[
   { key: "layers", label: "Layers", icon: Layers },
   { key: "history", label: "History", title: "Lịch sử phiên bản (Snapshot)", icon: History },
 ];
+const currentIndex = computed(() => TABS.findIndex((tab) => tab.key === currentTab.value));
 </script>
 
 <template>
@@ -39,10 +40,16 @@ const TABS: { key: SidebarTab; label: string; title?: string; icon: Component }[
     class="flex w-[300px] shrink-0 flex-col border-l border-[var(--border-default)] bg-[var(--bg-app)]"
   >
     <div
-      class="flex h-10 shrink-0 items-center gap-1 border-b border-[var(--border-default)] px-2"
+      class="relative flex h-10 shrink-0 items-center gap-1 border-b border-[var(--border-default)] px-2"
       role="tablist"
       aria-label="Bảng bên phải"
     >
+      <!-- Nền của tab đang chọn: một khối trượt giữa 3 tab (px-2 = 16px, hai gap-1 = 8px). -->
+      <span
+        class="pointer-events-none absolute inset-y-0 left-2 my-auto h-7 w-[calc((100%-24px)/3)] rounded-md bg-[var(--bg-canvas)] transition-transform duration-350 ease-in-out motion-reduce:transition-none"
+        :style="{ transform: `translateX(calc(${currentIndex} * (100% + 4px)))` }"
+        aria-hidden="true"
+      />
       <button
         v-for="tab in TABS"
         :key="tab.key"
@@ -50,11 +57,11 @@ const TABS: { key: SidebarTab; label: string; title?: string; icon: Component }[
         role="tab"
         :title="tab.title"
         :aria-selected="currentTab === tab.key"
-        class="inline-flex h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        class="relative inline-flex h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs transition-colors duration-350 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         :class="
           currentTab === tab.key
-            ? 'bg-[var(--bg-canvas)] font-semibold text-[var(--text-primary)]'
-            : 'font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
+            ? 'font-semibold text-[var(--text-primary)]'
+            : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
         "
         @click="currentTab = tab.key"
       >

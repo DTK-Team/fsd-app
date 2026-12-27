@@ -67,6 +67,7 @@ const searchAll = ref(true);
 const library = computed(
   () => BLOCK_LIBRARIES.find((item) => item.id === libraryId.value) ?? BLOCK_LIBRARIES[0]
 );
+const libraryIndex = computed(() => BLOCK_LIBRARIES.indexOf(library.value));
 const category = computed(() =>
   library.value.categories.find((item) => item.id === categoryId.value)
 );
@@ -122,20 +123,26 @@ function handleDragStart(e: DragEvent, blockId: string) {
   <div class="flex h-full min-h-0 flex-col">
     <div class="shrink-0 border-b border-[var(--border-default)] px-3 py-2">
       <div
-        class="grid grid-cols-3 gap-0.5 rounded-lg bg-[var(--bg-surface)] p-0.5 text-[11px] font-medium"
+        class="relative grid grid-cols-3 gap-0.5 rounded-lg bg-[var(--bg-surface)] p-0.5 text-[11px] font-medium"
         role="tablist"
         aria-label="Thư viện khối"
       >
+        <!-- Nền của tab đang chọn: một khối duy nhất trượt ngang giữa 3 cột (p-0.5, gap-0.5 = 2px). -->
+        <span
+          class="pointer-events-none absolute inset-y-0.5 left-0.5 w-[calc((100%-8px)/3)] rounded-md bg-[var(--bg-app)] shadow-2xs ring-1 ring-black/5 transition-transform duration-350 ease-in-out motion-reduce:transition-none"
+          :style="{ transform: `translateX(calc(${libraryIndex} * (100% + 2px)))` }"
+          aria-hidden="true"
+        />
         <button
           v-for="item in BLOCK_LIBRARIES"
           :key="item.id"
           type="button"
           role="tab"
           :aria-selected="libraryId === item.id"
-          class="cursor-pointer rounded-md py-1.5 text-center transition"
+          class="relative cursor-pointer rounded-md py-1.5 text-center transition-colors duration-350"
           :class="
             libraryId === item.id
-              ? 'bg-[var(--bg-app)] font-semibold text-[var(--text-primary)] shadow-2xs ring-1 ring-black/5'
+              ? 'font-semibold text-[var(--text-primary)]'
               : 'text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
           "
           @click="selectLibrary(item.id)"
@@ -264,9 +271,10 @@ function handleDragStart(e: DragEvent, blockId: string) {
       </div>
 
       <p
+        v-if="hint"
         class="shrink-0 border-t border-[var(--border-default)] px-3 py-2 text-[11px] text-[var(--text-secondary)]"
       >
-        {{ hint ?? "Kéo thả lên Canvas · nhấn để thêm vào giữa" }}
+        {{ hint }}
       </p>
     </template>
   </div>

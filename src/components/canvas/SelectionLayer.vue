@@ -5,7 +5,8 @@ import type { Context } from "konva/lib/Context";
 import type { Shape } from "konva/lib/Shape";
 import type { VueKonvaRef } from "vue-konva";
 import type { ShapeNode } from "@fsd/contract";
-import { isConnector, type ConnectorSide } from "../../lib/canvas/connector";
+import { isConnector } from "../../lib/canvas/connector";
+import type { HandleKey } from "../../composables/useConnectors";
 import type { Bounds } from "../../lib/canvas/frame";
 import { TEXT_FIELD_NAME } from "../../lib/canvas/textEdit";
 import { freedomOf } from "../../lib/canvas/membership";
@@ -24,16 +25,26 @@ const props = defineProps<{
   nodes: Map<string, ShapeNode>;
   canEdit: boolean;
   marquee: { x: number; y: number; width: number; height: number } | null;
-  /** Chốt kéo hai đầu của dây nối đang chọn. */
-  handles: { id: string; side: ConnectorSide; x: number; y: number; attached: boolean }[];
+  /** Chốt kéo của dây nối đang chọn: hai đầu, và điểm gấp nếu là dây nhiều đoạn. */
+  handles: {
+    id: string;
+    side: HandleKey;
+    kind: "end" | "via" | "add";
+    x: number;
+    y: number;
+    attached: boolean;
+  }[];
   snapBounds: Bounds | null;
+  /** Điểm bắt dây của khối sắp được nối. */
+  snapPorts: { x: number; y: number; active: boolean }[];
   resolveNode: (id: string) => Konva.Node | undefined;
   getScale: () => number;
 }>();
 const emit = defineEmits<{
   (e: "transformend", id: string): void;
-  (e: "endpoint-move", id: string, side: ConnectorSide): void;
+  (e: "endpoint-move", id: string, side: HandleKey): void;
   (e: "endpoint-drop"): void;
+  (e: "via-remove", id: string, side: HandleKey): void;
 }>();
 
 // Mỗi khối được chọn có một Transformer riêng: multi-select hiện từng khung, không gộp một hộp lớn.
@@ -167,6 +178,7 @@ function configFor(id: string) {
 }
 
 const HANDLE_RADIUS = 6;
+const ADD_HANDLE_RADIUS = 4;
 const handleConfigs = computed(() =>
   props.handles.map((handle) => ({
     handle,
@@ -174,7 +186,8 @@ const handleConfigs = computed(() =>
       name: CONNECTOR_HANDLE_NAME,
       x: handle.x,
       y: handle.y,
-      radius: HANDLE_RADIUS / props.getScale(),
+      radius: (handle.kind === "add" ? ADD_HANDLE_RADIUS : HANDLE_RADIUS) / props.getScale(),
+      opacity: handle.kind === "add" ? 0.6 : 1,
       hitStrokeWidth: (HANDLE_RADIUS * 2) / props.getScale(),
       fill: handle.attached ? CANVAS_COLORS.accent : "#FFFFFF",
       stroke: CANVAS_COLORS.accent,
@@ -184,7 +197,24 @@ const handleConfigs = computed(() =>
     },
   }))
 );
-function onHandleDragEnd(e: Konva.KonvaEventObject<DragEvent>, id: string, side: ConnectorSide) {
+/** Nhấp đúp: xóa điểm gấp, hoặc trả đoạn giữa về chính giữa. */
+function onHandleDoubleClick(e: Konva.KonvaEventObject<MouseEvent>, id: string, side: HandleKey) {
+  e.cancelBubble = true;
+  if (props.canEdit && (side === "bend" || side.startsWith("via:"))) emit("via-remove", id, side);
+}
+
+function onHandleDragMove(e: Konva.KonvaEventObject<DragEvent>, id: string, side: HandleKey) {
+  const circle = e.target;
+  emit("endpoint-move", id, side);
+  // Chốt đoạn giữa không chạy theo chuột: luôn nằm chính giữa đoạn, đoạn trượt tới đâu theo tới đó.
+  if (side !== "bend") return;
+  void nextTick(() => {
+    const handle = props.handles.find((item) => item.id === id && item.side === side);
+    if (handle) circle.position({ x: handle.x, y: handle.y });
+  });
+}
+
+function onHandleDragEnd(e: Konva.KonvaEventObject<DragEvent>, id: string, side: HandleKey) {
   const circle = e.target;
   emit("endpoint-drop");
   // Konva để chốt ở chỗ thả chuột: đưa về đúng đầu dây (mép khối vừa nối).
@@ -193,6 +223,36 @@ function onHandleDragEnd(e: Konva.KonvaEventObject<DragEvent>, id: string, side:
     if (handle) circle.position({ x: handle.x, y: handle.y });
   });
 }
+
+// Điểm bắt dây hiển thị kiểu draw.io: dấu × xanh lơ, điểm sắp bắt có thêm vầng tròn.
+const PORT_COLOR = "#29B6F2";
+const PORT_CROSS = "M-3 -3L3 3M3 -3L-3 3";
+const PORT_HALO_RADIUS = 8;
+const portConfigs = computed(() =>
+  props.snapPorts.map(({ x, y }) => ({
+    x,
+    y,
+    data: PORT_CROSS,
+    scaleX: 1 / props.getScale(),
+    scaleY: 1 / props.getScale(),
+    stroke: PORT_COLOR,
+    strokeWidth: 1.5,
+    strokeScaleEnabled: false,
+    listening: false,
+  }))
+);
+const activePortConfig = computed(() => {
+  const port = props.snapPorts.find((item) => item.active);
+  if (!port) return null;
+  return {
+    x: port.x,
+    y: port.y,
+    radius: PORT_HALO_RADIUS / props.getScale(),
+    fill: PORT_COLOR,
+    opacity: 0.4,
+    listening: false,
+  };
+});
 
 const snapConfig = computed(() => {
   const bounds = props.snapBounds;
@@ -230,13 +290,17 @@ const marqueeConfig = computed(() => ({
       :config="configFor(id)"
       @transformend="emit('transformend', id)"
     />
-    <v-rect v-if="snapConfig" :config="snapConfig" />
+    <!-- Đã hiện điểm bắt thì không phủ màu lên khối, giống draw.io. -->
+    <v-rect v-if="snapConfig && snapPorts.length === 0" :config="snapConfig" />
+    <v-circle v-if="activePortConfig" :config="activePortConfig" />
+    <v-path v-for="(item, index) in portConfigs" :key="`port-${index}`" :config="item" />
     <v-circle
       v-for="item in handleConfigs"
       :key="`${item.handle.id}-${item.handle.side}`"
       :config="item.config"
-      @dragmove="emit('endpoint-move', item.handle.id, item.handle.side)"
+      @dragmove="onHandleDragMove($event, item.handle.id, item.handle.side)"
       @dragend="onHandleDragEnd($event, item.handle.id, item.handle.side)"
+      @dblclick="onHandleDoubleClick($event, item.handle.id, item.handle.side)"
     />
     <v-rect v-if="marquee" :config="marqueeConfig" />
   </v-layer>

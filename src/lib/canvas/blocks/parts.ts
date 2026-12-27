@@ -1,5 +1,5 @@
 import type { ShapeKind, ShapeStyle } from "@fsd/contract";
-import type { ConnectorCap } from "../connector";
+import type { ConnectorCap, ConnectorRoute, Via } from "../connector";
 import { ELLIPSE_RADIUS, NODE_COLORS } from "../tokens";
 import { ICON_FONT_FAMILY, ICONS, type IconName } from "./icons";
 
@@ -29,6 +29,8 @@ export interface ConnectorPart {
   from: ConnectorPartEnd;
   to: ConnectorPartEnd;
   label: string;
+  route?: ConnectorRoute;
+  via?: Via[];
 }
 
 export interface BlockPreset {
@@ -106,15 +108,37 @@ interface LinkOptions {
   to?: ConnectorPartEnd;
   label?: string;
   dashed?: boolean;
+  route?: ConnectorRoute;
+  via?: Via[];
 }
 
 const LINK_LENGTH = 180;
+/** Dây không thẳng đặt chéo, kẻo hai đầu ngang hàng thì trông như đường thẳng. */
+const ROUTED_END = { x: 160, y: 80 };
+/** Vòng tự nối: đầu "from" và độ dời tới đầu "to" (lên trên, sang trái). */
+const LOOP_FROM = { x: 24, y: 48 };
+const LOOP_END = { x: -24, y: -24 };
 
 /** Dây nối: kéo hai đầu vào component để nối, dây tự chạy theo khi component di chuyển. */
-export const link = ({ from = {}, to = {}, label = "", dashed }: LinkOptions = {}): BlockPart => ({
-  ...box(0, 0, LINK_LENGTH, 1, { fill: null, ...(dashed && { strokeStyle: "dashed" }) }),
-  connector: { from, to, label },
-});
+export const link = ({
+  from = {},
+  to = {},
+  label = "",
+  dashed,
+  route,
+  via,
+}: LinkOptions = {}): BlockPart => {
+  const origin = route === "loop" ? LOOP_FROM : { x: 0, y: 0 };
+  const end = route === "loop" ? LOOP_END : route ? ROUTED_END : { x: LINK_LENGTH, y: 0 };
+  return {
+    ...box(origin.x, origin.y, Math.hypot(end.x, end.y), 1, {
+      fill: null,
+      ...(dashed && { strokeStyle: "dashed" }),
+    }),
+    ...(route && { rotation: (Math.atan2(end.y, end.x) * 180) / Math.PI }),
+    connector: { from, to, label, ...(route && { route }), ...(via && { via }) },
+  };
+};
 
 /** Dời một cụm phần tử đến vị trí mới. */
 export const place = (parts: readonly BlockPart[], x: number, y: number): BlockPart[] =>

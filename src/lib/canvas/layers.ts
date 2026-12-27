@@ -1,7 +1,9 @@
 import type { ShapeNode } from "@fsd/contract";
 import { ICON_FONT_FAMILY } from "./blocks/icons";
-import { isConnector } from "./connector";
+import type { BlockPreset } from "./blocks/parts";
+import { isConnector, readConnector } from "./connector";
 import { buildHierarchy, type Unit } from "./hierarchy";
+import { nodeBounds } from "./frame";
 import { freedomOf } from "./membership";
 import { canEditText } from "./textEdit";
 import { ELLIPSE_RADIUS } from "./tokens";
@@ -15,6 +17,8 @@ export interface LayerItem {
   label: string;
   icon: LayerIcon;
   nodeIds: string[];
+  /** Chính các khối của dòng này, dùng để vẽ hình xem trước. */
+  nodes: ShapeNode[];
   locked: boolean;
   visible: boolean;
   /** Một phần của component ghép: `locked` cho biết phần đó đang khóa liền với component. */
@@ -49,6 +53,7 @@ const toItem = (node: ShapeNode, prefix = ""): LayerItem => {
     label: labelOf(node, hasPrefix ? prefix : ""),
     icon: iconOf(node),
     nodeIds: [node.id],
+    nodes: [node],
     locked: node.locked,
     visible: node.visible,
     isPart: false,
@@ -77,6 +82,7 @@ function groupItem(groupId: string, parts: ShapeNode[]): LayerItem {
     label: component ?? "Nhóm",
     icon: "group",
     nodeIds: parts.map((part) => part.id),
+    nodes: parts,
     locked: parts.every((part) => part.locked),
     visible: parts.some((part) => part.visible),
     isPart: false,
@@ -125,6 +131,33 @@ export function buildLayerTree(nodes: Iterable<ShapeNode>): LayerItem[] {
 /** Mọi khối thuộc dòng này, kể cả khối nằm trong nó. */
 export function layerNodeIds(item: LayerItem): string[] {
   return [...new Set([...item.nodeIds, ...item.children.flatMap(layerNodeIds)])];
+}
+
+/** Dựng mẫu xem trước từ đúng các khối của dòng (kể cả khối nằm trong). */
+export function layerPreview(item: LayerItem): BlockPreset {
+  const byNodeId = new Map<string, ShapeNode>();
+  const collect = ({ nodes, children }: LayerItem) => {
+    for (const node of nodes) byNodeId.set(node.id, node);
+    children.forEach(collect);
+  };
+  collect(item);
+  const nodes = [...byNodeId.values()].sort((a, b) => a.zIndex - b.zIndex);
+  const boxes = nodes.map(nodeBounds);
+  const left = Math.min(...boxes.map((box) => box.left));
+  const top = Math.min(...boxes.map((box) => box.top));
+  return {
+    id: item.id,
+    label: item.label,
+    keywords: "",
+    parts: nodes.map((node) => {
+      const { kind, x, y, width, height, rotation, style, text } = node;
+      const part = { kind, x: x - left, y: y - top, width, height, rotation, style };
+      // Dây nối giữ kiểu đường và ký hiệu hai đầu; khối được nối không cần cho hình thu nhỏ.
+      return isConnector(node)
+        ? { ...part, connector: readConnector(node) }
+        : { ...part, text: text ?? "" };
+    }),
+  };
 }
 
 export interface LayerRow {
