@@ -677,17 +677,6 @@ function onSubmitRename(): void {
 
       <button
         type="button"
-        title="Xuất tệp"
-        aria-label="Xuất tệp"
-        class="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent px-2 text-[12px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] sm:px-2.5"
-        @click="emit('export')"
-      >
-        <Download class="h-3.5 w-3.5" :stroke-width="1.8" aria-hidden="true" />
-        <span class="hidden lg:inline">Export</span>
-      </button>
-
-      <button
-        type="button"
         :title="
           isShared
             ? isOffline
@@ -702,24 +691,13 @@ function onSubmitRename(): void {
               : t('topbar.shareManageOnline')
             : t('topbar.shareFile')
         "
-        class="relative inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] focus-visible:ring-offset-1 sm:px-3"
-        :class="
-          isShared && !isOffline
-            ? 'border border-[var(--success)]/30 bg-[var(--success-soft)] text-[var(--success-text)] hover:border-[var(--success)]/45'
-            : 'bg-[var(--primary)] text-[var(--primary-fg)] hover:opacity-90'
-        "
+        class="relative inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="emit('share')"
       >
+        <Share2 class="h-4 w-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
         <span
           v-if="isShared && !isOffline"
-          class="hidden h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--success)] sm:inline-block"
-          aria-hidden="true"
-        />
-        <Share2 class="h-3.5 w-3.5 shrink-0" :stroke-width="1.9" aria-hidden="true" />
-        <span class="hidden sm:inline">{{ isShared ? "Đang chia sẻ" : "Chia sẻ" }}</span>
-        <span
-          v-if="isShared && !isOffline"
-          class="absolute right-[3px] top-[3px] h-[6px] w-[6px] rounded-full bg-[var(--success)] ring-[1.5px] ring-[var(--bg-app)] sm:hidden"
+          class="absolute right-[4px] top-[4px] h-[6px] w-[6px] rounded-full bg-[var(--success)] ring-[1.5px] ring-[var(--bg-app)]"
           aria-hidden="true"
         />
       </button>
@@ -728,11 +706,10 @@ function onSubmitRename(): void {
         type="button"
         :title="t('topbar.export')"
         :aria-label="t('topbar.export')"
-        class="inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="emit('export')"
       >
-        <Download class="h-3.5 w-3.5" aria-hidden="true" />
-        <span class="hidden lg:inline">{{ t("topbar.export") }}</span>
+        <Download class="h-4 w-4 shrink-0" :stroke-width="1.75" aria-hidden="true" />
       </button>
 
       <div class="mx-0.5 hidden h-4 w-px bg-[var(--border-default)] sm:block" aria-hidden="true" />

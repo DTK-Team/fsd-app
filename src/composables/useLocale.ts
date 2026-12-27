@@ -8,6 +8,10 @@ const MESSAGES = {
   vi: {
     "menu.file": "Tệp",
     "menu.settings": "Cài đặt",
+    "menu.view": "Hiển thị",
+    "menu.ruler": "Thước đo",
+    "menu.preferences": "Tùy chọn",
+    "menu.mcpServer": "Máy chủ MCP…",
     "menu.new": "Tạo mới",
     "menu.open": "Mở",
     "menu.save": "Lưu",
@@ -199,6 +203,10 @@ const MESSAGES = {
   en: {
     "menu.file": "File",
     "menu.settings": "Settings",
+    "menu.view": "View",
+    "menu.ruler": "Ruler",
+    "menu.preferences": "Preferences",
+    "menu.mcpServer": "MCP Server…",
     "menu.new": "New",
     "menu.open": "Open...",
     "menu.save": "Save",

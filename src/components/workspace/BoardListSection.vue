@@ -370,7 +370,6 @@ function tableColCount(): number {
 
               <!-- Quyền (chỉ hiện ở Team Space) -->
               <td v-if="activeFilter === 'team'" class="px-4 py-3.5 text-[12.5px]">
->>>>>>> origin/develop
                 <span
                   :class="
                     roleDisplay(item).tone === 'kicked'

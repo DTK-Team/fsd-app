@@ -365,7 +365,7 @@ onBeforeUnmount(() => {
           @click="toggleMenu('view')"
           @mouseenter="handleMenuHover('view')"
         >
-          View
+          {{ t("menu.view") }}
         </button>
 
         <Transition name="fsd-menu">
@@ -402,7 +402,7 @@ onBeforeUnmount(() => {
             >
               <span class="inline-flex items-center gap-2">
                 <Ruler class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>Ruler</span>
+                <span>{{ t("menu.ruler") }}</span>
               </span>
               <Check
                 v-if="rulerVisible"
@@ -447,7 +447,7 @@ onBeforeUnmount(() => {
           @click="toggleMenu('preferences')"
           @mouseenter="handleMenuHover('preferences')"
         >
-          <span>Preferences</span>
+          <span>{{ t("menu.preferences") }}</span>
           <span
             v-if="mcpActive"
             class="h-1.5 w-1.5 rounded-full bg-[var(--success)]"
@@ -474,7 +474,7 @@ onBeforeUnmount(() => {
                   class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
                   aria-hidden="true"
                 />
-                <span class="truncate">MCP Server…</span>
+                <span class="truncate">{{ t("menu.mcpServer") }}</span>
               </span>
               <span
                 class="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none"
