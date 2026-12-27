@@ -11,7 +11,7 @@ import type {
   OpenFsdResult,
   StorageWarning,
   StorageWarningKind,
-} from "@drawteam/contract";
+} from "@fsd/contract";
 import type {
   BackendAdapter,
   BoardDeltaListener,
@@ -19,6 +19,7 @@ import type {
   FileDropEvent,
   FileMenuAction,
   FsdSyncEvent,
+  McpServerInfo,
   MergeConflictsResolvedEvent,
   RoomShareState,
   RoomTabMeta,
@@ -106,6 +107,10 @@ export class TauriAdapter implements BackendAdapter {
 
   async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
     return getTauriInvoke()<BoardSnapshot>("dispatch_command", { boardId, command });
+  }
+
+  async dispatchCommandDelta(boardId: string, command: BoardCommand): Promise<BoardDelta> {
+    return getTauriInvoke()<BoardDelta>("dispatch_command_delta", { boardId, command });
   }
 
   async subscribeDelta(boardId: string, listener: BoardDeltaListener): Promise<Unsubscribe> {
@@ -254,6 +259,10 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<RoomShareState>("set_p2p_peer_role", { boardId, peerId, role });
   }
 
+  async kickPeer(boardId: string, peerId: string): Promise<RoomShareState> {
+    return getTauriInvoke()<RoomShareState>("kick_p2p_peer", { boardId, peerId });
+  }
+
   async subscribeMergeConflicts(
     boardId: string,
     listener: (conflicts: NodeConflict[]) => void
@@ -337,5 +346,9 @@ export class TauriAdapter implements BackendAdapter {
 
   async redoBoard(boardId: string): Promise<UndoRedoResult> {
     return getTauriInvoke()<UndoRedoResult>("redo_board", { boardId });
+  }
+
+  async getMcpServerInfo(): Promise<McpServerInfo> {
+    return getTauriInvoke()<McpServerInfo>("get_mcp_server_info");
   }
 }

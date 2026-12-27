@@ -17,9 +17,22 @@ function readInitialTheme(): ThemeMode {
   return "light";
 }
 
+function syncNativeThemeMenu(mode: ThemeMode): void {
+  const invoke = (
+    globalThis as {
+      __TAURI_INTERNALS__?: {
+        invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+      };
+    }
+  ).__TAURI_INTERNALS__?.invoke;
+  if (!invoke) return;
+  void invoke("sync_theme_menu", { isDark: mode === "dark" }).catch(() => undefined);
+}
+
 function applyThemeToDom(mode: ThemeMode): void {
   if (typeof document === "undefined") return;
   document.documentElement.classList.toggle("dark", mode === "dark");
+  syncNativeThemeMenu(mode);
 }
 
 const theme = ref<ThemeMode>(readInitialTheme());

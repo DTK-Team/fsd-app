@@ -2,7 +2,7 @@
  * Icon là node `text` dùng font con cắt từ Lucide 1.0.0 (ISC, xem src/assets/fonts/LICENSE-lucide.txt).
  * Mã ký tự được lưu trong tệp .fsd: không đổi mã đã phát hành khi cập nhật font.
  */
-export const ICON_FONT_FAMILY = "DrawTeam Icons";
+export const ICON_FONT_FAMILY = "FSD Icons";
 
 export const ICONS = {
   house: { glyph: "\ue0f5", label: "Trang chủ" },

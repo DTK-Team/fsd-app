@@ -8,7 +8,7 @@ import {
   ArrowUpToLine,
   FoldVertical,
 } from "lucide-vue-next";
-import type { ShapeNode, ShapeStylePatch, TextAlign, VerticalAlign } from "@drawteam/contract";
+import type { ShapeNode, ShapeStylePatch, TextAlign, VerticalAlign } from "@fsd/contract";
 import {
   hasTextSupport,
   MAX_TEXT_LENGTH,

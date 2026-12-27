@@ -1,31 +1,17 @@
 <script setup lang="ts">
-import { computed, nextTick, onBeforeUnmount, ref, watch, type Component } from "vue";
-import {
-  ChevronRight,
-  Circle,
-  Eye,
-  EyeOff,
-  Frame,
-  Image,
-  ListChevronsDownUp,
-  Lock,
-  LockOpen,
-  RectangleHorizontal,
-  Spline,
-  SquareDashed,
-  Star,
-  Type,
-} from "lucide-vue-next";
+import { computed, nextTick, onBeforeUnmount, ref, watch } from "vue";
+import { ChevronRight, Eye, EyeOff, ListChevronsDownUp, Lock, LockOpen } from "lucide-vue-next";
 import {
   ancestorsOfSelection,
   layerNodeIds,
+  layerPreview,
   visibleLayerRows,
-  type LayerIcon,
   type LayerItem,
 } from "../../lib/canvas/layers";
 import type { DropPosition, LayerMove } from "../../lib/canvas/layerMove";
 import { MAX_FRAME_NAME_LENGTH } from "../../lib/inspector/propertyUtils";
 import { useLocale } from "../../composables/useLocale";
+import BlockThumbnail from "../toolbar/BlockThumbnail.vue";
 
 const { t } = useLocale();
 
@@ -37,16 +23,6 @@ const emit = defineEmits<{
   (e: "rename", nodeId: string, name: string): void;
 }>();
 
-const ICONS: Record<LayerIcon, Component> = {
-  frame: Frame,
-  group: SquareDashed,
-  text: Type,
-  image: Image,
-  ellipse: Circle,
-  connector: Spline,
-  icon: Star,
-  shape: RectangleHorizontal,
-};
 const INDENT = 18;
 const ROW_START = 4;
 const DRAG_TYPE = "application/x-fsd-layer";
@@ -57,6 +33,10 @@ const listRef = ref<HTMLElement | null>(null);
 const expanded = ref<ReadonlySet<string>>(new Set());
 const selection = computed(() => new Set(props.selectedIds));
 const rows = computed(() => visibleLayerRows(props.layers, expanded.value, selection.value));
+
+const previews = computed(
+  () => new Map(rows.value.map(({ item }) => [item.id, layerPreview(item)]))
+);
 
 function toggle(id: string) {
   const next = new Set(expanded.value);
@@ -325,7 +305,7 @@ function rowClass(index: number) {
         :aria-level="depth + 1"
         :aria-selected="selected"
         :aria-expanded="item.children.length > 0 ? expanded.has(item.id) : undefined"
-        class="group relative flex h-8 cursor-default items-center gap-1 pr-1.5 text-xs select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-primary)]"
+        class="group relative flex h-9 cursor-default items-center gap-1 pr-1.5 text-xs select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-primary)]"
         :class="[rowClass(index), dropClass(item), { 'opacity-40': dragged?.id === item.id }]"
         :style="{
           paddingLeft: `${ROW_START + depth * INDENT}px`,
@@ -352,15 +332,16 @@ function rowClass(index: number) {
         </button>
         <span v-else class="w-5 shrink-0" />
 
-        <component
-          :is="ICONS[item.icon]"
-          class="h-3.5 w-3.5 shrink-0"
+        <span
+          class="flex h-7 w-10 shrink-0 items-center justify-center overflow-hidden rounded border bg-[var(--bg-app)]"
           :class="[
-            selected ? 'text-[var(--accent-primary)]' : 'text-[var(--text-secondary)]',
+            selected ? 'border-[var(--accent-primary)]' : 'border-[var(--border-default)]',
             { 'opacity-40': !item.visible },
           ]"
           aria-hidden="true"
-        />
+        >
+          <BlockThumbnail :block="previews.get(item.id)!" compact exact />
+        </span>
         <input
           v-if="editingLayerId === item.id"
           ref="renameInputRef"

@@ -11,13 +11,33 @@ import type {
   OpenFsdResult,
   StorageWarning,
   StorageWarningKind,
-} from "@drawteam/contract";
+} from "@fsd/contract";
 
 export type EphemeralEvent = EphemeralPayload & { sheetId?: string | null };
 export type BoardDeltaListener = (delta: BoardDelta) => void;
 export type EphemeralListener = (payload: EphemeralEvent) => void;
 export type FileMenuAction =
-  "new" | "open" | "save" | "save_as" | "export" | "close" | "shortcuts" | "toggle_theme";
+  | "new"
+  | "open"
+  | "save"
+  | "save_as"
+  | "export"
+  | "close"
+  | "mcp"
+  | "shortcuts"
+  | "toggle_theme"
+  | "toggle_grid"
+  | "toggle_ruler";
+
+export interface McpServerInfo {
+  bridgeActive: boolean;
+  binaryPath: string;
+  binaryExists: boolean;
+  dataRoot: string;
+  socketPath: string;
+  transport: "stdio";
+  platform: "macos" | "windows" | "linux";
+}
 export interface FileDropEvent {
   kind: "enter" | "drop" | "leave";
   paths: string[];
@@ -74,6 +94,7 @@ export interface BackendAdapter {
   renameBoard?(boardId: string, title: string): Promise<BoardMeta>;
   deleteBoard?(boardId: string): Promise<void>;
   dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot>;
+  dispatchCommandDelta?(boardId: string, command: BoardCommand): Promise<BoardDelta>;
   subscribeDelta(boardId: string, listener: BoardDeltaListener): Promise<Unsubscribe>;
   subscribeEphemeral(boardId: string, listener: EphemeralListener): Promise<Unsubscribe>;
   subscribeRoomState?(
@@ -119,6 +140,7 @@ export interface BackendAdapter {
   getRoomShareState?(boardId: string): Promise<RoomShareState>;
   setRoomActive?(boardId: string, active: boolean, displayName?: string): Promise<void>;
   setPeerRole?(boardId: string, peerId: string, role: BoardAccessRole): Promise<RoomShareState>;
+  kickPeer?(boardId: string, peerId: string): Promise<RoomShareState>;
   getMergeConflicts?(boardId: string): Promise<NodeConflict[]>;
   resolveMergeConflicts?(boardId: string, choices: ConflictResolutionEntry[]): Promise<number>;
   getStorageWarnings?(): Promise<StorageWarning[]>;
@@ -134,6 +156,7 @@ export interface BackendAdapter {
   getUndoRedoState?(boardId: string): Promise<UndoRedoState>;
   undoBoard?(boardId: string): Promise<UndoRedoResult>;
   redoBoard?(boardId: string): Promise<UndoRedoResult>;
+  getMcpServerInfo?(): Promise<McpServerInfo>;
 }
 
 export interface UndoRedoState {

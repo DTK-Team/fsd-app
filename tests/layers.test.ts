@@ -1,6 +1,7 @@
+import { layerPreview } from "../src/lib/canvas/layers";
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { ShapeKind, ShapeNode } from "@drawteam/contract";
+import type { ShapeKind, ShapeNode } from "@fsd/contract";
 import { buildBlockNodes } from "../src/lib/canvas/blocks/build";
 import { createNode } from "../src/lib/canvas/defaults";
 import {
@@ -91,4 +92,14 @@ test("an empty board and nameless shapes do not break the tree", () => {
     shape("c", "rect", 1, [0, 0, 9, 9], { groupId: "g" }),
   ]);
   assert.equal(pair.label, "Nhóm");
+});
+
+test("hình xem trước vẽ cả dây nối, giữ kiểu đường và ký hiệu đầu dây", () => {
+  const nodes = buildBlockNodes(getBlock("link-curve-arrow")!, { x: 50, y: 60 }, []);
+  const [item] = buildLayerTree(nodes);
+  const [part] = layerPreview(item).parts;
+  assert.equal(part.connector?.route, "curve");
+  assert.equal(part.connector?.to.cap, "arrow");
+  // Sát mép trên-trái của hình (lệch dưới 1px vì dây có bề dày).
+  assert.ok(part.x >= 0 && part.x < 1 && part.y >= 0 && part.y < 1);
 });

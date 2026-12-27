@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://drawteam.local/schemas/manifest.schema.json",
+  "$id": "https://fsd.local/schemas/manifest.schema.json",
   "title": "BoardMeta (manifest.json)",
   "description": "Metadata for a .fsd board archive, stored in manifest.json for fast Home screen listing.",
   "type": "object",

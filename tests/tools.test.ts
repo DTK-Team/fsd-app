@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SHAPE_KINDS } from "@drawteam/contract";
+import { SHAPE_KINDS } from "@fsd/contract";
 import { isConnector, readConnector } from "../src/lib/canvas/connector";
 import {
   buildDrawnNode,

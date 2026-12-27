@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
-import { Check, ChevronDown } from "lucide-vue-next";
-import type { BoardAccessRole } from "@drawteam/contract";
+import { Check, ChevronDown, UserMinus } from "lucide-vue-next";
+import type { BoardAccessRole } from "@fsd/contract";
 
 const props = defineProps<{
   role: BoardAccessRole;
@@ -11,6 +11,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "change-role", role: BoardAccessRole): void;
+  (e: "kick"): void;
 }>();
 
 const open = ref(false);
@@ -18,8 +19,8 @@ const triggerRef = ref<HTMLButtonElement | null>(null);
 const menuRef = ref<HTMLElement | null>(null);
 const menuStyle = ref<{ top: string; left: string }>({ top: "0px", left: "0px" });
 
-const MENU_WIDTH = 184;
-const MENU_HEIGHT = 92;
+const MENU_WIDTH = 196;
+const MENU_HEIGHT = 138;
 
 function updatePosition() {
   const el = triggerRef.value;
@@ -47,6 +48,11 @@ function selectRole(next: BoardAccessRole) {
   open.value = false;
   if (next === props.role) return;
   emit("change-role", next);
+}
+
+function handleKick() {
+  open.value = false;
+  emit("kick");
 }
 
 function handlePointerDown(e: MouseEvent) {
@@ -94,15 +100,17 @@ onBeforeUnmount(() => {
     :aria-label="`Quyền của ${peerLabel}`"
     class="inline-flex h-8 min-w-[78px] cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 text-xs font-semibold transition disabled:cursor-not-allowed disabled:opacity-55"
     :class="
-      role === 'can_edit'
-        ? 'border-[var(--accent-primary)]/40 bg-[var(--accent-soft)] text-[var(--accent-primary)] hover:border-[var(--accent-primary)]/70'
-        : open
-          ? 'border-[var(--accent-primary)] bg-[var(--bg-app)] text-[var(--text-primary)] ring-2 ring-[var(--accent-primary)]/15'
-          : 'border-[var(--border-default)] bg-[var(--bg-app)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
+      role === 'kicked'
+        ? 'border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger-text)] hover:border-[var(--danger)]/70'
+        : role === 'can_edit'
+          ? 'border-[var(--accent-primary)]/40 bg-[var(--accent-soft)] text-[var(--accent-primary)] hover:border-[var(--accent-primary)]/70'
+          : open
+            ? 'border-[var(--accent-primary)] bg-[var(--bg-app)] text-[var(--text-primary)] ring-2 ring-[var(--accent-primary)]/15'
+            : 'border-[var(--border-default)] bg-[var(--bg-app)] text-[var(--text-primary)] hover:border-[var(--border-strong)]'
     "
     @click="toggle"
   >
-    <span>{{ role === "can_edit" ? "Edit" : "View" }}</span>
+    <span>{{ role === "kicked" ? "Đã bị đuổi" : role === "can_edit" ? "Edit" : "View" }}</span>
     <ChevronDown class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
   </button>
 
@@ -153,6 +161,19 @@ onBeforeUnmount(() => {
         />
         <span>Cấp quyền sửa (Edit)</span>
       </button>
+
+      <template v-if="role !== 'kicked'">
+        <div class="my-1 border-t border-[var(--border-default)]" />
+        <button
+          type="button"
+          role="menuitem"
+          class="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--danger-text)] transition hover:bg-[var(--danger-soft)]"
+          @click="handleKick"
+        >
+          <UserMinus class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+          <span>Đuổi khỏi phòng</span>
+        </button>
+      </template>
     </div>
   </Teleport>
 </template>

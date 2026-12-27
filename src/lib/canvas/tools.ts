@@ -1,4 +1,4 @@
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { buildBlockNodes } from "./blocks/build";
 import { link, preset, type BlockPreset } from "./blocks/parts";
 import { geometryBetween, type Point } from "./connector";

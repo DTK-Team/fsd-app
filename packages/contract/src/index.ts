@@ -185,7 +185,7 @@ export interface EphemeralPayload {
   draggingGhost?: DraggingGhost[] | null;
 }
 
-export type BoardAccessRole = "can_view" | "can_edit";
+export type BoardAccessRole = "can_view" | "can_edit" | "kicked";
 
 export interface OpenFsdResult {
   snapshot: BoardSnapshot;

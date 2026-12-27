@@ -1,4 +1,4 @@
-import type { ShapeKind, ShapeNode, ShapeStyle } from "@drawteam/contract";
+import type { ShapeKind, ShapeNode, ShapeStyle } from "@fsd/contract";
 import { makeId } from "./id";
 import { NODE_COLORS } from "./tokens";
 

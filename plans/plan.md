@@ -1,8 +1,19 @@
-# Plan: drawteam-workspace.html
-Scope: Full-bleed 100dvh, displayName() ẩn .fsd, master-detail Team Space, lọc All/Solo/Team + List/Grid.
-Files: drawteam-workspace.html
+# Plan: Auto-updater (FSD-20/21 — chỉ tính năng auto update)
 
-- [x] G1: Chuyển layout sang full-bleed 100dvh & topbar 52px (bỏ .window + traffic lights)
-- [ ] G2: Thêm sidebar lọc + master-detail panel Team Space (joinCode, role, iroh P2P, danh sách file)
-- [ ] G3: Thống nhất displayName() ẩn .fsd, gom Space + quyền 1 dòng, hỗ trợ List/Grid & ⌘K
-- [ ] G4: Kiểm tra cú pháp/JS nhanh bằng node --check
+## Scope & Files
+- `src-tauri/Cargo.toml`: thêm `tauri-plugin-updater = "2"`.
+- `src-tauri/src/lib.rs`: đăng ký plugin trong `run()`.
+- `src-tauri/tauri.conf.json`: khối `plugins.updater` (endpoint GitHub Releases + pubkey minisign placeholder).
+- `src-tauri/capabilities/default.json`: thêm `updater:default`.
+- `package.json` + `src/composables/useUpdater.ts` (mới): check/download/install qua `@tauri-apps/plugin-updater`, toast qua `src/lib/notify.ts`.
+- `src/App.vue`: gọi check update khi `hasTauriRuntime`.
+- `README.md`: mục ngắn hướng dẫn tạo keys minisign + endpoint.
+
+## TODO
+- [x] G1: Rust — Cargo.toml, lib.rs, tauri.conf.json, capabilities
+- [x] G2: Frontend — cài `@tauri-apps/plugin-updater`, tạo `useUpdater.ts`
+- [x] G3: App.vue — khởi động check update (Tauri runtime only)
+- [x] G4: README — hướng dẫn minisign key + GitHub Releases endpoint
+- [x] G5: Kiểm chứng — `cargo check`, `npm run build`
+
+<!-- NEXT_SECTION -->

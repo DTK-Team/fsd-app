@@ -1,4 +1,4 @@
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import {
   indexByRef,
   isConnector,
@@ -90,8 +90,8 @@ function attachConnectors(block: BlockPreset, nodes: ShapeNode[]): ShapeNode[] {
   const linked = nodes.map((node, i) => {
     const { connector } = block.parts[i];
     if (!connector) return node;
-    const { from, to, label } = connector;
-    return { ...node, text: writeConnector({ from: toEnd(from), to: toEnd(to), label }) };
+    const { from, to, ...rest } = connector;
+    return { ...node, text: writeConnector({ ...rest, from: toEnd(from), to: toEnd(to) }) };
   });
   const index = indexByRef(linked);
   return linked.map((node) => {

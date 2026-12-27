@@ -1,10 +1,7 @@
 import { computed, shallowRef } from "vue";
-import type { BoardCommand, BoardDelta, BoardSnapshot, ShapeNode } from "@drawteam/contract";
+import type { BoardCommand, BoardDelta, BoardSnapshot, ShapeNode } from "@fsd/contract";
 import type { BackendAdapter, Unsubscribe } from "../adapters/backendAdapter";
-
-function sameNode(a: ShapeNode, b: ShapeNode): boolean {
-  return JSON.stringify(a) === JSON.stringify(b);
-}
+import { sameShapeNode } from "../lib/canvas/cull";
 
 /** State board: Full State lúc mở, sau đó chỉ áp Delta (idempotent, giữ tham chiếu node không đổi). */
 export function useBoard(adapter: BackendAdapter, boardId: string) {
@@ -24,7 +21,61 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
 
   function applySnapshot(snapshot: BoardSnapshot) {
     cancelPendingFlush();
-    nodes.value = new Map(snapshot.nodes.map((node) => [node.id, node]));
+    const prev = nodes.value;
+    if (prev.size === 0) {
+      nodes.value = new Map(snapshot.nodes.map((node) => [node.id, node]));
+      return;
+    }
+    // Preserve untouched node references so Vue/Konva skips re-rendering unchanged shapes.
+    let changed = prev.size !== snapshot.nodes.length;
+    const next = new Map<string, ShapeNode>();
+    for (let i = 0; i < snapshot.nodes.length; i += 1) {
+      const incoming = snapshot.nodes[i];
+      const existing = prev.get(incoming.id);
+      if (existing && sameShapeNode(existing, incoming)) {
+        next.set(incoming.id, existing);
+      } else {
+        next.set(incoming.id, incoming);
+        changed = true;
+      }
+    }
+    if (changed) {
+      nodes.value = next;
+    }
+  }
+
+  function applyDeltaBatch(batch: BoardDelta[]) {
+    let next: Map<string, ShapeNode> | null = null;
+    for (let b = 0; b < batch.length; b += 1) {
+      const delta = batch[b];
+      for (let i = 0; i < delta.removedIds.length; i += 1) {
+        const id = delta.removedIds[i];
+        const currentMap = next ?? nodes.value;
+        if (currentMap.has(id)) {
+          next ??= new Map(nodes.value);
+          next.delete(id);
+        }
+      }
+      for (let i = 0; i < delta.added.length; i += 1) {
+        const node = delta.added[i];
+        const currentMap = next ?? nodes.value;
+        const current = currentMap.get(node.id);
+        if (!current || (current !== node && !sameShapeNode(current, node))) {
+          next ??= new Map(nodes.value);
+          next.set(node.id, node);
+        }
+      }
+      for (let i = 0; i < delta.updated.length; i += 1) {
+        const node = delta.updated[i];
+        const currentMap = next ?? nodes.value;
+        const current = currentMap.get(node.id);
+        if (!current || (current !== node && !sameShapeNode(current, node))) {
+          next ??= new Map(nodes.value);
+          next.set(node.id, node);
+        }
+      }
+    }
+    if (next) nodes.value = next;
   }
 
   function flushDeltas() {
@@ -32,26 +83,7 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
     if (pendingDeltas.length === 0) return;
     const batch = pendingDeltas;
     pendingDeltas = [];
-
-    let next: Map<string, ShapeNode> | null = null;
-    for (const delta of batch) {
-      for (const id of delta.removedIds) {
-        const currentMap = next ?? nodes.value;
-        if (currentMap.has(id)) {
-          next ??= new Map(nodes.value);
-          next.delete(id);
-        }
-      }
-      for (const node of [...delta.added, ...delta.updated]) {
-        const currentMap = next ?? nodes.value;
-        const current = currentMap.get(node.id);
-        if (!current || (current !== node && !sameNode(current, node))) {
-          next ??= new Map(nodes.value);
-          next.set(node.id, node);
-        }
-      }
-    }
-    if (next) nodes.value = next;
+    applyDeltaBatch(batch);
   }
 
   function applyDelta(delta: BoardDelta) {
@@ -109,6 +141,16 @@ export function useBoard(adapter: BackendAdapter, boardId: string) {
   }
 
   async function dispatch(command: BoardCommand) {
+    if (adapter.dispatchCommandDelta) {
+      const delta = await adapter.dispatchCommandDelta(boardId, command);
+      if (
+        delta &&
+        (delta.added.length > 0 || delta.updated.length > 0 || delta.removedIds.length > 0)
+      ) {
+        applyDeltaBatch([delta]);
+      }
+      return;
+    }
     const snapshot = await adapter.dispatchCommand(boardId, command);
     if (snapshot) applySnapshot(snapshot);
   }

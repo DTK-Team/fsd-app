@@ -1,13 +1,17 @@
 <script setup lang="ts">
-import { onBeforeUnmount, onMounted, ref } from "vue";
+import {
+  defineAsyncComponent,
+  getCurrentInstance,
+  onBeforeUnmount,
+  onMounted,
+  ref,
+  shallowRef,
+} from "vue";
 import { FileUp } from "lucide-vue-next";
-import { CURRENT_SCHEMA_VERSION, type BoardMeta } from "@drawteam/contract";
+import { CURRENT_SCHEMA_VERSION, type BoardMeta } from "@fsd/contract";
 import HomeView from "./views/HomeView.vue";
-import EditorView from "./views/EditorView.vue";
 import WebMenuBar from "./components/layout/WebMenuBar.vue";
-import ShortcutsModal from "./components/dialogs/ShortcutsModal.vue";
 import AppToaster from "./components/ui/AppToaster.vue";
-import { PersistedMockAdapter } from "./lib/canvas/persistedMockAdapter";
 import { TauriAdapter } from "./adapters/tauriAdapter";
 import type {
   BackendAdapter,
@@ -23,6 +27,28 @@ import {
 } from "./lib/fsdArchiveUi";
 import { notify } from "./lib/notify";
 import { useTheme } from "./composables/useTheme";
+import { useGrid, useRuler } from "./composables/useViewport";
+import { useUpdater } from "./composables/useUpdater";
+
+const appInstance = getCurrentInstance()?.appContext.app;
+let vueKonvaReady = false;
+const EditorView = defineAsyncComponent(async () => {
+  const [editorModule, konvaModule] = await Promise.all([
+    import("./views/EditorView.vue"),
+    vueKonvaReady ? Promise.resolve(null) : import("vue-konva"),
+  ]);
+  if (konvaModule && !vueKonvaReady && appInstance) {
+    appInstance.use(konvaModule.default);
+    vueKonvaReady = true;
+  }
+  return editorModule;
+});
+const ShortcutsModal = defineAsyncComponent(
+  () => import("./components/dialogs/ShortcutsModal.vue")
+);
+const McpSettingsModal = defineAsyncComponent(
+  () => import("./components/dialogs/McpSettingsModal.vue")
+);
 
 const hasTauriRuntime = Boolean(
   (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke
@@ -31,14 +57,17 @@ const isMacOS =
   typeof navigator !== "undefined" &&
   /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
 const showCustomTitlebar = !hasTauriRuntime || !isMacOS;
-const adapter: BackendAdapter = hasTauriRuntime ? new TauriAdapter() : new PersistedMockAdapter();
+const adapter = shallowRef<BackendAdapter | null>(hasTauriRuntime ? new TauriAdapter() : null);
 const { toggleTheme } = useTheme();
+const { toggleGrid } = useGrid();
+const { toggleRuler } = useRuler();
+const { checkForUpdate, installUpdate } = useUpdater();
 
 const SHARED_SPACE_STORAGE_KEY = "fsd.workspace.sharedSpaces";
 
 interface SharedSpaceEntry {
   spaceLabel: string;
-  role: "Can edit" | "Can view";
+  role: "Can edit" | "Can view" | "Kicked";
   peersOnline: number;
 }
 
@@ -92,11 +121,28 @@ function clearSharedSpace(boardId: string): void {
 const activeBoard = ref<BoardMeta | null>(null);
 const activeInitialTabId = ref<string | null>(null);
 const shortcutsOpen = ref(false);
-const editorRef = ref<InstanceType<typeof EditorView> | null>(null);
+const mcpOpen = ref(false);
+const mcpBridgeActive = ref(false);
+const editorRef = ref<{
+  save: () => Promise<void>;
+  saveAs: () => Promise<void>;
+  export: () => void;
+} | null>(null);
 const archiveInputRef = ref<HTMLInputElement | null>(null);
 const isDraggingFsd = ref(false);
 let unsubscribeMenu: Unsubscribe | null = null;
 let unsubscribeFileDrop: Unsubscribe | null = null;
+
+async function refreshMcpBridgeState(): Promise<void> {
+  const currentAdapter = adapter.value;
+  if (!hasTauriRuntime || !currentAdapter?.getMcpServerInfo) return;
+  try {
+    const info = await currentAdapter.getMcpServerInfo();
+    mcpBridgeActive.value = info.bridgeActive;
+  } catch {
+    mcpBridgeActive.value = false;
+  }
+}
 
 function openBoardWithTab(board: BoardMeta, tabId?: string): void {
   activeInitialTabId.value = tabId ?? null;
@@ -113,6 +159,8 @@ function handleBoardRenamed(payload: { boardId: string; title: string }): void {
 }
 
 async function createUntitledBoard(): Promise<void> {
+  const currentAdapter = adapter.value;
+  if (!currentAdapter) return;
   const id = String(Date.now());
   const now = new Date().toISOString();
   const meta: BoardMeta = {
@@ -124,7 +172,7 @@ async function createUntitledBoard(): Promise<void> {
     updatedAt: now,
   };
   try {
-    const snapshot = await adapter.createBoard?.(meta);
+    const snapshot = await currentAdapter.createBoard?.(meta);
     openBoardWithTab(snapshot?.meta ?? meta);
   } catch (err: unknown) {
     notify.error("Không thể tạo tệp mới", {
@@ -134,15 +182,17 @@ async function createUntitledBoard(): Promise<void> {
 }
 
 async function openFsdAtPath(filePath: string, displayName?: string): Promise<void> {
+  const currentAdapter = adapter.value;
+  if (!currentAdapter) return;
   try {
-    if (!adapter.openFsdArchive) {
+    if (!currentAdapter.openFsdArchive) {
       notify.error("Không hỗ trợ mở tệp .fsd", {
         description: "Tính năng này chỉ khả dụng trên ứng dụng máy tính.",
       });
       return;
     }
-    const result = await adapter.openFsdArchive(filePath);
-    if (adapter.mode === "tauri") {
+    const result = await currentAdapter.openFsdArchive(filePath);
+    if (currentAdapter.mode === "tauri") {
       setSavedFsdPath(result.snapshot.meta.id, filePath);
     }
     const fileName = displayName ?? extractFsdFileName(filePath);
@@ -150,7 +200,11 @@ async function openFsdAtPath(filePath: string, displayName?: string): Promise<vo
       notify.warning("Một số tài nguyên bị thiếu", { description: msg })
     );
     notify.success(
-      result.role === "can_view" ? `Đã mở ${fileName} (Chỉ xem)` : `Đã mở ${fileName}`,
+      result.role === "kicked"
+        ? `Đã mở ${fileName} (Đã bị đuổi khỏi phòng)`
+        : result.role === "can_view"
+          ? `Đã mở ${fileName} (Chỉ xem)`
+          : `Đã mở ${fileName}`,
       { id: "open-fsd" }
     );
     openBoardWithTab(result.snapshot.meta);
@@ -162,9 +216,11 @@ async function openFsdAtPath(filePath: string, displayName?: string): Promise<vo
 }
 
 async function handleOpenArchive(): Promise<void> {
-  if (adapter.pickOpenFsdPath) {
+  const currentAdapter = adapter.value;
+  if (!currentAdapter) return;
+  if (currentAdapter.pickOpenFsdPath) {
     try {
-      const picked = await adapter.pickOpenFsdPath();
+      const picked = await currentAdapter.pickOpenFsdPath();
       if (!picked) return;
       await openFsdAtPath(picked);
     } catch (err: unknown) {
@@ -196,10 +252,16 @@ function handleMenuAction(action: FileMenuAction): void {
   else if (action === "close") {
     activeInitialTabId.value = null;
     activeBoard.value = null;
+  } else if (action === "mcp") {
+    mcpOpen.value = true;
   } else if (action === "shortcuts") {
     shortcutsOpen.value = true;
   } else if (action === "toggle_theme") {
     toggleTheme();
+  } else if (action === "toggle_grid") {
+    toggleGrid();
+  } else if (action === "toggle_ruler") {
+    toggleRuler();
   }
 }
 
@@ -248,13 +310,39 @@ function handleFileDropEvent(event: FileDropEvent): void {
 
 onMounted(async () => {
   window.addEventListener("keydown", handleGlobalShortcut);
-  if (adapter.subscribeFileMenu) {
-    unsubscribeMenu = await adapter.subscribeFileMenu(handleMenuAction).catch(() => null);
+  if (!adapter.value) {
+    const { PersistedMockAdapter } = await import("./lib/canvas/persistedMockAdapter");
+    adapter.value = new PersistedMockAdapter();
   }
-  if (adapter.subscribeFileDrop) {
-    unsubscribeFileDrop = await adapter.subscribeFileDrop(handleFileDropEvent).catch((err) => {
-      console.error("[drag-drop] không đăng ký được fsd://file-drop:", err);
-      return null;
+  const currentAdapter = adapter.value;
+  if (currentAdapter.subscribeFileMenu) {
+    unsubscribeMenu = await currentAdapter.subscribeFileMenu(handleMenuAction).catch(() => null);
+  }
+  if (currentAdapter.subscribeFileDrop) {
+    unsubscribeFileDrop = await currentAdapter
+      .subscribeFileDrop(handleFileDropEvent)
+      .catch((err) => {
+        console.error("[drag-drop] không đăng ký được fsd://file-drop:", err);
+        return null;
+      });
+  }
+  void refreshMcpBridgeState();
+  if (hasTauriRuntime) {
+    void checkForUpdate().then((update) => {
+      if (!update) return;
+      notify.info(`Có bản cập nhật FSD v${update.version}`, {
+        description: "Nhấn để tải và cài đặt bản cập nhật.",
+        action: {
+          label: "Cập nhật",
+          onClick: () => {
+            void installUpdate().then((ok) => {
+              if (ok) {
+                notify.success("Đã tải và cài đặt bản cập nhật. Hãy khởi động lại ứng dụng.");
+              }
+            });
+          },
+        },
+      });
     });
   }
 });
@@ -275,6 +363,7 @@ onBeforeUnmount(() => {
       :has-active-board="Boolean(activeBoard)"
       :is-desktop="hasTauriRuntime"
       :board-title="activeBoard?.title"
+      :mcp-active="mcpBridgeActive"
       @action="handleMenuAction"
     />
     <input
@@ -285,7 +374,7 @@ onBeforeUnmount(() => {
       aria-label="Chọn tệp .fsd"
       @change="handleArchiveFileChange"
     />
-    <div class="min-h-0 flex-1 overflow-hidden">
+    <div v-if="adapter" class="min-h-0 flex-1 overflow-hidden">
       <HomeView v-if="!activeBoard" :adapter="adapter" @open-board="openBoardWithTab" />
       <EditorView
         v-else
@@ -318,6 +407,16 @@ onBeforeUnmount(() => {
       <p class="text-xs text-[var(--text-secondary)]">Tệp sẽ được mở và liên kết tự động lưu</p>
     </div>
   </div>
-  <ShortcutsModal :open="shortcutsOpen" @close="shortcutsOpen = false" />
+  <ShortcutsModal v-if="shortcutsOpen" :open="shortcutsOpen" @close="shortcutsOpen = false" />
+  <McpSettingsModal
+    v-if="mcpOpen && adapter"
+    :open="mcpOpen"
+    :adapter="adapter"
+    :active-board="activeBoard"
+    @close="
+      mcpOpen = false;
+      void refreshMcpBridgeState();
+    "
+  />
   <AppToaster :offset-bottom="activeBoard ? 112 : 24" />
 </template>

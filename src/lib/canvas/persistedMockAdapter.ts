@@ -1,10 +1,11 @@
 import {
   SHAPE_KINDS,
   type BoardCommand,
+  type BoardDelta,
   type BoardMeta,
   type BoardSnapshot,
   type OpenFsdResult,
-} from "@drawteam/contract";
+} from "@fsd/contract";
 import { MockAdapter } from "../../adapters/mockAdapter";
 import type {
   BackendAdapter,
@@ -13,7 +14,7 @@ import type {
   RoomShareState,
   Unsubscribe,
 } from "../../adapters/backendAdapter";
-import type { BoardAccessRole } from "@drawteam/contract";
+import type { BoardAccessRole } from "@fsd/contract";
 
 const STORAGE_KEY = "fsd.dev.board-snapshot";
 const BOARDS_STORAGE_KEY = "fsd.dev.boards";
@@ -146,6 +147,12 @@ export class PersistedMockAdapter implements BackendAdapter {
     return snapshot;
   }
 
+  async dispatchCommandDelta(boardId: string, command: BoardCommand): Promise<BoardDelta> {
+    const delta = await this.inner.dispatchCommandDelta(boardId, command);
+    this.remember(await this.inner.openBoard(boardId));
+    return delta;
+  }
+
   exportFsdArchive(boardId: string, destPath: string): Promise<void> {
     return this.inner.exportFsdArchive(boardId, destPath);
   }
@@ -198,5 +205,9 @@ export class PersistedMockAdapter implements BackendAdapter {
 
   setPeerRole(boardId: string, peerId: string, role: BoardAccessRole): Promise<RoomShareState> {
     return this.inner.setPeerRole(boardId, peerId, role);
+  }
+
+  kickPeer(boardId: string, peerId: string): Promise<RoomShareState> {
+    return this.inner.kickPeer(boardId, peerId);
   }
 }

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://drawteam.local/schemas/document.schema.json",
+  "$id": "https://fsd.local/schemas/document.schema.json",
   "title": "BoardDocument (document.json)",
   "description": "Persistent canvas document stored in document.json inside a .fsd archive.",
   "type": "object",

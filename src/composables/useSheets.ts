@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, onMounted, shallowRef } from "vue";
-import type { BoardCommand, BoardDelta, ShapeNode } from "@drawteam/contract";
+import type { BoardCommand, BoardDelta, ShapeNode } from "@fsd/contract";
 import type { BackendAdapter, Unsubscribe } from "../adapters/backendAdapter";
 import { makeId } from "../lib/canvas/id";
 import {

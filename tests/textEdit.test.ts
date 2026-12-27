@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { ShapeKind, ShapeNode } from "@drawteam/contract";
+import type { ShapeKind, ShapeNode } from "@fsd/contract";
 import { createNode } from "../src/lib/canvas/defaults";
 import { parseNavbarText, replaceNavbarField } from "../src/lib/canvas/navbar";
 import { canEditText, readField, resolveTextEdit } from "../src/lib/canvas/textEdit";
@@ -70,6 +70,6 @@ test("blocks without text, icons and blank component parts cannot be edited", ()
   assert.equal(canEditText(undefined), false);
   assert.equal(canEditText(make("button", { groupId: "g", text: "" })), false);
   const icon = make("text");
-  icon.style.fontFamily = "DrawTeam Icons";
+  icon.style.fontFamily = "FSD Icons";
   assert.equal(canEditText(icon), false);
 });

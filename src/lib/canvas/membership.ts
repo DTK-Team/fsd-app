@@ -1,4 +1,4 @@
-import type { BoardCommand, ShapeNode } from "@drawteam/contract";
+import type { BoardCommand, ShapeNode } from "@fsd/contract";
 
 /*
  * Quy ước tạm (Open-Questions #75, #76): contract chỉ có `groupId` phẳng, không có `parentId` hay khóa

@@ -90,6 +90,20 @@ async function handlePasteJoinCode(): Promise<void> {
   }, 1500);
 }
 
+function handleInputPaste(event: ClipboardEvent): void {
+  const text = event.clipboardData?.getData("text")?.trim();
+  if (!text) return;
+  event.preventDefault();
+  joinCode.value = text;
+  codeError.value = null;
+  emit("clear-error");
+  pastedFeedback.value = true;
+  if (pasteTimer) clearTimeout(pasteTimer);
+  pasteTimer = setTimeout(() => {
+    pastedFeedback.value = false;
+  }, 1500);
+}
+
 function handleSubmit(): void {
   if (props.joining) return;
   const trimmedCode = joinCode.value.trim();
@@ -191,6 +205,7 @@ onBeforeUnmount(() => {
                     codeError = null;
                     emit('clear-error');
                   "
+                  @paste="handleInputPaste"
                 />
                 <button
                   type="button"

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, type CSSProperties } from "vue";
 import { EyeOff, Image as ImageIcon, Trash2 } from "lucide-vue-next";
-import type { GradientDirection, ShadowDirection, ShapeNode } from "@drawteam/contract";
+import type { GradientDirection, ShadowDirection, ShapeNode } from "@fsd/contract";
 import { nodeBounds, unionBounds, type BoxBounds } from "../../lib/canvas/frame";
 import { ELLIPSE_RADIUS, NODE_COLORS } from "../../lib/canvas/tokens";
 

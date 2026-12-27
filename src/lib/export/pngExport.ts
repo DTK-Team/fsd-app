@@ -1,4 +1,5 @@
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
+
 import { endPoints, indexByRef, isConnector, resolveGeometry } from "../canvas/connector";
 import { nodeBounds, type Bounds } from "../canvas/frame";
 import { buildHierarchy, clipAreas, visibleArea, type Unit } from "../canvas/hierarchy";

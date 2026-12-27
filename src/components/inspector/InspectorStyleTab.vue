@@ -7,7 +7,7 @@ import type {
   ShapeNode,
   ShapeStylePatch,
   StrokeStyle,
-} from "@drawteam/contract";
+} from "@fsd/contract";
 import {
   FILL_PRESETS,
   readSharedValue,

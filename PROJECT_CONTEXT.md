@@ -1,4 +1,4 @@
-# DrawTeam (FSD) — Full AI Project Context Pack
+# FSD — Full AI Project Context Pack
 
 > **Snapshot Date:** 2026-12-18
 > **Git Commit:** `fa20bfa`
@@ -108,7 +108,7 @@ Tài liệu này quy định các luật bắt buộc để giữ code sạch, t
 
 ### Domain Glossary (`GLOSSARY.md`)
 
-# DrawTeam (FSD)
+# FSD
 
 A local-first & P2P collaborative wireframe desktop application built with Tauri, Vue 3, Konva, Rust, and `loro` CRDT.
 
@@ -156,7 +156,7 @@ _Avoid_: Workspace room, shared drive
 
 ### Local Setup & Verification Commands (`README.md`)
 
-# DrawTeam (FSD)
+# FSD
 
 Local-first & P2P collaborative wireframe desktop application built with Tauri, Vue 3, TypeScript, and Rust.
 
@@ -482,7 +482,7 @@ Các hạng mục dưới đây **chắc chắn KHÔNG triển khai trong bản 
 ### 4.2. FSD - High-Level Design (HLD) & Tech Stack
 Source: https://linear.app/drawteam/document/fsd-high-level-design-hld-and-tech-stack-e002312a4c9b
 
-- **Architecture**: 2 main user-side processes (**DrawTeam Desktop App**: Vue 3 + Konva Frontend & Rust Backend Core) + `drawteam-mcp` (out of scope for MVP v1).
+- **Architecture**: 2 main user-side processes (**FSD Desktop App**: Vue 3 + Konva Frontend & Rust Backend Core) + `fsd-mcp` (out of scope for MVP v1).
 - **Two-Lane Data Flow**:
   - **Lane 1 (Local Mutation)**: Optimistic UI 60fps on `dragmove` -> `Committed Command` on `dragend` via `BackendAdapter` -> `Command Dispatcher` -> `CRDT Engine (loro)` -> `Storage Engine (atomic file write)` + `P2P Engine (iroh)` delta broadcast.
   - **Lane 2 (Ephemeral Awareness)**: Cursor, selection, `draggingGhost` throttled 30-60ms via `iroh` ephemeral channel (not persisted to `loro` or disk).
@@ -504,7 +504,7 @@ Source: https://linear.app/drawteam/document/fsd-figma-uiux-thiet-ke-giao-dien-a
 
 ### 1.1. Tổng quan & UI Kit sử dụng
 
-* **Tên dự án**: **DrawTeam (FSD)** — Collaborative Wireframe Desktop App (Local-first & P2P).
+* **Tên dự án**: **FSD** — Collaborative Wireframe Desktop App (Local-first & P2P).
 * **Frontend**: **Vue 3** (Composition API + TypeScript) + **Konva** (Canvas rendering, mượt ở mức **≥ 200** `ShapeNode`).
 * **UI Kit**: **shadcn-vue** (phiên bản Vue chính thức của shadcn/ui, xây trên Reka UI / Radix Vue).
 * **Styling**: **Tailwind CSS** (khóa Semantic Tokens qua CSS variables, hỗ trợ đầy đủ **Light Mode** & **Dark Mode** theo **FR-10**).
@@ -653,7 +653,7 @@ flowchart LR
 ### 4.4. FSD - User Flows, User Stories & Acceptance Criteria, Ma trận phân quyền
 Source: https://linear.app/drawteam/document/fsd-user-flows-user-stories-and-acceptance-criteria-ma-tran-phan-quyen-d5870fe73841
 
-* **Dự án**: **DrawTeam (FSD)** — Collaborative Wireframe Desktop App (Local-first & P2P)
+* **Dự án**: **FSD** — Collaborative Wireframe Desktop App (Local-first & P2P)
 * **Phiên bản tài liệu**: **Draft 2 (Đã chuẩn hóa MVP v1)**
 * **Căn cứ đối chiếu**: `FSD - MVP PRD`, [FSD - Figma UI/UX (Thiết kế giao diện & Trải nghiệm)](<https://linear.app/drawteam/document/fsd-figma-uiux-thiet-ke-giao-dien-and-trai-nghiem-ec0ee5c1895e>), `AGENTS.md`, `GLOSSARY.md`, `schemas/document.schema.json`, `docs/adr/0001-flat-shape-nodes-with-group-id.md`
 * **Quy ước**: Các giá trị chưa cố định trong PRD được đánh dấu **(đề xuất)** và được tổng hợp đầy đủ tại **Phần IV** ở cuối tài liệu để nhóm chốt trước khi nghiệm thu.
@@ -1211,7 +1211,7 @@ Source: https://linear.app/drawteam/document/fsd-rang-buoc-ky-thuat-api-ben-thu-
 
 ```json
 {
-  "name": "drawteam-fsd",
+  "name": "fsd",
   "private": true,
   "version": "0.1.0",
   "type": "module",
@@ -1224,7 +1224,7 @@ Source: https://linear.app/drawteam/document/fsd-rang-buoc-ky-thuat-api-ben-thu-
     "tauri": "tauri"
   },
   "dependencies": {
-    "@drawteam/contract": "file:./packages/contract",
+    "@fsd/contract": "file:./packages/contract",
     "vue": "^3.5.13"
   },
   "devDependencies": {
@@ -1247,7 +1247,7 @@ Source: https://linear.app/drawteam/document/fsd-rang-buoc-ky-thuat-api-ben-thu-
 name = "fsd-contract"
 version = "0.1.0"
 edition = "2021"
-description = "Shared Data Contract & Schema types for DrawTeam (.fsd manifest, document, commands, deltas, and ephemeral payloads)"
+description = "Shared Data Contract & Schema types for FSD (.fsd manifest, document, commands, deltas, and ephemeral payloads)"
 
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -1259,13 +1259,13 @@ specta = { version = "2.0.0-rc.21", features = ["derive"] }
 
 ```toml
 [package]
-name = "drawteam-fsd-app"
+name = "fsd-app"
 version = "0.1.0"
-description = "DrawTeam (FSD) local-first & P2P collaborative wireframe desktop app"
+description = "FSD local-first & P2P collaborative wireframe desktop app"
 edition = "2021"
 
 [lib]
-name = "drawteam_fsd_lib"
+name = "fsd_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [build-dependencies]
@@ -1283,9 +1283,9 @@ tauri = { version = "2", features = [] }
 ```json
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "DrawTeam",
+  "productName": "FSD",
   "version": "0.1.0",
-  "identifier": "com.drawteam.fsd",
+  "identifier": "com.fsd.app",
   "build": {
     "beforeDevCommand": "npm run dev",
     "devUrl": "http://localhost:1420",
@@ -1295,7 +1295,7 @@ tauri = { version = "2", features = [] }
   "app": {
     "windows": [
       {
-        "title": "DrawTeam (FSD)",
+        "title": "FSD",
         "width": 1280,
         "height": 800,
         "resizable": true
@@ -1356,7 +1356,7 @@ jobs:
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://drawteam.local/schemas/manifest.schema.json",
+  "$id": "https://fsd.local/schemas/manifest.schema.json",
   "title": "BoardMeta (manifest.json)",
   "description": "Metadata for a .fsd board archive, stored in manifest.json for fast Home screen listing.",
   "type": "object",
@@ -1409,7 +1409,7 @@ jobs:
 ```json
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://drawteam.local/schemas/document.schema.json",
+  "$id": "https://fsd.local/schemas/document.schema.json",
   "title": "BoardDocument (document.json)",
   "description": "Persistent canvas document stored in document.json inside a .fsd archive.",
   "type": "object",
@@ -2017,7 +2017,7 @@ import type {
   BoardMeta,
   BoardSnapshot,
   EphemeralPayload,
-} from "@drawteam/contract";
+} from "@fsd/contract";
 
 export type BoardDeltaListener = (delta: BoardDelta) => void;
 export type EphemeralListener = (payload: EphemeralPayload) => void;
@@ -2042,7 +2042,7 @@ import type {
   BoardMeta,
   BoardSnapshot,
   EphemeralPayload,
-} from "@drawteam/contract";
+} from "@fsd/contract";
 import type {
   BackendAdapter,
   BoardDeltaListener,
@@ -2129,7 +2129,7 @@ import {
   type BoardSnapshot,
   type ShapeNode,
   type ShapeTransform,
-} from "@drawteam/contract";
+} from "@fsd/contract";
 import type {
   BackendAdapter,
   BoardDeltaListener,
@@ -2279,7 +2279,7 @@ export class MockAdapter implements BackendAdapter {
 ```vue
 <script setup lang="ts">
 import { onMounted, ref } from "vue";
-import { SHAPE_KINDS, type BoardMeta } from "@drawteam/contract";
+import { SHAPE_KINDS, type BoardMeta } from "@fsd/contract";
 import { MockAdapter } from "./adapters/mockAdapter";
 import { TauriAdapter } from "./adapters/tauriAdapter";
 import type { BackendAdapter } from "./adapters/backendAdapter";
@@ -2304,7 +2304,7 @@ onMounted(async () => {
 <template>
   <main class="fsd-shell">
     <header class="fsd-header">
-      <h1>DrawTeam (FSD)</h1>
+      <h1>FSD</h1>
       <span class="fsd-badge">Adapter: {{ adapter.mode }}</span>
     </header>
     <p v-if="errorMessage" role="alert" class="fsd-error">{{ errorMessage }}</p>
@@ -2388,7 +2388,7 @@ pub fn run() {
 
 ## 9. QA & Test Cases
 
-# Bộ Test Case MVP v1 — DrawTeam (FSD)
+# Bộ Test Case MVP v1 — FSD
 
 Tài liệu chuẩn hóa **37 kịch bản kiểm thử (`TC-01` → `TC-37`)** cho toàn bộ MVP v1, chia theo 3 Sprint (`DRA-25`, `DRA-27`, `DRA-23`) và ánh xạ tới `AC-01` → `AC-07`, `FR-01` → `FR-10`, phạm vi 7 khối v1 (`frame`, `rect`, `text`, `button`, `input`, `image`, `navbar`).
 

@@ -14,11 +14,12 @@ import {
   type ShapeTransform,
   type StorageWarning,
   type StorageWarningKind,
-} from "@drawteam/contract";
+} from "@fsd/contract";
 import type {
   BackendAdapter,
   BoardDeltaListener,
   EphemeralListener,
+  McpServerInfo,
   RoomShareState,
   SnapshotSummary,
   UndoRedoResult,
@@ -222,6 +223,19 @@ export class MockAdapter implements BackendAdapter {
   }
 
   async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
+    const { updated } = await this.executeCommand(boardId, command);
+    return updated;
+  }
+
+  async dispatchCommandDelta(boardId: string, command: BoardCommand): Promise<BoardDelta> {
+    const { delta } = await this.executeCommand(boardId, command);
+    return delta;
+  }
+
+  private async executeCommand(
+    boardId: string,
+    command: BoardCommand
+  ): Promise<{ updated: BoardSnapshot; delta: BoardDelta }> {
     const current = await this.openBoard(boardId);
     const nextNodes = applyCommand(current.nodes, command);
     const delta = diffNodes(current.nodes, nextNodes);
@@ -244,7 +258,7 @@ export class MockAdapter implements BackendAdapter {
         listener(delta);
       }
     }
-    return updated;
+    return { updated, delta };
   }
 
   async subscribeDelta(_boardId: string, listener: BoardDeltaListener): Promise<Unsubscribe> {
@@ -460,11 +474,19 @@ export class MockAdapter implements BackendAdapter {
     const current = await this.getRoomShareState(boardId);
     const updated: RoomShareState = {
       ...current,
-      peers: current.peers.map((peer) => (peer.peerId === peerId ? { ...peer, role } : peer)),
+      peers: current.peers.map((peer) =>
+        peer.peerId === peerId
+          ? { ...peer, role, online: role === "kicked" ? false : peer.online }
+          : peer
+      ),
     };
     this.roomStates.set(boardId, updated);
     this.emitRoomState(boardId, updated);
     return updated;
+  }
+
+  async kickPeer(boardId: string, peerId: string): Promise<RoomShareState> {
+    return this.setPeerRole(boardId, peerId, "kicked");
   }
 
   async subscribeMergeConflicts(): Promise<Unsubscribe> {
@@ -665,6 +687,31 @@ export class MockAdapter implements BackendAdapter {
       applied: true,
       canUndo: undoStack.length > 0,
       canRedo: redoStack.length > 0,
+    };
+  }
+
+  async getMcpServerInfo(): Promise<McpServerInfo> {
+    const isWindows =
+      typeof navigator !== "undefined" && /Win/i.test(navigator.platform || navigator.userAgent);
+    const isLinux =
+      typeof navigator !== "undefined" && /Linux/i.test(navigator.platform || navigator.userAgent);
+    const platform: McpServerInfo["platform"] = isWindows ? "windows" : isLinux ? "linux" : "macos";
+    return {
+      bridgeActive: false,
+      binaryPath:
+        platform === "windows"
+          ? "C:\\path\\to\\fsd-mcp.exe"
+          : "/path/to/src-tauri/target/debug/fsd-mcp",
+      binaryExists: false,
+      dataRoot:
+        platform === "windows"
+          ? "%APPDATA%\\com.fsd.app"
+          : platform === "linux"
+            ? "~/.local/share/com.fsd.app"
+            : "~/Library/Application Support/com.fsd.app",
+      socketPath: platform === "windows" ? "\\\\.\\pipe\\fsd-mcp" : "/tmp/fsd-mcp/bridge.sock",
+      transport: "stdio",
+      platform,
     };
   }
 }

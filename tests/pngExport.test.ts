@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { writeConnector } from "../src/lib/canvas/connector";
 import { membershipOf } from "../src/lib/canvas/membership";
 import {

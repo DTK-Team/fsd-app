@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import type Konva from "konva";
 import type { Context } from "konva/lib/Context";
 import type { VueKonvaRef } from "vue-konva";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import type { BackendAdapter } from "../../adapters/backendAdapter";
 import { useBoard } from "../../composables/useBoard";
 import { useTextEditor } from "../../composables/useTextEditor";
@@ -14,7 +14,7 @@ import { useLocale } from "../../composables/useLocale";
 import { MAX_FRAME_NAME_LENGTH } from "../../lib/inspector/propertyUtils";
 import { renderKonvaLayerToPngBlob } from "../../lib/export/konvaPngRenderer";
 import type { ExportBackground, ExportRect, ExportScale } from "../../lib/export/pngExport";
-import { useConnectors } from "../../composables/useConnectors";
+import { useConnectors, type HandleKey } from "../../composables/useConnectors";
 import { useClipboard } from "../../composables/useClipboard";
 import { useKeyPan } from "../../composables/useKeyPan";
 import { useLayers } from "../../composables/useLayers";
@@ -30,6 +30,8 @@ import { blockSize, buildBlockNodes } from "../../lib/canvas/blocks/build";
 import {
   endPoints,
   findTargetAt,
+  nearestPort,
+  portsOf,
   indexByRef,
   isConnector,
   readConnector,
@@ -37,10 +39,10 @@ import {
   resolveGeometry,
   writeConnector,
   targetBounds,
-  type ConnectorSide,
   type Point,
 } from "../../lib/canvas/connector";
 import { findContainedNodes, nodeBounds, type Bounds } from "../../lib/canvas/frame";
+import { filterVisibleNodes, VIEWPORT_CULL_THRESHOLD } from "../../lib/canvas/cull";
 import { withGroupMembers } from "../../lib/canvas/group";
 import { canEditText } from "../../lib/canvas/textEdit";
 import { getBlock } from "../../lib/canvas/library";
@@ -60,6 +62,7 @@ import {
 } from "../../lib/canvas/hierarchy";
 import { freedomOf, groupOf } from "../../lib/canvas/membership";
 import { gridPositions, nextGridOffset, type GridView } from "../../lib/canvas/grid";
+import { RULER_SIZE } from "../../lib/canvas/ruler";
 import {
   CANVAS_COLORS,
   CONNECTOR_HANDLE_NAME,
@@ -72,6 +75,7 @@ import NodeView from "./NodeView.vue";
 import StampGhost from "./StampGhost.vue";
 import SelectionLayer from "./SelectionLayer.vue";
 import TextEditorOverlay from "./TextEditorOverlay.vue";
+import CanvasRuler from "./CanvasRuler.vue";
 import CanvasScrollbar from "./CanvasScrollbar.vue";
 import CanvasToolbar from "./CanvasToolbar.vue";
 import QuickBar from "./QuickBar.vue";
@@ -107,22 +111,45 @@ const errorMessage = ref<string | null>(null);
 const getStage = () => stageRef.value?.getNode() ?? null;
 const getContentLayer = () => contentLayerRef.value?.getNode() ?? null;
 // Không dùng selector "#id": Konva không hiểu escape CSS, id UUID bắt đầu bằng số sẽ không tìm thấy.
-const nodeById = (id: string) =>
-  getContentLayer()
-    ?.getChildren()
-    .find((child) => child.id() === id);
+// Cache O(1) theo id; tự kiểm tra layer/id trước khi trả về để tránh node cũ sau unmount/cull.
+const konvaNodeCache = new Map<string, Konva.Node>();
+const nodeById = (id: string): Konva.Node | undefined => {
+  const layer = getContentLayer();
+  if (!layer) return undefined;
+  const cached = konvaNodeCache.get(id);
+  if (cached && cached.getLayer() === layer && cached.id() === id) {
+    return cached;
+  }
+  konvaNodeCache.clear();
+  const children = layer.getChildren();
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    const childId = child.id();
+    if (childId) konvaNodeCache.set(childId, child);
+  }
+  return konvaNodeCache.get(id);
+};
 
 const board = useBoard(props.adapter, props.boardId);
 const selection = useSelection(board.nodes);
 const contentBounds = computed<Bounds | null>(() => {
-  const bounds = board.sorted.value.filter((node) => node.visible).map(nodeBounds);
-  if (bounds.length === 0) return null;
-  return {
-    left: Math.min(...bounds.map((b) => b.left)),
-    top: Math.min(...bounds.map((b) => b.top)),
-    right: Math.max(...bounds.map((b) => b.right)),
-    bottom: Math.max(...bounds.map((b) => b.bottom)),
-  };
+  const list = board.sorted.value;
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  let found = false;
+  for (let i = 0; i < list.length; i += 1) {
+    const node = list[i];
+    if (!node.visible) continue;
+    const b = nodeBounds(node);
+    if (b.left < left) left = b.left;
+    if (b.top < top) top = b.top;
+    if (b.right > right) right = b.right;
+    if (b.bottom > bottom) bottom = b.bottom;
+    found = true;
+  }
+  return found ? { left, top, right, bottom } : null;
 });
 const hierarchy = computed(() => buildHierarchy(board.nodes.value.values()));
 const viewport = useViewport(
@@ -206,6 +233,66 @@ const clipFuncs = computed(() => {
   }
   return funcs;
 });
+
+const CONNECTOR_CULL_PAD = 28;
+const renderedNodes = computed<ShapeNode[]>(() => {
+  const sorted = board.sorted.value;
+  if (sorted.length < VIEWPORT_CULL_THRESHOLD) return sorted;
+
+  const alwaysIncludeIds = new Set<string>();
+  if (selection.ids.value.length > 0) {
+    const selectedAndFollowers = withFollowers(
+      withGroupMembers(selection.ids.value, board.nodes.value),
+      board.nodes.value
+    );
+    for (let i = 0; i < selectedAndFollowers.length; i += 1) {
+      alwaysIncludeIds.add(selectedAndFollowers[i]);
+    }
+  }
+  const editingId = textEditor.editing.value?.nodeId;
+  if (editingId) alwaysIncludeIds.add(editingId);
+
+  const parentOf = new Map<string, string>();
+  for (const unit of hierarchy.value.values()) {
+    const anchor = unit.nodes[0]?.id;
+    if (!anchor) continue;
+    const parentAnchor = unit.parent?.nodes[0]?.id;
+    if (parentAnchor) parentOf.set(anchor, parentAnchor);
+    for (let i = 1; i < unit.nodes.length; i += 1) {
+      parentOf.set(unit.nodes[i].id, anchor);
+    }
+  }
+
+  const connectorBounds = new Map<string, Bounds>();
+  for (const [id, geom] of connectors.geometries.value) {
+    const rad = (geom.rotation * Math.PI) / 180;
+    const x2 = geom.x + Math.cos(rad) * geom.length;
+    const y2 = geom.y + Math.sin(rad) * geom.length;
+    connectorBounds.set(id, {
+      left: Math.min(geom.x, x2) - CONNECTOR_CULL_PAD,
+      top: Math.min(geom.y, y2) - CONNECTOR_CULL_PAD,
+      right: Math.max(geom.x, x2) + CONNECTOR_CULL_PAD,
+      bottom: Math.max(geom.y, y2) + CONNECTOR_CULL_PAD,
+    });
+  }
+
+  return filterVisibleNodes({
+    sorted,
+    viewportWidth: size.value.width,
+    viewportHeight: size.value.height,
+    scale: viewport.scale.value,
+    offsetX: viewport.position.value.x,
+    offsetY: viewport.position.value.y,
+    alwaysIncludeIds,
+    parentOf,
+    connectorBounds,
+  });
+});
+
+onBeforeUnmount(() => {
+  konvaNodeCache.clear();
+});
+
 const isSelecting = computed(() => drawTool.tool.value === "select" && !stamp.block.value);
 watch(drawTool.tool, (tool) => {
   viewport.handActive.value = tool === "hand";
@@ -515,14 +602,29 @@ function selectedPair(): [string, string] | null {
   return refs.size === 2 ? [from, to] : null;
 }
 
+/** Component duy nhất đang chọn, để bấm vòng tự nối trong thư viện là gắn luôn. */
+function selectedOne(): [string, string] | null {
+  const nodes = selection.ids.value.map((id) => board.nodes.value.get(id));
+  if (nodes.some((node) => !node || isConnector(node))) return null;
+  const refs = new Set(nodes.map((node) => refOf(node!)));
+  const [ref] = refs;
+  return refs.size === 1 ? [ref, ref] : null;
+}
+
 /** Dây vừa tạo: thả trúng khối thì dính vào khối, bấm khi đang chọn hai khối thì nối hai khối đó. */
 function connectOnCreate(nodes: ShapeNode[], dropped: boolean): ShapeNode[] {
   if (nodes.length !== 1 || !isConnector(nodes[0])) return nodes;
   const node = nodes[0];
   const { from, to, ...rest } = readConnector(node);
   const all = [...board.nodes.value.values()];
-  let refs = dropped ? null : selectedPair();
-  if (dropped) {
+  const isLoop = rest.route === "loop";
+  let refs = dropped ? null : isLoop ? selectedOne() : selectedPair();
+  if (dropped && isLoop) {
+    const { x, y, width, rotation } = node;
+    const points = endPoints({ x, y, length: width, rotation });
+    const ref = findTargetAt(points.from, all) ?? findTargetAt(points.to, all) ?? "";
+    refs = [ref, ref];
+  } else if (dropped) {
     const { x, y, width, rotation } = node;
     const points = endPoints({ x, y, length: width, rotation });
     const fromRef = findTargetAt(points.from, all);
@@ -531,10 +633,14 @@ function connectOnCreate(nodes: ShapeNode[], dropped: boolean): ShapeNode[] {
     refs = isInside ? ["", ""] : [fromRef ?? "", findTargetAt(points.to, all, fromRef) ?? ""];
   }
   if (!refs) return nodes;
+  // Vẽ hoặc thả đầu dây sát viền thì bắt luôn vào điểm gần nhất.
+  const ends = endPoints({ x: node.x, y: node.y, length: node.width, rotation: node.rotation });
+  const portAt = (ref: string, point: Point) =>
+    dropped && ref && !isLoop ? nearestPort(ref, point, all) : undefined;
   const text = writeConnector({
     ...rest,
-    from: { ...from, ref: refs[0] || null },
-    to: { ...to, ref: refs[1] || null },
+    from: { ...from, ref: refs[0] || null, port: portAt(refs[0], ends.from) },
+    to: { ...to, ref: refs[1] || null, port: portAt(refs[1], ends.to) },
   });
   const geometry = resolveGeometry({ ...node, text }, indexByRef(all));
   return [
@@ -549,7 +655,7 @@ function connectOnCreate(nodes: ShapeNode[], dropped: boolean): ShapeNode[] {
   ];
 }
 
-function onEndpointMove(id: string, side: ConnectorSide) {
+function onEndpointMove(id: string, side: HandleKey) {
   const point = getStage()?.getRelativePointerPosition();
   if (point) connectors.dragEndpoint(id, side, point);
 }
@@ -621,6 +727,18 @@ const previewShape = computed(() => {
   return { is: "v-rect", config: { ...style, x, y, width, height } };
 });
 /** Khối sẽ dính vào đầu đường đang vẽ. */
+/** Điểm bắt dây đang hiện: khi kéo đầu dây, hoặc khi đang vẽ dây mới. */
+const snapPorts = computed(() => {
+  if (connectors.snapPorts.value.length > 0) return connectors.snapPorts.value;
+  const draft = drawTool.draft.value;
+  if (!draft || !isLineTool(draft.tool)) return [];
+  const nodes = [...board.nodes.value.values()];
+  const ref = findTargetAt(draft.end, nodes);
+  if (!ref) return [];
+  const port = nearestPort(ref, draft.end, nodes);
+  return portsOf(ref, nodes).map((point, i) => ({ ...point, active: i === port }));
+});
+
 const drawSnapBounds = computed(() => {
   const draft = drawTool.draft.value;
   if (!draft || !isLineTool(draft.tool)) return null;
@@ -793,6 +911,36 @@ const draggableNodes = computed(
   () => props.canEdit && isSelecting.value && !viewport.panning.value
 );
 
+const rulerPointer = ref<{ x: number; y: number } | null>(null);
+const rulerOffset = computed(() => (viewport.rulerVisible.value ? RULER_SIZE : 0));
+const selectionBounds = computed<Bounds | null>(() => {
+  if (!viewport.rulerVisible.value || selection.ids.value.length === 0) return null;
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const id of selection.ids.value) {
+    const node = board.nodes.value.get(id);
+    if (!node) continue;
+    const b = nodeBounds(node);
+    if (b.left < left) left = b.left;
+    if (b.top < top) top = b.top;
+    if (b.right > right) right = b.right;
+    if (b.bottom > bottom) bottom = b.bottom;
+  }
+  return left <= right && top <= bottom ? { left, top, right, bottom } : null;
+});
+
+function onHostPointerMove(e: PointerEvent) {
+  if (!viewport.rulerVisible.value || !containerRef.value) return;
+  const rect = containerRef.value.getBoundingClientRect();
+  rulerPointer.value = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+}
+
+function onHostPointerLeave() {
+  rulerPointer.value = null;
+}
+
 const { layers, selectLayer, setLayerFlags, moveLayer, renameLayer } = useLayers({
   board,
   selection,
@@ -831,6 +979,7 @@ defineExpose({
   resetView: viewport.resetView,
   scale: viewport.scale,
   gridVisible: viewport.gridVisible,
+  rulerVisible: viewport.rulerVisible,
 });
 </script>
 
@@ -838,6 +987,7 @@ defineExpose({
   <div
     ref="containerRef"
     class="canvas-host"
+    :style="{ '--ruler-offset': `${rulerOffset}px` }"
     :class="{
       'is-drawing':
         (isDrawTool(drawTool.tool.value) || stamp.block.value) && !viewport.panning.value,
@@ -845,6 +995,8 @@ defineExpose({
     @dragover="onDragOver"
     @drop="onDrop"
     @wheel="onWheel"
+    @pointermove="onHostPointerMove"
+    @pointerleave="onHostPointerLeave"
   >
     <p v-if="errorMessage" role="alert" class="canvas-error">{{ errorMessage }}</p>
     <v-stage
@@ -870,7 +1022,7 @@ defineExpose({
         @dragmove="onNodeDragMove"
         @dragend="transform.onDragEnd"
       >
-        <template v-for="node in board.sorted.value" :key="node.id">
+        <template v-for="node in renderedNodes" :key="node.id">
           <ConnectorView
             v-if="connectors.geometries.value.get(node.id)"
             :node="node"
@@ -894,12 +1046,14 @@ defineExpose({
         :can-edit="canEdit && isSelecting"
         :handles="textEditor.editing.value || !isSelecting ? [] : connectors.handles.value"
         :snap-bounds="connectors.snapBounds.value ?? drawSnapBounds"
+        :snap-ports="snapPorts"
         :marquee="marqueeTool.marquee.value"
         :resolve-node="nodeById"
         :get-scale="() => getStage()?.scaleX() ?? 1"
         @transformend="transform.onTransformEnd"
         @endpoint-move="onEndpointMove"
         @endpoint-drop="connectors.dropEndpoint"
+        @via-remove="connectors.removeVia"
       />
       <v-layer :config="{ listening: false }">
         <component :is="previewShape.is" v-if="previewShape" :config="previewShape.config" />
@@ -912,14 +1066,28 @@ defineExpose({
       <CanvasScrollbar
         orientation="horizontal"
         :axis="viewport.scrollAxes.value.x"
+        :offset="rulerOffset"
         @scroll="viewport.scrollTo('x', $event)"
       />
       <CanvasScrollbar
         orientation="vertical"
         :axis="viewport.scrollAxes.value.y"
+        :offset="rulerOffset"
         @scroll="viewport.scrollTo('y', $event)"
       />
     </template>
+    <CanvasRuler
+      v-if="viewport.rulerVisible.value && size.width > 0 && size.height > 0"
+      :width="size.width"
+      :height="size.height"
+      :scale="viewport.scale.value"
+      :offset-x="viewport.position.value.x"
+      :offset-y="viewport.position.value.y"
+      :pointer-x="rulerPointer?.x ?? null"
+      :pointer-y="rulerPointer?.y ?? null"
+      :selection-bounds="selectionBounds"
+      @reset-view="viewport.resetView"
+    />
     <TextEditorOverlay
       v-if="textEditor.editing.value"
       :key="`${textEditor.editing.value.nodeId}-${textEditor.editing.value.fieldIndex}`"

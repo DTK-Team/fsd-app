@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Loader2, X } from "lucide-vue-next";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { useLocale } from "../../composables/useLocale";
 import {
   estimateExportPixelSize,

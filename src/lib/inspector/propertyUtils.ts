@@ -1,4 +1,4 @@
-import type { BoardCommand, ShapeKind, ShapeNode } from "@drawteam/contract";
+import type { BoardCommand, ShapeKind, ShapeNode } from "@fsd/contract";
 
 export const MIN_SHAPE_DIMENSION = 8;
 export const MAX_TEXT_LENGTH = 200;
