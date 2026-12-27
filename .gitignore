@@ -17,3 +17,6 @@ Thumbs.db
 
 # Tauri generated artifacts
 src-tauri/gen/
+
+# Local updater signing keys (keep private keys out of Git)
+keys/
