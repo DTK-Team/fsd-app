@@ -488,10 +488,7 @@ export class MockAdapter implements BackendAdapter {
     return [];
   }
 
-  async dismissStorageWarning(
-    _boardId: string,
-    _kind: StorageWarningKind
-  ): Promise<boolean> {
+  async dismissStorageWarning(_boardId: string, _kind: StorageWarningKind): Promise<boolean> {
     return true;
   }
 
