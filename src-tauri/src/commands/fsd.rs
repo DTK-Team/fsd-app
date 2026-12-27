@@ -20,11 +20,10 @@ use fsd_core::utils::{
 };
 use loro::{CommitOptions, Container, ExportMode, LoroDoc, LoroMap, LoroValue, UndoManager, ValueOrContainer};
 use serde::{Deserialize, Serialize};
-use specta::Type;
 use tauri::{Emitter, Manager};
 use tokio::sync::RwLock;
 
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FsdSyncEvent {
     pub board_id: String,
@@ -136,8 +135,10 @@ fn find_renamed_fsd_in_parent(old_path: &Path, target_id: FileIdentity) -> Optio
 }
 
 const LINKED_PATHS_FILE: &str = "linked-fsd-paths.json";
-const LINKED_SYNC_DEBOUNCE_MS: u64 = 1200;
+const LINKED_SYNC_DEBOUNCE_MS: u64 = 2500;
 const LINKED_WATCH_INTERVAL_MS: u64 = 1500;
+/// Debounce window for writing fallback `manifest.json`/`document.json` after WAL durability.
+const PERSIST_DEBOUNCE_MS: u64 = 2500;
 
 fn load_linked_paths(data_root: &Path) -> HashMap<String, LinkedFsdEntry> {
     let path = data_root.join(LINKED_PATHS_FILE);
@@ -221,14 +222,14 @@ const MAX_UNDO_STEPS: usize = 100;
 /// so an active editing session never unexpectedly loses its in-memory Ctrl/Cmd+Z undo stack.
 pub const SHALLOW_SNAPSHOT_OP_THRESHOLD: usize = 500;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UndoRedoState {
     pub can_undo: bool,
     pub can_redo: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct UndoRedoResult {
     pub snapshot: BoardSnapshot,
@@ -295,6 +296,7 @@ pub struct AppState {
     pub linked_paths: Arc<RwLock<HashMap<String, LinkedFsdEntry>>>,
     pub sync_versions: Arc<std::sync::Mutex<HashMap<String, u64>>>,
     pub warnings: Arc<std::sync::Mutex<Vec<StorageWarning>>>,
+    pub board_io_locks: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
 }
 
 fn diff_nodes(
@@ -335,7 +337,19 @@ impl AppState {
             linked_paths: Arc::new(RwLock::new(linked_paths)),
             sync_versions: Arc::new(std::sync::Mutex::new(HashMap::new())),
             warnings: Arc::new(std::sync::Mutex::new(Vec::new())),
+            board_io_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
         }
+    }
+
+    fn board_io_lock(&self, board_id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut guard = self
+            .board_io_locks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        guard
+            .entry(board_id.to_string())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone()
     }
 
     pub fn record_warning(&self, warning: StorageWarning) {
@@ -826,6 +840,62 @@ impl AppState {
         });
     }
 
+    /// Debounced fallback JSON persistence (`manifest.json` + `document.json`) for command edits.
+    /// Avoids cloning `BoardDocument` on the command hot path and leaves `document.loro` compaction
+    /// to WAL thresholds (`should_compact_wal`) and app exit (`flush_all_sync`).
+    pub fn schedule_persist_json_only(&self, board_id: String) {
+        let version = {
+            let mut versions = self
+                .persist_versions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let entry = versions.entry(board_id.clone()).or_insert(0);
+            *entry += 1;
+            *entry
+        };
+        let state = self.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(PERSIST_DEBOUNCE_MS)).await;
+            let is_latest = {
+                let guard = state
+                    .persist_versions
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.get(&board_id).copied() == Some(version)
+            };
+            if !is_latest {
+                return;
+            }
+            let snapshot_for_json = {
+                let guard = state.boards.read().await;
+                guard
+                    .get(&board_id)
+                    .map(|r| (r.board_dir.clone(), r.meta.clone(), r.document.clone()))
+            };
+            let Some((board_dir, meta, document)) = snapshot_for_json else {
+                return;
+            };
+            let board_id_for_log = board_id.clone();
+            let json_res = tokio::task::spawn_blocking(move || {
+                persist_board_files(&board_dir, &meta, &document)
+            })
+            .await;
+            match json_res {
+                Ok(Err(err)) => {
+                    log_error(&format!(
+                        "[fsd] lưu JSON thất bại ({board_id_for_log}): {err}"
+                    ));
+                }
+                Err(err) => {
+                    log_error(&format!(
+                        "[fsd] task lưu board lỗi ({board_id_for_log}): {err}"
+                    ));
+                }
+                Ok(Ok(())) => {}
+            }
+        });
+    }
+
     pub async fn upsert_board(
         &self,
         meta: BoardMeta,
@@ -1159,6 +1229,50 @@ impl AppState {
         Ok(snapshot)
     }
 
+    /// Fast path for interactive editor commands: applies command delta to memory and Loro in
+    /// O(|delta| * F), releases the global `boards` write lock BEFORE running WAL disk I/O in
+    /// `spawn_blocking`, and never clones the full `BoardSnapshot` or `BoardDocument`.
+    pub async fn dispatch_command_delta_only_async(
+        &self,
+        board_id: &str,
+        command: fsd_contract::BoardCommand,
+    ) -> Result<(fsd_contract::BoardDelta, bool), String> {
+        validate_board_id(board_id)?;
+        let io_lock = self.board_io_lock(board_id);
+        let _io_guard = io_lock.lock().await;
+
+        let (delta, has_changes, pending_wal) = {
+            let mut guard = self.boards.write().await;
+            let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+            let delta = apply_command_delta_to_record(record, command);
+            let has_changes = !delta.added.is_empty()
+                || !delta.updated.is_empty()
+                || !delta.removed_ids.is_empty();
+            let pending_wal = if has_changes {
+                record.meta.updated_at = now_iso_utc();
+                record.dirty_offline = true;
+                prepare_wal_write_for_delta(record, &delta)?
+            } else {
+                None
+            };
+            (delta, has_changes, pending_wal)
+        };
+
+        if let Some(pending) = pending_wal {
+            let compacted = tokio::task::spawn_blocking(move || flush_pending_wal_sync(pending))
+                .await
+                .map_err(|err| err.to_string())??;
+            if compacted {
+                let mut guard = self.boards.write().await;
+                if let Some(record) = guard.get_mut(board_id) {
+                    record.wal_frames = 0;
+                }
+            }
+        }
+
+        Ok((delta, has_changes))
+    }
+
     pub async fn dispatch_command_with_delta_async(
         &self,
         board_id: &str,
@@ -1172,25 +1286,47 @@ impl AppState {
         String,
     > {
         validate_board_id(board_id)?;
-        let mut guard = self.boards.write().await;
-        let record = self.ensure_board_record_mut(&mut guard, board_id)?;
-        let (mut snapshot, delta) = apply_command_to_record(record, command);
-        let has_changes =
-            !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
-        if has_changes {
-            record.meta.updated_at = now_iso_utc();
-            snapshot.meta.updated_at = record.meta.updated_at.clone();
-            record.dirty_offline = true;
-            commit_record_wal_sync(record)?;
+        let io_lock = self.board_io_lock(board_id);
+        let _io_guard = io_lock.lock().await;
+
+        let (snapshot, delta, persist_args, pending_wal) = {
+            let mut guard = self.boards.write().await;
+            let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+            let (mut snapshot, delta) = apply_command_to_record(record, command);
+            let has_changes = !delta.added.is_empty()
+                || !delta.updated.is_empty()
+                || !delta.removed_ids.is_empty();
+            let pending_wal = if has_changes {
+                record.meta.updated_at = now_iso_utc();
+                snapshot.meta.updated_at = record.meta.updated_at.clone();
+                record.dirty_offline = true;
+                prepare_wal_write_for_delta(record, &delta)?
+            } else {
+                None
+            };
+            let persist_args = has_changes.then(|| {
+                (
+                    record.board_dir.clone(),
+                    record.meta.clone(),
+                    record.document.clone(),
+                    record.doc.clone(),
+                )
+            });
+            (snapshot, delta, persist_args, pending_wal)
+        };
+
+        if let Some(pending) = pending_wal {
+            let compacted = tokio::task::spawn_blocking(move || flush_pending_wal_sync(pending))
+                .await
+                .map_err(|err| err.to_string())??;
+            if compacted {
+                let mut guard = self.boards.write().await;
+                if let Some(record) = guard.get_mut(board_id) {
+                    record.wal_frames = 0;
+                }
+            }
         }
-        let persist_args = has_changes.then(|| {
-            (
-                record.board_dir.clone(),
-                record.meta.clone(),
-                record.document.clone(),
-                record.doc.clone(),
-            )
-        });
+
         Ok((snapshot, delta, persist_args))
     }
 
@@ -1215,7 +1351,7 @@ impl AppState {
             record.meta.updated_at = now_iso_utc();
             snapshot.meta.updated_at = record.meta.updated_at.clone();
             record.dirty_offline = true;
-            commit_record_wal_sync(record)?;
+            commit_record_delta_wal_sync(record, &delta)?;
         }
 
         Ok((snapshot, delta))
@@ -1333,6 +1469,56 @@ impl AppState {
     }
 }
 
+struct PendingWalWrite {
+    loro_path: PathBuf,
+    delta_bytes: Vec<u8>,
+    doc: LoroDoc,
+    wal_frames_after_append: usize,
+}
+
+fn prepare_wal_write_for_delta(
+    record: &mut StoredBoardRecord,
+    delta: &fsd_contract::BoardDelta,
+) -> Result<Option<PendingWalWrite>, String> {
+    let before_vv = record.doc.oplog_vv();
+    sync_loro_delta_with_origin(
+        &record.doc,
+        delta,
+        &record.document.nodes,
+        ORIGIN_LOCAL,
+    )?;
+    let delta_bytes = record
+        .doc
+        .export(ExportMode::updates(&before_vv))
+        .map_err(|e| e.to_string())?;
+    if delta_bytes.is_empty() {
+        return Ok(None);
+    }
+    record.wal_frames += 1;
+    Ok(Some(PendingWalWrite {
+        loro_path: record.board_dir.join("document.loro"),
+        delta_bytes,
+        doc: record.doc.clone(),
+        wal_frames_after_append: record.wal_frames,
+    }))
+}
+
+/// Persists a prepared WAL frame synchronously (intended for `spawn_blocking`).
+/// Returns `Ok(true)` if the WAL was compacted into `document.loro` and `wal_frames` should reset.
+fn flush_pending_wal_sync(pending: PendingWalWrite) -> Result<bool, String> {
+    let wal_path = wal_path_for(&pending.loro_path);
+    if !pending.loro_path.is_file() {
+        save_doc_to_disk_sync(&pending.doc, &pending.loro_path).map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    append_wal_frame_sync(&wal_path, &pending.delta_bytes).map_err(|e| e.to_string())?;
+    if should_compact_wal(&wal_path, pending.wal_frames_after_append) {
+        save_doc_to_disk_sync(&pending.doc, &pending.loro_path).map_err(|e| e.to_string())?;
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 fn persist_wal_delta_since(
     record: &mut StoredBoardRecord,
     before_vv: &loro::VersionVector,
@@ -1360,16 +1546,30 @@ fn persist_wal_delta_since(
     Ok(())
 }
 
+fn commit_record_delta_wal_sync(
+    record: &mut StoredBoardRecord,
+    delta: &fsd_contract::BoardDelta,
+) -> Result<(), String> {
+    let before_vv = record.doc.oplog_vv();
+    sync_loro_delta_with_origin(
+        &record.doc,
+        delta,
+        &record.document.nodes,
+        ORIGIN_LOCAL,
+    )?;
+    persist_wal_delta_since(record, &before_vv)
+}
+
 fn commit_record_wal_sync(record: &mut StoredBoardRecord) -> Result<(), String> {
     let before_vv = record.doc.oplog_vv();
     sync_loro_nodes_with_origin(&record.doc, &record.document.nodes, ORIGIN_LOCAL)?;
     persist_wal_delta_since(record, &before_vv)
 }
 
-fn apply_command_to_record(
+fn apply_command_delta_to_record(
     record: &mut StoredBoardRecord,
     command: fsd_contract::BoardCommand,
-) -> (BoardSnapshot, fsd_contract::BoardDelta) {
+) -> fsd_contract::BoardDelta {
     let mut delta = fsd_contract::BoardDelta::default();
     match command {
         fsd_contract::BoardCommand::CreateShape { node } => {
@@ -1382,14 +1582,29 @@ fn apply_command_to_record(
             }
         }
         fsd_contract::BoardCommand::CommitTransform { transforms } => {
-            for t in transforms {
-                if let Some(node) = record.document.nodes.iter_mut().find(|n| n.id == t.id) {
-                    node.x = t.x;
-                    node.y = t.y;
-                    node.width = t.width;
-                    node.height = t.height;
-                    node.rotation = t.rotation;
-                    delta.updated.push(node.clone());
+            if transforms.len() > 4 {
+                let by_id: HashMap<&str, &fsd_contract::ShapeTransform> =
+                    transforms.iter().map(|t| (t.id.as_str(), t)).collect();
+                for node in &mut record.document.nodes {
+                    if let Some(t) = by_id.get(node.id.as_str()) {
+                        node.x = t.x;
+                        node.y = t.y;
+                        node.width = t.width;
+                        node.height = t.height;
+                        node.rotation = t.rotation;
+                        delta.updated.push(node.clone());
+                    }
+                }
+            } else {
+                for t in transforms {
+                    if let Some(node) = record.document.nodes.iter_mut().find(|n| n.id == t.id) {
+                        node.x = t.x;
+                        node.y = t.y;
+                        node.width = t.width;
+                        node.height = t.height;
+                        node.rotation = t.rotation;
+                        delta.updated.push(node.clone());
+                    }
                 }
             }
         }
@@ -1494,8 +1709,10 @@ fn apply_command_to_record(
                 }
             }
             fsd_contract::BoardCommand::DeleteShapes { ids } => {
+                let id_set: std::collections::HashSet<&str> =
+                    ids.iter().map(String::as_str).collect();
                 record.document.nodes.retain(|n| {
-                    if ids.contains(&n.id) {
+                    if id_set.contains(n.id.as_str()) {
                         delta.removed_ids.push(n.id.clone());
                         false
                     } else {
@@ -1511,8 +1728,10 @@ fn apply_command_to_record(
             }
             fsd_contract::BoardCommand::Group { ids, group_id } => {
                 let gid = group_id.unwrap_or_else(|| "group-1".to_string());
+                let id_set: std::collections::HashSet<&str> =
+                    ids.iter().map(String::as_str).collect();
                 for node in &mut record.document.nodes {
-                    if ids.contains(&node.id) {
+                    if id_set.contains(node.id.as_str()) {
                         node.group_id = Some(gid.clone());
                         delta.updated.push(node.clone());
                     }
@@ -1528,15 +1747,23 @@ fn apply_command_to_record(
             }
         }
 
-        let snapshot = BoardSnapshot {
-            meta: record.meta.clone(),
-            nodes: record.document.nodes.clone(),
-            snapshots: record.document.snapshots.clone(),
-            tabs: record.document.tabs.clone(),
-            active_tab_id: record.document.active_tab_id.clone(),
-        };
-        (snapshot, delta)
+        delta
     }
+
+fn apply_command_to_record(
+    record: &mut StoredBoardRecord,
+    command: fsd_contract::BoardCommand,
+) -> (BoardSnapshot, fsd_contract::BoardDelta) {
+    let delta = apply_command_delta_to_record(record, command);
+    let snapshot = BoardSnapshot {
+        meta: record.meta.clone(),
+        nodes: record.document.nodes.clone(),
+        snapshots: record.document.snapshots.clone(),
+        tabs: record.document.tabs.clone(),
+        active_tab_id: record.document.active_tab_id.clone(),
+    };
+    (snapshot, delta)
+}
 
 impl AppState {
     pub async fn build_fsd_bundle(&self, board_id: &str) -> Result<FsdBundle, ArchiveError> {
@@ -1712,7 +1939,7 @@ pub(crate) fn persist_board_files(
     document: &BoardDocument,
 ) -> Result<(), String> {
     persist_manifest(board_dir, meta)?;
-    let doc_json = serde_json::to_string_pretty(document).map_err(|e| e.to_string())?;
+    let doc_json = serde_json::to_string(document).map_err(|e| e.to_string())?;
     write_file_atomic(&board_dir.join("document.json"), &doc_json)
 }
 
@@ -2079,7 +2306,7 @@ impl Default for AppState {
 }
 
 // Lỗi IPC trả về cho Frontend khi xuất `.fsd` thất bại.
-#[derive(Debug, Clone, Serialize, Type)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum ExportFsdError {
     Contract { message: String },
@@ -2358,7 +2585,7 @@ fn serialize_pretty<T: Serialize>(value: &T) -> Result<String, ExportFsdError> {
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
 pub enum OpenFsdError {
     Contract { message: String },
@@ -3104,6 +3331,38 @@ fn write_non_nodes_to_loro(doc: &LoroDoc, document: &BoardDocument) -> Result<()
         legacy_map.delete("payload").map_err(|e| e.to_string())?;
     }
 
+    Ok(())
+}
+
+fn write_delta_to_loro(doc: &LoroDoc, delta: &fsd_contract::BoardDelta) -> Result<(), String> {
+    let nodes_map = doc.get_map("nodes");
+    for id in &delta.removed_ids {
+        if nodes_map.get(id).is_some() {
+            nodes_map.delete(id).map_err(|e| e.to_string())?;
+        }
+    }
+    for node in delta.added.iter().chain(delta.updated.iter()) {
+        let raw = serde_json::to_value(node).map_err(|e| e.to_string())?;
+        let node_map = ensure_child_map(&nodes_map, &node.id)?;
+        write_json_diff_to_loro_map(&node_map, &raw)?;
+    }
+    Ok(())
+}
+
+fn sync_loro_delta_with_origin(
+    doc: &LoroDoc,
+    delta: &fsd_contract::BoardDelta,
+    all_nodes: &[fsd_contract::ShapeNode],
+    origin: &str,
+) -> Result<(), String> {
+    let nodes_map = doc.get_map("nodes");
+    // Defensive fallback if an uninitialized LoroDoc missed prior nodes.
+    if nodes_map.is_empty() && all_nodes.len() > delta.added.len() {
+        write_nodes_to_loro(doc, all_nodes)?;
+    } else {
+        write_delta_to_loro(doc, delta)?;
+    }
+    doc.commit_with(CommitOptions::new().origin(origin));
     Ok(())
 }
 
@@ -4374,6 +4633,130 @@ mod tests {
         );
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn delta_only_dispatch_recovers_from_wal_without_json_flush() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fsd-delta-wal-test-{nanos}"));
+        let board_id = "board-delta-wal";
+
+        {
+            let state = AppState::new(root.clone());
+            let (d1, changed1) = state
+                .dispatch_command_delta_only_async(
+                    board_id,
+                    BoardCommand::CreateShape {
+                        node: sample_node("n1", 10.0, 20.0),
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(changed1);
+            assert_eq!(d1.added.len(), 1);
+
+            let (d2, changed2) = state
+                .dispatch_command_delta_only_async(
+                    board_id,
+                    BoardCommand::CreateShape {
+                        node: sample_node("n2", 30.0, 40.0),
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(changed2);
+            assert_eq!(d2.added.len(), 1);
+
+            let (d3, changed3) = state
+                .dispatch_command_delta_only_async(
+                    board_id,
+                    BoardCommand::CommitTransform {
+                        transforms: vec![ShapeTransform {
+                            id: "n1".to_string(),
+                            x: 123.0,
+                            y: 456.0,
+                            width: 200.0,
+                            height: 150.0,
+                            rotation: 15.0,
+                        }],
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(changed3);
+            assert_eq!(d3.updated.len(), 1);
+
+            let (d4, changed4) = state
+                .dispatch_command_delta_only_async(
+                    board_id,
+                    BoardCommand::DeleteShapes {
+                        ids: vec!["n2".to_string()],
+                    },
+                )
+                .await
+                .unwrap();
+            assert!(changed4);
+            assert_eq!(d4.removed_ids, vec!["n2".to_string()]);
+            // Deliberately simulate crash: drop state WITHOUT flush_all_sync or schedule_persist!
+        }
+
+        let reloaded = AppState::new(root.clone());
+        let snapshot = reloaded.open_board_async(board_id).await.unwrap();
+        assert_eq!(snapshot.nodes.len(), 1);
+        assert_eq!(snapshot.nodes[0].id, "n1");
+        assert_eq!(snapshot.nodes[0].x, 123.0);
+        assert_eq!(snapshot.nodes[0].y, 456.0);
+        assert_eq!(snapshot.nodes[0].width, 200.0);
+        assert_eq!(snapshot.nodes[0].rotation, 15.0);
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn delta_loro_sync_matches_full_sync_and_beats_full_scan_on_500_nodes() {
+        let mut nodes: Vec<fsd_contract::ShapeNode> = (0..500)
+            .map(|i| sample_node(&format!("node-{i}"), i as f64 * 10.0, i as f64 * 5.0))
+            .collect();
+
+        let doc_full = LoroDoc::new();
+        write_nodes_to_loro(&doc_full, &nodes).unwrap();
+        doc_full.commit();
+
+        let doc_delta = LoroDoc::new();
+        write_nodes_to_loro(&doc_delta, &nodes).unwrap();
+        doc_delta.commit();
+
+        // Update 1 node out of 500
+        nodes[250].x = 9999.0;
+        nodes[250].y = 8888.0;
+        let delta = fsd_contract::BoardDelta {
+            added: Vec::new(),
+            updated: vec![nodes[250].clone()],
+            removed_ids: Vec::new(),
+        };
+
+        let t_full = std::time::Instant::now();
+        write_nodes_to_loro(&doc_full, &nodes).unwrap();
+        doc_full.commit();
+        let full_us = t_full.elapsed().as_micros();
+
+        let t_delta = std::time::Instant::now();
+        write_delta_to_loro(&doc_delta, &delta).unwrap();
+        doc_delta.commit();
+        let delta_us = t_delta.elapsed().as_micros();
+
+        let mut full_nodes = read_nodes_from_loro_doc(&doc_full);
+        let mut delta_nodes = read_nodes_from_loro_doc(&doc_delta);
+        full_nodes.sort_by(|a, b| a.id.cmp(&b.id));
+        delta_nodes.sort_by(|a, b| a.id.cmp(&b.id));
+        assert_eq!(full_nodes, delta_nodes);
+        assert!(
+            delta_us * 5 < full_us.max(1),
+            "expected delta Loro sync ({delta_us}us) to be >5x faster than full 500-node scan ({full_us}us)"
+        );
     }
 }
 

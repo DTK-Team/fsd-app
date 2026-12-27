@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { normalizeHexColor } from "../src/lib/format.ts";
 import {
   buildTransformCommand,

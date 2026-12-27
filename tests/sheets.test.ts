@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { BoardDelta } from "@drawteam/contract";
+import type { BoardDelta } from "@fsd/contract";
 import { MockAdapter } from "../src/adapters/mockAdapter";
 import { createNode } from "../src/lib/canvas/defaults";
 import {

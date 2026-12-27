@@ -1,5 +1,5 @@
 import { computed, shallowRef } from "vue";
-import type { ShapeNode, ShapeTransform } from "@drawteam/contract";
+import type { ShapeNode, ShapeTransform } from "@fsd/contract";
 import {
   bendHandle,
   endPoints,

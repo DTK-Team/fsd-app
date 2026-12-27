@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Check, FileText, Loader2, X } from "lucide-vue-next";
-import type { BoardAccessRole } from "@drawteam/contract";
+import type { BoardAccessRole } from "@fsd/contract";
 import type { RoomPeerPresence } from "../../adapters/backendAdapter";
 import PeerRoleMenu from "../workspace/PeerRoleMenu.vue";
 

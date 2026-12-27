@@ -10,7 +10,7 @@ import type {
   OpenFsdResult,
   StorageWarning,
   StorageWarningKind,
-} from "@drawteam/contract";
+} from "@fsd/contract";
 import type {
   BackendAdapter,
   BoardDeltaListener,
@@ -106,6 +106,10 @@ export class TauriAdapter implements BackendAdapter {
 
   async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
     return getTauriInvoke()<BoardSnapshot>("dispatch_command", { boardId, command });
+  }
+
+  async dispatchCommandDelta(boardId: string, command: BoardCommand): Promise<BoardDelta> {
+    return getTauriInvoke()<BoardDelta>("dispatch_command_delta", { boardId, command });
   }
 
   async subscribeDelta(boardId: string, listener: BoardDeltaListener): Promise<Unsubscribe> {

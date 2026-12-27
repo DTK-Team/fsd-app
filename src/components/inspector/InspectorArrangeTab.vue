@@ -9,7 +9,7 @@ import {
   FlipVertical2,
   RotateCcw,
 } from "lucide-vue-next";
-import type { ShapeNode, ShapeStylePatch } from "@drawteam/contract";
+import type { ShapeNode, ShapeStylePatch } from "@fsd/contract";
 import type { ZOrderOp } from "../../lib/canvas/zorder";
 import {
   MIN_SHAPE_DIMENSION,

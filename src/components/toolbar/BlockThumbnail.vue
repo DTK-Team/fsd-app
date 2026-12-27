@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import type { ShapeKind, ShapeStyle } from "@drawteam/contract";
+import type { ShapeKind, ShapeStyle } from "@fsd/contract";
 import { blockSize, buildBlockNodes } from "../../lib/canvas/blocks/build";
 import type { BlockPart, BlockPreset } from "../../lib/canvas/blocks/parts";
 import {

@@ -1,4 +1,4 @@
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 
 export type ZOrderOp = "forward" | "backward" | "front" | "back";
 

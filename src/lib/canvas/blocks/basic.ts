@@ -1,6 +1,6 @@
 import { NODE_COLORS as C } from "../tokens";
 import { DEFAULT_SIZE } from "../defaults";
-import type { ShapeKind } from "@drawteam/contract";
+import type { ShapeKind } from "@fsd/contract";
 import {
   box,
   button,
@@ -125,7 +125,7 @@ export const TEXT_BLOCKS = [
     muted(14, 10, 200, "main.ts"),
     icon(290, 9, "copy", 16, C.textMuted),
     hline(0, 34, 320, C.divider),
-    label(14, 46, 292, 'const ten = "DrawTeam";\nfunction chao() {\n  return ten;\n}', {
+    label(14, 46, 292, 'const ten = "FSD";\nfunction chao() {\n  return ten;\n}', {
       fontFamily: "Consolas, monospace",
       fontSize: 13,
     }),

@@ -1,4 +1,4 @@
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import type { Shift } from "./connector";
 import type { Bounds } from "./frame";
 import { boundsOf, contains } from "./hierarchy";

@@ -505,7 +505,7 @@ onBeforeUnmount(() => {
       <span
         class="hidden truncate text-[11.5px] font-medium tracking-[-0.01em] text-[var(--text-secondary)]/75 sm:inline"
       >
-        DrawTeam FSD
+        FSD
       </span>
     </div>
 

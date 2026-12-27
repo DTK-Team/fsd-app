@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { shallowRef } from "vue";
-import type { BoardCommand, ShapeNode } from "@drawteam/contract";
+import type { BoardCommand, ShapeNode } from "@fsd/contract";
 import { useClipboard } from "../src/composables/useClipboard";
 import { createNode } from "../src/lib/canvas/defaults";
 import { buildHierarchy, unitOf } from "../src/lib/canvas/hierarchy";

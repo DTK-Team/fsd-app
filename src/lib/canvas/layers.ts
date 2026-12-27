@@ -1,4 +1,4 @@
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { ICON_FONT_FAMILY } from "./blocks/icons";
 import type { BlockPreset } from "./blocks/parts";
 import { isConnector, readConnector } from "./connector";

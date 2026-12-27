@@ -1,6 +1,6 @@
 import { shallowRef, watch } from "vue";
 import type Konva from "konva";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { isConnector } from "../lib/canvas/connector";
 import { canEditText, readField, resolveTextEdit, TEXT_FIELD_NAME } from "../lib/canvas/textEdit";
 import { NODE_COLORS } from "../lib/canvas/tokens";

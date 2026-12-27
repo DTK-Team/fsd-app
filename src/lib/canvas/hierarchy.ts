@@ -1,4 +1,4 @@
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { isConnector } from "./connector";
 import { nodeBounds, type Bounds } from "./frame";
 import { bodyOf, freedomOf, parentRefOf, refOf, withParent } from "./membership";

@@ -1,4 +1,4 @@
-import type { ShapeKind, ShapeStyle } from "@drawteam/contract";
+import type { ShapeKind, ShapeStyle } from "@fsd/contract";
 import type { ConnectorCap, ConnectorRoute, Via } from "../connector";
 import { ELLIPSE_RADIUS, NODE_COLORS } from "../tokens";
 import { ICON_FONT_FAMILY, ICONS, type IconName } from "./icons";

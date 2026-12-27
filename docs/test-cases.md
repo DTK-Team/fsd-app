@@ -1,4 +1,4 @@
-# Bộ Test Case MVP v1 — DrawTeam (FSD)
+# Bộ Test Case MVP v1 — FSD
 
 Tài liệu chuẩn hóa **37 kịch bản kiểm thử (`TC-01` → `TC-37`)** cho toàn bộ MVP v1, chia theo 3 Sprint (`DRA-25`, `DRA-27`, `DRA-23`) và ánh xạ tới `AC-01` → `AC-07`, `FR-01` → `FR-10`, phạm vi 7 khối v1 (`frame`, `rect`, `text`, `button`, `input`, `image`, `navbar`).
 

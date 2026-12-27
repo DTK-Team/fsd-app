@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AlertTriangle, Check, Copy, Terminal, X } from "lucide-vue-next";
-import type { BoardMeta } from "@drawteam/contract";
+import type { BoardMeta } from "@fsd/contract";
 import type { BackendAdapter, McpServerInfo } from "../../adapters/backendAdapter";
 
 type ClientTabId = "claude-desktop" | "claude-code" | "cursor" | "antigravity" | "generic";
@@ -115,10 +115,10 @@ const effectiveDataRoot = computed(
   () =>
     serverInfo.value?.dataRoot ||
     (effectivePlatform.value === "windows"
-      ? "%APPDATA%\\com.drawteam.fsd"
+      ? "%APPDATA%\\com.fsd.app"
       : effectivePlatform.value === "linux"
-        ? "~/.local/share/com.drawteam.fsd"
-        : "~/Library/Application Support/com.drawteam.fsd")
+        ? "~/.local/share/com.fsd.app"
+        : "~/Library/Application Support/com.fsd.app")
 );
 
 const cliArgs = computed<string[]>(() => {

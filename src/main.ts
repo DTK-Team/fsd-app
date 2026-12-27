@@ -1,10 +1,9 @@
 import { createApp } from "vue";
-import VueKonva from "vue-konva";
 import "./styles/tokens.css";
 import App from "./App.vue";
 import { ICON_FONT_FAMILY, ICONS } from "./lib/canvas/blocks/icons";
 
-const mountApp = () => createApp(App).use(VueKonva).mount("#app");
+const mountApp = () => createApp(App).mount("#app");
 
 // Konva đo chữ một lần lúc tạo khối nên font icon phải sẵn sàng trước khi mở board.
 document.fonts

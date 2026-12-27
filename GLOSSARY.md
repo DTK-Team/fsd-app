@@ -1,4 +1,4 @@
-# DrawTeam (FSD)
+# FSD
 
 A local-first & P2P collaborative wireframe desktop application built with Tauri, Vue 3, Konva, Rust, and `loro` CRDT.
 

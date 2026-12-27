@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { computed, shallowRef } from "vue";
-import type { BoardCommand, ShapeNode } from "@drawteam/contract";
+import type { BoardCommand, ShapeNode } from "@fsd/contract";
 import { useConnectors } from "../src/composables/useConnectors";
 import { buildBlockNodes } from "../src/lib/canvas/blocks/build";
 import { endPoints, readConnector } from "../src/lib/canvas/connector";

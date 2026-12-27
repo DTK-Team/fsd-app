@@ -4,7 +4,7 @@ import Konva from "konva";
 import type { Context } from "konva/lib/Context";
 import type { Shape } from "konva/lib/Shape";
 import type { VueKonvaRef } from "vue-konva";
-import type { ShadowDirection, ShapeNode } from "@drawteam/contract";
+import type { ShadowDirection, ShapeNode } from "@fsd/contract";
 import {
   CANVAS_COLORS,
   ELLIPSE_RADIUS,

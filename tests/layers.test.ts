@@ -1,7 +1,7 @@
 import { layerPreview } from "../src/lib/canvas/layers";
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { ShapeKind, ShapeNode } from "@drawteam/contract";
+import type { ShapeKind, ShapeNode } from "@fsd/contract";
 import { buildBlockNodes } from "../src/lib/canvas/blocks/build";
 import { createNode } from "../src/lib/canvas/defaults";
 import {

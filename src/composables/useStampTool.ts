@@ -1,6 +1,6 @@
 import { computed, shallowRef, watch, type Ref } from "vue";
 import type Konva from "konva";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { buildBlockNodes } from "../lib/canvas/blocks/build";
 import type { BlockPreset } from "../lib/canvas/blocks/parts";
 import {
