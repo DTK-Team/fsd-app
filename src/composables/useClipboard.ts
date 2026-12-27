@@ -118,7 +118,7 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
     function copyMembership(node: ShapeNode): string | null {
       const group = groupOf(node);
       const ref = refs.get(group ?? node.id) ?? makeId();
-      let parent = parentRefOf(node);
+      const parent = parentRefOf(node);
       // Khối ngoài cùng của phần được dán chuyển sang frame nhận; khối con của bản sao thì giữ nguyên.
       if (into !== undefined && !(parent && refs.has(parent)) && !isInsideCopiedFrame(node)) {
         return group ? withGroup(node, ref, into) : membershipOf(ref, into);
