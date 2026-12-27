@@ -3,6 +3,9 @@ import { computed, ref, type Component } from "vue";
 import { Grid3x3, History, Layers, SlidersHorizontal } from "lucide-vue-next";
 import type { BoardMeta } from "@drawteam/contract";
 import { formatDateTime } from "../../lib/format";
+import { useLocale } from "../../composables/useLocale";
+
+const { t } = useLocale();
 
 export type SidebarTab = "properties" | "layers" | "history";
 
@@ -28,11 +31,16 @@ const currentTab = computed<SidebarTab>({
   },
 });
 
-const TABS: { key: SidebarTab; label: string; title?: string; icon: Component }[] = [
-  { key: "properties", label: "Properties", icon: SlidersHorizontal },
-  { key: "layers", label: "Layers", icon: Layers },
-  { key: "history", label: "History", title: "Lịch sử phiên bản (Snapshot)", icon: History },
-];
+const TABS = computed<{ key: SidebarTab; label: string; title?: string; icon: Component }[]>(() => [
+  { key: "properties", label: t("sidebar.properties"), icon: SlidersHorizontal },
+  { key: "layers", label: t("sidebar.layers"), icon: Layers },
+  {
+    key: "history",
+    label: t("sidebar.history"),
+    title: t("sidebar.historyTitle"),
+    icon: History,
+  },
+]);
 </script>
 
 <template>
@@ -78,11 +86,11 @@ const TABS: { key: SidebarTab; label: string; title?: string; icon: Component }[
           <p
             class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase"
           >
-            Thông tin Board
+            {{ t("sidebar.boardInfo") }}
           </p>
           <p class="text-sm font-semibold">{{ board.title }}</p>
           <p class="text-xs text-[var(--text-secondary)]">
-            Cập nhật: {{ formatDateTime(board.updatedAt) }}
+            {{ t("sidebar.updated") }}: {{ formatDateTime(board.updatedAt) }}
           </p>
         </div>
 
@@ -90,14 +98,14 @@ const TABS: { key: SidebarTab; label: string; title?: string; icon: Component }[
           <p
             class="mb-2 text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase"
           >
-            Hiển thị Canvas
+            {{ t("sidebar.canvasDisplay") }}
           </p>
           <div
             class="flex items-center justify-between rounded-lg bg-[var(--bg-surface)] px-3 py-2"
           >
             <span class="inline-flex items-center gap-2 text-xs font-medium">
               <Grid3x3 class="h-4 w-4 text-[var(--text-secondary)]" />
-              Grid
+              {{ t("sidebar.grid") }}
             </span>
             <button
               type="button"

@@ -19,6 +19,9 @@ import {
 import { COLOR_DEBOUNCE_MS, normalizeHexColor, toColorPickerHex } from "../../lib/format";
 import FlatSelect, { type FlatSelectOption } from "../ui/FlatSelect.vue";
 import NumericStepper from "../ui/NumericStepper.vue";
+import { useLocale } from "../../composables/useLocale";
+
+const { t } = useLocale();
 
 const props = defineProps<{
   nodes: ShapeNode[];
@@ -99,7 +102,14 @@ const colorDraft = ref("");
 const textBgDraft = ref("");
 const textBorderDraft = ref("");
 const textError = ref<string | null>(null);
+const colorError = ref<{ field: "color" | "textBg" | "textBorder"; message: string } | null>(null);
 const isComposing = ref(false);
+
+function clearColorError(field?: "color" | "textBg" | "textBorder") {
+  if (!field || colorError.value?.field === field) {
+    colorError.value = null;
+  }
+}
 
 type TextFocusField = "text" | "fontSize" | "color" | "textBg" | "textBorder";
 const focused = ref<TextFocusField | null>(null);
@@ -163,6 +173,8 @@ watch(selectedNodeIdsKey, (next, prev) => {
   if (prev && next !== prev) {
     pendingTextValue = null;
     clearPendingTextTimer();
+    colorError.value = null;
+    textError.value = null;
   }
 });
 
@@ -187,10 +199,13 @@ onBeforeUnmount(() => {
   flushPendingText();
 });
 
-function handleTextInput(e: Event) {
-  const value = (e.target as HTMLTextAreaElement).value;
+function applyTextValue(el: HTMLTextAreaElement, raw: string, immediate: boolean) {
+  let value = raw;
+  if (value.length > MAX_TEXT_LENGTH) {
+    value = value.slice(0, MAX_TEXT_LENGTH);
+    el.value = value;
+  }
   textDraft.value = value;
-  if (isComposing.value || props.disabled) return;
   const err = validateTextContent(value);
   if (err) {
     textError.value = err;
@@ -199,7 +214,22 @@ function handleTextInput(e: Event) {
     return;
   }
   textError.value = null;
-  scheduleTextEmit(value);
+  if (immediate) {
+    pendingTextValue = value;
+    flushPendingText();
+  } else {
+    scheduleTextEmit(value);
+  }
+}
+
+function handleTextInput(e: Event) {
+  const el = e.target as HTMLTextAreaElement;
+  if (isComposing.value) {
+    textDraft.value = el.value;
+    return;
+  }
+  if (props.disabled) return;
+  applyTextValue(el, el.value, false);
 }
 
 function handleTextBlur() {
@@ -210,18 +240,8 @@ function handleTextBlur() {
 function handleCompositionEnd(e: CompositionEvent) {
   isComposing.value = false;
   if (props.disabled) return;
-  const value = (e.target as HTMLTextAreaElement).value;
-  textDraft.value = value;
-  const err = validateTextContent(value);
-  if (err) {
-    textError.value = err;
-    pendingTextValue = null;
-    clearPendingTextTimer();
-    return;
-  }
-  textError.value = null;
-  pendingTextValue = value;
-  flushPendingText();
+  const el = e.target as HTMLTextAreaElement;
+  applyTextValue(el, el.value, true);
 }
 
 function handleFontFamily(value: string) {
@@ -258,20 +278,25 @@ function handleColorPicker(e: Event) {
   const value = (e.target as HTMLInputElement).value.toUpperCase();
   colorDraft.value = value;
   textError.value = null;
+  clearColorError("color");
   emitDebouncedColor({ color: value });
 }
 
 function commitColorHex() {
   focused.value = null;
   if (props.disabled) return;
-  if (colorDraft.value.trim() === "" && sharedColor.value.mixed) return;
+  if (colorDraft.value.trim() === "" && sharedColor.value.mixed) {
+    clearColorError("color");
+    return;
+  }
   const hex = normalizeHexColor(colorDraft.value);
   if (!hex) {
-    textError.value = "Invalid font color hex (e.g. #09090B).";
+    colorError.value = { field: "color", message: t("props.invalidHex") };
     syncFromNodes();
     return;
   }
   textError.value = null;
+  clearColorError("color");
   colorDraft.value = hex;
   emit("update-style", { color: hex });
 }
@@ -279,6 +304,7 @@ function commitColorHex() {
 function toggleTextBg() {
   if (props.disabled) return;
   textError.value = null;
+  clearColorError("textBg");
   if (hasTextBg.value) {
     textBgDraft.value = "";
     emit("update-style", { textBgColor: null });
@@ -294,6 +320,7 @@ function handleTextBgPicker(e: Event) {
   const value = (e.target as HTMLInputElement).value.toUpperCase();
   textBgDraft.value = value;
   textError.value = null;
+  clearColorError("textBg");
   emitDebouncedColor({ textBgColor: value });
 }
 
@@ -302,17 +329,19 @@ function commitTextBgHex() {
   if (props.disabled) return;
   const trimmed = textBgDraft.value.trim();
   if (!trimmed) {
+    clearColorError("textBg");
     if (sharedTextBg.value.mixed) return;
     emit("update-style", { textBgColor: null });
     return;
   }
   const hex = normalizeHexColor(trimmed);
   if (!hex) {
-    textError.value = "Invalid background color hex (e.g. #FEF8E5).";
+    colorError.value = { field: "textBg", message: t("props.invalidHex") };
     syncFromNodes();
     return;
   }
   textError.value = null;
+  clearColorError("textBg");
   textBgDraft.value = hex;
   emit("update-style", { textBgColor: hex });
 }
@@ -320,6 +349,7 @@ function commitTextBgHex() {
 function toggleTextBorder() {
   if (props.disabled) return;
   textError.value = null;
+  clearColorError("textBorder");
   if (hasTextBorder.value) {
     textBorderDraft.value = "";
     emit("update-style", { textBorderColor: null });
@@ -335,6 +365,7 @@ function handleTextBorderPicker(e: Event) {
   const value = (e.target as HTMLInputElement).value.toUpperCase();
   textBorderDraft.value = value;
   textError.value = null;
+  clearColorError("textBorder");
   emitDebouncedColor({ textBorderColor: value });
 }
 
@@ -343,17 +374,19 @@ function commitTextBorderHex() {
   if (props.disabled) return;
   const trimmed = textBorderDraft.value.trim();
   if (!trimmed) {
+    clearColorError("textBorder");
     if (sharedTextBorder.value.mixed) return;
     emit("update-style", { textBorderColor: null });
     return;
   }
   const hex = normalizeHexColor(trimmed);
   if (!hex) {
-    textError.value = "Invalid border color hex (e.g. #2563EB).";
+    colorError.value = { field: "textBorder", message: t("props.invalidHex") };
     syncFromNodes();
     return;
   }
   textError.value = null;
+  clearColorError("textBorder");
   textBorderDraft.value = hex;
   emit("update-style", { textBorderColor: hex });
 }
@@ -364,14 +397,16 @@ function commitTextBorderHex() {
     v-if="textNodes.length === 0"
     class="px-4 py-8 text-center text-[11px] leading-relaxed text-[var(--text-secondary)]"
   >
-    The selected element has no text properties.
+    {{ t("props.noText") }}
   </div>
 
   <div v-else class="divide-y divide-[var(--border-default)]">
     <!-- Content -->
     <section class="space-y-2 px-3.5 py-3">
       <div class="flex items-center justify-between">
-        <span class="text-[11px] font-medium text-[var(--text-secondary)]">Content</span>
+        <span class="text-[11px] font-medium text-[var(--text-secondary)]">{{
+          t("props.content")
+        }}</span>
         <span class="text-[10px] text-[var(--text-secondary)] tabular-nums">
           {{ textDraft.length }}/{{ MAX_TEXT_LENGTH }}
         </span>
@@ -379,8 +414,9 @@ function commitTextBorderHex() {
       <textarea
         :value="textDraft"
         rows="2"
+        :maxlength="isComposing ? undefined : MAX_TEXT_LENGTH"
         :disabled="disabled"
-        :placeholder="sharedText.mixed ? 'Mixed' : 'Enter text...'"
+        :placeholder="sharedText.mixed ? 'Mixed' : t('props.contentPlaceholder')"
         class="w-full resize-none rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-xs outline-none transition hover:border-[var(--border-strong)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-app)] disabled:cursor-not-allowed disabled:opacity-55"
         @focus="focused = 'text'"
         @blur="handleTextBlur"
@@ -395,7 +431,9 @@ function commitTextBorderHex() {
 
     <!-- Typography -->
     <section class="space-y-2.5 px-3.5 py-3">
-      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Typography</span>
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">{{
+        t("props.typography")
+      }}</span>
 
       <div class="grid grid-cols-3 gap-1.5">
         <div class="col-span-2">
@@ -601,13 +639,20 @@ function commitTextBorderHex() {
 
     <!-- Colors -->
     <section class="space-y-2.5 px-3.5 py-3">
-      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Colors</span>
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">{{
+        t("props.colors")
+      }}</span>
 
       <!-- Font Color -->
       <div class="grid grid-cols-2 items-center gap-1.5">
-        <span class="text-[11px] text-[var(--text-primary)]">Font Color</span>
+        <span class="text-[11px] text-[var(--text-primary)]">{{ t("props.fontColor") }}</span>
         <div
-          class="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          class="flex h-7 items-center gap-1.5 rounded-md border bg-[var(--bg-surface)] px-2 transition focus-within:bg-[var(--bg-app)]"
+          :class="
+            colorError?.field === 'color'
+              ? 'border-[var(--danger)] ring-1 ring-[var(--danger)]/20'
+              : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)]'
+          "
         >
           <label
             class="relative h-4 w-4 shrink-0 cursor-pointer rounded-[4px] border border-black/15"
@@ -626,8 +671,10 @@ function commitTextBorderHex() {
             type="text"
             :disabled="disabled"
             :placeholder="sharedColor.mixed ? 'Mixed' : '#09090B'"
+            :aria-invalid="colorError?.field === 'color'"
             class="w-full min-w-0 bg-transparent font-mono text-[11px] outline-none disabled:cursor-not-allowed"
             @focus="focused = 'color'"
+            @input="clearColorError('color')"
             @blur="commitColorHex"
             @keydown.enter="commitColorHex"
           />
@@ -638,7 +685,7 @@ function commitTextBorderHex() {
       <div class="space-y-2 pt-0.5">
         <div class="grid grid-cols-2 gap-3">
           <div class="flex items-center justify-between gap-1.5">
-            <span class="text-[11px] text-[var(--text-secondary)]">Background</span>
+            <span class="text-[11px] text-[var(--text-secondary)]">{{ t("props.textBg") }}</span>
             <button
               type="button"
               role="switch"
@@ -657,7 +704,9 @@ function commitTextBorderHex() {
           </div>
 
           <div class="flex items-center justify-between gap-1.5">
-            <span class="text-[11px] text-[var(--text-secondary)]">Border</span>
+            <span class="text-[11px] text-[var(--text-secondary)]">{{
+              t("props.textBorder")
+            }}</span>
             <button
               type="button"
               role="switch"
@@ -678,8 +727,13 @@ function commitTextBorderHex() {
 
         <div class="grid grid-cols-2 gap-1.5">
           <div
-            class="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
-            :class="disabled || (!hasTextBg && !sharedTextBg.mixed) ? 'opacity-55' : ''"
+            class="flex h-7 items-center gap-1.5 rounded-md border bg-[var(--bg-surface)] px-2 transition focus-within:bg-[var(--bg-app)]"
+            :class="[
+              colorError?.field === 'textBg'
+                ? 'border-[var(--danger)] ring-1 ring-[var(--danger)]/20'
+                : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)]',
+              disabled || (!hasTextBg && !sharedTextBg.mixed) ? 'opacity-55' : '',
+            ]"
           >
             <label
               class="relative h-4 w-4 shrink-0 cursor-pointer rounded-[4px] border border-black/15"
@@ -698,16 +752,23 @@ function commitTextBorderHex() {
               type="text"
               :disabled="disabled"
               :placeholder="sharedTextBg.mixed ? 'Mixed' : '#FEF8E5'"
+              :aria-invalid="colorError?.field === 'textBg'"
               class="w-full min-w-0 bg-transparent font-mono text-[11px] outline-none disabled:cursor-not-allowed"
               @focus="focused = 'textBg'"
+              @input="clearColorError('textBg')"
               @blur="commitTextBgHex"
               @keydown.enter="commitTextBgHex"
             />
           </div>
 
           <div
-            class="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
-            :class="disabled || (!hasTextBorder && !sharedTextBorder.mixed) ? 'opacity-55' : ''"
+            class="flex h-7 items-center gap-1.5 rounded-md border bg-[var(--bg-surface)] px-2 transition focus-within:bg-[var(--bg-app)]"
+            :class="[
+              colorError?.field === 'textBorder'
+                ? 'border-[var(--danger)] ring-1 ring-[var(--danger)]/20'
+                : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)]',
+              disabled || (!hasTextBorder && !sharedTextBorder.mixed) ? 'opacity-55' : '',
+            ]"
           >
             <label
               class="relative h-4 w-4 shrink-0 cursor-pointer rounded-[4px] border border-black/15"
@@ -726,14 +787,20 @@ function commitTextBorderHex() {
               type="text"
               :disabled="disabled"
               :placeholder="sharedTextBorder.mixed ? 'Mixed' : '#2563EB'"
+              :aria-invalid="colorError?.field === 'textBorder'"
               class="w-full min-w-0 bg-transparent font-mono text-[11px] outline-none disabled:cursor-not-allowed"
               @focus="focused = 'textBorder'"
+              @input="clearColorError('textBorder')"
               @blur="commitTextBorderHex"
               @keydown.enter="commitTextBorderHex"
             />
           </div>
         </div>
       </div>
+
+      <p v-if="colorError" role="alert" class="text-[11px] text-[var(--danger)]">
+        {{ colorError.message }}
+      </p>
     </section>
   </div>
 </template>

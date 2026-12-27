@@ -99,13 +99,17 @@ fn is_same_target_file(
     }
 }
 
+fn strip_fsd_suffix(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".fsd") {
+        trimmed[..trimmed.len() - 4].trim()
+    } else {
+        trimmed
+    }
+}
+
 fn title_from_fsd_path(path: &Path) -> Option<String> {
-    let raw = path.file_name()?.to_str()?.trim();
-    let base = raw
-        .strip_suffix(".fsd")
-        .or_else(|| raw.strip_suffix(".FSD"))
-        .unwrap_or(raw)
-        .trim();
+    let base = strip_fsd_suffix(path.file_name()?.to_str()?);
     if base.is_empty() {
         None
     } else {
@@ -582,6 +586,11 @@ impl AppState {
 
         // Đồng bộ trước nếu người dùng vừa đổi tên file trong Finder.
         let _ = self.reconcile_linked_fsd_path(board_id).await;
+
+        {
+            let guard = self.boards.read().await;
+            ensure_unique_board_title(&guard, board_id, &base_title)?;
+        }
 
         let prev_entry = self.linked_paths.read().await.get(board_id).cloned();
         let renamed_file: Option<(PathBuf, PathBuf, Option<FileIdentity>)> =
@@ -1109,6 +1118,7 @@ impl AppState {
             .boards
             .try_write()
             .map_err(|_| "Board state đang bận".to_string())?;
+        ensure_unique_board_title(&guard, board_id, &base_title)?;
         let record = self.ensure_board_record_mut(&mut guard, board_id)?;
         if record.meta.title == base_title {
             return Ok(record.meta.clone());
@@ -1684,17 +1694,57 @@ fn validate_board_id(board_id: &str) -> Result<(), String> {
     Ok(())
 }
 
+const MAX_BOARD_TITLE_LENGTH: usize = 100;
+const FORBIDDEN_FILENAME_CHARS: &[char] = &['\\', '/', ':', '*', '?', '"', '<', '>', '|'];
+const WINDOWS_RESERVED_NAMES: &[&str] = &[
+    "CON", "PRN", "AUX", "NUL", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8",
+    "COM9", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
+];
+
+fn is_windows_reserved_name(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or(name);
+    WINDOWS_RESERVED_NAMES
+        .iter()
+        .any(|reserved| stem.eq_ignore_ascii_case(reserved))
+}
+
 fn normalize_board_title(raw: &str) -> Result<String, String> {
-    let trimmed = raw.trim();
-    let base_title = trimmed
-        .strip_suffix(".fsd")
-        .or_else(|| trimmed.strip_suffix(".FSD"))
-        .unwrap_or(trimmed)
-        .trim();
+    let base_title = strip_fsd_suffix(raw);
     if base_title.is_empty() {
-        return Err("Tên board không được để trống".to_string());
+        return Err("Tên file không được để trống.".to_string());
+    }
+    if base_title.chars().count() > MAX_BOARD_TITLE_LENGTH {
+        return Err("Tên file không được vượt quá 100 ký tự.".to_string());
+    }
+    if base_title == "."
+        || base_title == ".."
+        || base_title.ends_with('.')
+        || base_title
+            .chars()
+            .any(|ch| ch.is_control() || FORBIDDEN_FILENAME_CHARS.contains(&ch))
+        || is_windows_reserved_name(base_title)
+    {
+        return Err("Tên file không được chứa ký tự đặc biệt.".to_string());
     }
     Ok(base_title.to_string())
+}
+
+fn ensure_unique_board_title(
+    boards: &HashMap<String, StoredBoardRecord>,
+    board_id: &str,
+    base_title: &str,
+) -> Result<(), String> {
+    let candidate = base_title.to_lowercase();
+    for (id, record) in boards {
+        if id == board_id {
+            continue;
+        }
+        let existing = strip_fsd_suffix(&record.meta.title).to_lowercase();
+        if existing == candidate {
+            return Err(format!("Tên file \"{base_title}.fsd\" đã tồn tại."));
+        }
+    }
+    Ok(())
 }
 
 fn write_file_atomic(path: &Path, content: &str) -> Result<(), String> {
@@ -3268,6 +3318,37 @@ mod tests {
         let disk_raw = fs::read_to_string(board_dir.join("manifest.json")).expect("read manifest");
         let disk_meta: BoardMeta = serde_json::from_str(&disk_raw).expect("parse manifest");
         assert_eq!(disk_meta.title, "Checkout Flow");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn rename_board_sync_rejects_special_chars_and_duplicate_titles() {
+        let root = std::env::temp_dir().join("fsd-test-rename-validation");
+        let _ = fs::remove_dir_all(&root);
+
+        let state = AppState::new(root.clone());
+        state.open_board_sync("b1").expect("open b1");
+        state.open_board_sync("b2").expect("open b2");
+        state
+            .rename_board_sync("b1", "Trang chủ")
+            .expect("rename b1");
+
+        assert!(state.rename_board_sync("b2", "Bad/Name").is_err());
+        assert!(state.rename_board_sync("b2", "Bad*Name?").is_err());
+        assert!(state.rename_board_sync("b2", "CON").is_err());
+        assert!(state.rename_board_sync("b2", "Trailing.").is_err());
+        assert!(state.rename_board_sync("b2", &"a".repeat(101)).is_err());
+
+        let dup_err = state
+            .rename_board_sync("b2", "trang chủ.fsd")
+            .expect_err("duplicate title must be rejected");
+        assert!(dup_err.contains("đã tồn tại"), "unexpected err: {dup_err}");
+
+        let ok = state
+            .rename_board_sync("b2", "Trang đăng nhập (v2)")
+            .expect("valid rename should succeed");
+        assert_eq!(ok.title, "Trang đăng nhập (v2)");
 
         let _ = fs::remove_dir_all(&root);
     }

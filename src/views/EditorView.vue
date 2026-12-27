@@ -18,6 +18,7 @@ import {
   resolveAccessRoleLabel,
   setSavedFsdPath,
 } from "../lib/fsdArchiveUi";
+import { validateBoardName } from "../lib/home/boardValidation";
 import { notify } from "../lib/notify";
 import {
   createSheetView,
@@ -38,6 +39,8 @@ import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
 import SnapshotsPanel from "../components/inspector/SnapshotsPanel.vue";
 import ShareBoardModal from "../components/dialogs/ShareBoardModal.vue";
 import MergeDiffModal from "../components/dialogs/MergeDiffModal.vue";
+import ExportModal from "../components/dialogs/ExportModal.vue";
+import { usePngExport } from "../composables/usePngExport";
 
 const props = defineProps<{
   adapter: BackendAdapter;
@@ -418,9 +421,21 @@ async function handleRenameBoard(nextTitle: string): Promise<void> {
     return;
   }
   const cleanTitle = stripFsdExtension(nextTitle);
-  if (!cleanTitle) return;
   const boardId = activeBoardId.value;
-  if (stripFsdExtension(activeBoardTitle.value) === cleanTitle) return;
+  if (cleanTitle && stripFsdExtension(activeBoardTitle.value) === cleanTitle) return;
+
+  const existingBoards = await props.adapter.listBoards().catch((err: unknown) => {
+    console.error("Không thể tải danh sách tệp:", err);
+    return [];
+  });
+  const validationError = validateBoardName(
+    cleanTitle,
+    existingBoards.filter((b) => b.id !== boardId).map((b) => b.title)
+  );
+  if (validationError) {
+    notify.error("Không thể đổi tên tệp", { description: validationError });
+    return;
+  }
 
   if (!props.adapter.renameBoard) {
     applyBoardTitle(boardId, cleanTitle);
@@ -837,10 +852,18 @@ function handlePointerMove(e: PointerEvent): void {
   }
 }
 
-function handleExport() {
-  // TODO(DRA-19): kết nối hộp thoại xuất PDF / PNG.
-  notify.info("Xuất PNG / PDF sắp ra mắt", { id: "export-soon" });
-}
+const {
+  showExportModal,
+  exportingPng,
+  exportPngError,
+  openExportModal: handleExport,
+  closeExportModal,
+  clearExportError,
+  runExportPng: handleExportPng,
+} = usePngExport({
+  adapter: props.adapter,
+  getStageApi: () => canvas.value,
+});
 
 function onKeyDown(e: KeyboardEvent) {
   const isMod = e.ctrlKey || e.metaKey;
@@ -1565,6 +1588,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
             @select="canvas.selectLayer"
             @set-flags="canvas.setLayerFlags"
             @move="canvas.moveLayer"
+            @rename="canvas.renameLayer"
           />
         </template>
         <template #snapshots-compact>
@@ -1629,6 +1653,18 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
       @stop-sharing="handleStopSharing"
       @copied="notify.success('Đã sao chép liên kết phòng', { id: 'copy-invite' })"
       @clear-error="shareError = null"
+    />
+
+    <ExportModal
+      :open="showExportModal"
+      :board-title="activeBoardTitle"
+      :nodes="canvas?.nodes ?? []"
+      :selected-ids="selectedIds"
+      :exporting="exportingPng"
+      :error="exportPngError"
+      @close="closeExportModal"
+      @export="handleExportPng"
+      @clear-error="clearExportError"
     />
 
     <MergeDiffModal

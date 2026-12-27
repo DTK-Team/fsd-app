@@ -6,6 +6,7 @@ import type {
   BoardSnapshot,
   ConflictResolutionEntry,
   EphemeralPayload,
+  ExportPngFile,
   NodeConflict,
   OpenFsdResult,
   StorageWarning,
@@ -100,6 +101,10 @@ export interface BackendAdapter {
   pickOpenFsdPath?(): Promise<string | null>;
   exportFsdArchive?(boardId: string, destPath: string): Promise<void>;
   openFsdArchive?(archivePath: string): Promise<OpenFsdResult>;
+  pickSavePngPath?(defaultName: string, dialogTitle?: string): Promise<string | null>;
+  pickExportFolder?(dialogTitle?: string): Promise<string | null>;
+  savePngFile?(destPath: string, bytes: number[]): Promise<string>;
+  savePngBatch?(folderPath: string, files: ExportPngFile[]): Promise<string[]>;
   saveBoardSnapshot?(boardId: string): Promise<void>;
   createRoomInvite?(boardId: string, displayName?: string, tabs?: RoomTabMeta[]): Promise<string>;
   joinRoom?(

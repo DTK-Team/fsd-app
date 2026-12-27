@@ -10,6 +10,10 @@ import { useTextEditor } from "../../composables/useTextEditor";
 import { useSelection } from "../../composables/useSelection";
 import { useViewport } from "../../composables/useViewport";
 import { useTheme } from "../../composables/useTheme";
+import { useLocale } from "../../composables/useLocale";
+import { MAX_FRAME_NAME_LENGTH } from "../../lib/inspector/propertyUtils";
+import { renderKonvaLayerToPngBlob } from "../../lib/export/konvaPngRenderer";
+import type { ExportBackground, ExportRect, ExportScale } from "../../lib/export/pngExport";
 import { useConnectors } from "../../composables/useConnectors";
 import { useClipboard } from "../../composables/useClipboard";
 import { useKeyPan } from "../../composables/useKeyPan";
@@ -215,24 +219,92 @@ watch(
   }
 );
 
+interface FrameRenameState {
+  nodeId: string;
+  value: string;
+  left: number;
+  top: number;
+  fontSize: number;
+}
+
+const frameRename = ref<FrameRenameState | null>(null);
+const frameRenameComposing = ref(false);
+const frameRenameInputRef = ref<HTMLInputElement | null>(null);
+
+function openFrameRename(nodeId: string, labelNode: Konva.Node) {
+  if (!guard.ensureCanEdit()) return;
+  const node = board.nodes.value.get(nodeId);
+  if (!node || node.kind !== "frame" || node.locked) return;
+  const stage = getStage();
+  if (!stage) return;
+  const rect = stage.container().getBoundingClientRect();
+  const origin = labelNode.getAbsoluteTransform().point({ x: 0, y: 0 });
+  const scale = stage.scaleX();
+  frameRename.value = {
+    nodeId,
+    value: node.name,
+    left: rect.left + origin.x,
+    top: rect.top + origin.y - 3,
+    fontSize: Math.max(11, Math.min(18, 12 * scale)),
+  };
+  frameRenameComposing.value = false;
+  void nextTick(() => {
+    frameRenameInputRef.value?.focus();
+    frameRenameInputRef.value?.select();
+  });
+}
+
+function cancelFrameRename() {
+  frameRename.value = null;
+  frameRenameComposing.value = false;
+}
+
+function commitFrameRename() {
+  const current = frameRename.value;
+  if (!current) return;
+  frameRename.value = null;
+  frameRenameComposing.value = false;
+  void renameLayer(current.nodeId, current.value);
+}
+
+function onFrameRenameKeydown(e: KeyboardEvent) {
+  e.stopPropagation();
+  if (e.isComposing || frameRenameComposing.value) return;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    commitFrameRename();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    cancelFrameRename();
+  }
+}
+
 function editingFieldOf(nodeId: string): number | null {
+  if (frameRename.value?.nodeId === nodeId) return 0;
   const state = textEditor.editing.value;
   return state?.nodeId === nodeId ? state.fieldIndex : null;
 }
 
 function onDoubleClick(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
-  const nodeId = isSelecting.value ? nodeIdOf(e.target) : null;
-  if (nodeId) textEditor.open(nodeId);
+  if (!isSelecting.value) return;
+  const nodeId = nodeIdOf(e.target);
+  if (!nodeId) return;
+  if (e.target.name() === "frame-label") {
+    openFrameRename(nodeId, e.target);
+    return;
+  }
+  textEditor.open(nodeId);
 }
 
 const { isDark } = useTheme();
+const { t } = useLocale();
 
 // ---------- Lưới chấm (chỉ vẽ phần nhìn thấy, không tạo node) ----------
 let gridView: GridView | null = null;
 let gridOffset = { x: 0, y: 0 };
 // Vẽ theo điểm ảnh màn hình nên khoảng cách và cỡ chấm không đổi theo mức zoom.
 const gridConfig = computed(() => {
-  const dotColor = isDark.value ? "#3f3f46" : CANVAS_COLORS.gridDot;
+  const dotColor = isDark.value ? "#3f3f3f" : CANVAS_COLORS.gridDot;
   return {
     listening: false,
     visible: viewport.gridVisible.value,
@@ -721,7 +793,7 @@ const draggableNodes = computed(
   () => props.canEdit && isSelecting.value && !viewport.panning.value
 );
 
-const { layers, selectLayer, setLayerFlags, moveLayer } = useLayers({
+const { layers, selectLayer, setLayerFlags, moveLayer, renameLayer } = useLayers({
   board,
   selection,
   connectors,
@@ -729,12 +801,30 @@ const { layers, selectLayer, setLayerFlags, moveLayer } = useLayers({
   notify: guard.notify,
 });
 
+async function exportPngBlob(options: {
+  rect: ExportRect;
+  scale: ExportScale;
+  background: ExportBackground;
+  includeGrid: boolean;
+  includeNodeIds: ReadonlySet<string> | null;
+}): Promise<Blob> {
+  const stage = getStage();
+  const layer = getContentLayer();
+  if (!stage || !layer) {
+    throw new Error("PNG_STAGE_NOT_READY");
+  }
+  return renderKonvaLayerToPngBlob({ stage, layer, ...options });
+}
+
 defineExpose({
   createBlockAt,
   layers,
+  nodes: board.sorted,
+  exportPngBlob,
   selectLayer,
   setLayerFlags,
   moveLayer,
+  renameLayer,
   zoomIn: viewport.zoomIn,
   zoomOut: viewport.zoomOut,
   zoomTo: viewport.zoomTo,
@@ -836,6 +926,24 @@ defineExpose({
       :state="textEditor.editing.value"
       :commit="textEditor.commit"
       @cancel="textEditor.cancel"
+    />
+    <input
+      v-if="frameRename"
+      ref="frameRenameInputRef"
+      v-model="frameRename.value"
+      type="text"
+      :maxlength="MAX_FRAME_NAME_LENGTH"
+      :aria-label="t('props.renameFrame')"
+      class="fixed z-50 min-w-[120px] rounded border border-[var(--accent-primary)] bg-[var(--bg-app)] px-1.5 py-0.5 font-medium text-[var(--text-primary)] shadow-sm outline-none"
+      :style="{
+        left: `${frameRename.left}px`,
+        top: `${frameRename.top}px`,
+        fontSize: `${frameRename.fontSize}px`,
+      }"
+      @compositionstart="frameRenameComposing = true"
+      @compositionend="frameRenameComposing = false"
+      @keydown="onFrameRenameKeydown"
+      @blur="commitFrameRename"
     />
     <CanvasContextMenu
       v-if="menuPosition"

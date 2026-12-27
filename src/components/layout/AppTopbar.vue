@@ -15,6 +15,9 @@ import {
   Undo2,
   WifiOff,
 } from "lucide-vue-next";
+import { useLocale } from "../../composables/useLocale";
+
+const { t } = useLocale();
 
 export type AutoSaveState = "saved" | "saving" | "error";
 
@@ -147,15 +150,11 @@ const autoSaveMeta = computed(() => {
       triggerClass: "text-[var(--accent-text)] hover:bg-[var(--text-primary)]/[0.06]",
       openTriggerClass: "bg-[var(--text-primary)]/[0.08]",
       badgeClass: "bg-[var(--accent-soft)] text-[var(--accent-text)]",
-      title: props.isShared ? "Đang đồng bộ…" : "Đang tự động lưu…",
-      description: props.isShared
-        ? "Đang ghi thay đổi cục bộ và gửi tới thành viên trong phòng."
-        : "Đang ghi thay đổi vào tệp trên máy.",
-      modeLabel: props.isShared ? "WAL · Đang gửi P2P" : "Đang ghi cục bộ",
+      title: props.isShared ? t("topbar.syncing") : t("topbar.saving"),
+      description: props.isShared ? t("topbar.savingDescShared") : t("topbar.savingDescLocal"),
+      modeLabel: props.isShared ? "WAL · P2P" : "Local",
       scopeLabel,
-      ariaLabel: props.isShared
-        ? "Đang tự động lưu và đồng bộ Team Space"
-        : "Đang tự động lưu trên máy",
+      ariaLabel: props.isShared ? t("topbar.syncing") : t("topbar.saving"),
     };
   }
   if (props.autoSaveState === "error") {
@@ -167,11 +166,11 @@ const autoSaveMeta = computed(() => {
       triggerClass: "text-[var(--danger-text)] hover:bg-[var(--text-primary)]/[0.06]",
       openTriggerClass: "bg-[var(--text-primary)]/[0.08]",
       badgeClass: "bg-[var(--danger-soft)] text-[var(--danger-text)]",
-      title: "Lưu tự động gặp lỗi",
-      description: "Không thể tự động lưu. Thử nhấn Ctrl/Cmd+S hoặc kiểm tra quyền ghi tệp.",
-      modeLabel: "Cần kiểm tra",
+      title: t("topbar.saveError"),
+      description: t("topbar.saveErrorDesc"),
+      modeLabel: "Error",
       scopeLabel,
-      ariaLabel: "Lưu tự động gặp lỗi — nhấn để xem chi tiết",
+      ariaLabel: t("topbar.saveError"),
     };
   }
   if (props.isShared && props.isOffline) {
@@ -183,12 +182,11 @@ const autoSaveMeta = computed(() => {
       triggerClass: "text-[var(--warning-text)] hover:bg-[var(--text-primary)]/[0.06]",
       openTriggerClass: "bg-[var(--text-primary)]/[0.08]",
       badgeClass: "bg-[var(--warning-soft)] text-[var(--warning-text)]",
-      title: "Đã lưu cục bộ",
-      description:
-        "Chưa có kết nối mạng. Thay đổi vẫn được lưu an toàn và sẽ tự đồng bộ khi có mạng lại.",
-      modeLabel: "WAL cục bộ · Chờ mạng",
+      title: t("topbar.savedLocal"),
+      description: t("topbar.savedLocalOfflineDesc"),
+      modeLabel: "WAL · Offline",
       scopeLabel,
-      ariaLabel: "Đã lưu cục bộ, đang chờ mạng để đồng bộ Team Space",
+      ariaLabel: t("topbar.savedLocal"),
     };
   }
   if (props.isShared) {
@@ -201,11 +199,11 @@ const autoSaveMeta = computed(() => {
         "text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]",
       openTriggerClass: "bg-[var(--text-primary)]/[0.08] text-[var(--text-primary)]",
       badgeClass: "bg-[var(--bg-surface)] text-[var(--text-primary)]",
-      title: "Đã lưu & đồng bộ",
-      description: "Mọi thay đổi đã được lưu an toàn và đồng bộ với thành viên trong phòng.",
-      modeLabel: "WAL · Đồng bộ P2P",
+      title: t("topbar.savedSynced"),
+      description: t("topbar.savedSyncedDesc"),
+      modeLabel: "WAL · P2P",
       scopeLabel,
-      ariaLabel: "Đã tự động lưu và đồng bộ Team Space",
+      ariaLabel: t("topbar.savedSynced"),
     };
   }
   return {
@@ -217,11 +215,11 @@ const autoSaveMeta = computed(() => {
       "text-[var(--success-text)] hover:bg-[var(--success-soft)] hover:text-[var(--success-text)]",
     openTriggerClass: "bg-[var(--success-soft)] text-[var(--success-text)]",
     badgeClass: "bg-[var(--success-soft)] text-[var(--success-text)]",
-    title: "Đã tự động lưu",
-    description: "Mọi thay đổi được tự động lưu an toàn trên máy của bạn.",
-    modeLabel: "Tự động lưu · 300 ms",
+    title: t("topbar.autoSaved"),
+    description: t("topbar.autoSavedDesc"),
+    modeLabel: "Auto-save · 300 ms",
     scopeLabel,
-    ariaLabel: "Đã tự động lưu trên máy",
+    ariaLabel: t("topbar.autoSaved"),
   };
 });
 
@@ -320,7 +318,7 @@ function commitEditingTitle(): void {
     .trim();
   isComposing.value = false;
   editingTitle.value = false;
-  if (!next || next === baseTitle.value) return;
+  if (next === baseTitle.value) return;
   emit("rename", next);
 }
 
@@ -626,10 +624,10 @@ function onSubmitRename(): void {
             </span>
             <div class="min-w-0">
               <p class="text-[12.5px] font-semibold leading-4 text-[var(--text-primary)]">
-                Đang offline
+                {{ t("topbar.offline") }}
               </p>
               <p class="mt-1 text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-                Thay đổi vẫn được lưu cục bộ và sẽ tự hợp nhất khi có mạng lại.
+                {{ t("topbar.offlineDesc") }}
               </p>
             </div>
           </div>
@@ -641,16 +639,16 @@ function onSubmitRename(): void {
         :title="
           isShared
             ? isOffline
-              ? 'Quản lý chia sẻ P2P (mất kết nối)'
-              : 'Quản lý chia sẻ P2P (đang kết nối)'
-            : 'Chia sẻ tệp qua P2P'
+              ? t('topbar.shareManageOffline')
+              : t('topbar.shareManageOnline')
+            : t('topbar.shareFile')
         "
         :aria-label="
           isShared
             ? isOffline
-              ? 'Quản lý chia sẻ P2P — đang mất kết nối'
-              : 'Quản lý chia sẻ P2P — đã kết nối phòng'
-            : 'Chia sẻ tệp qua P2P'
+              ? t('topbar.shareManageOffline')
+              : t('topbar.shareManageOnline')
+            : t('topbar.shareFile')
         "
         class="relative inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="emit('share')"
@@ -671,13 +669,13 @@ function onSubmitRename(): void {
         @click="emit('export')"
       >
         <Download class="h-3.5 w-3.5" aria-hidden="true" />
-        <span class="hidden lg:inline">Export</span>
+        <span class="hidden lg:inline">{{ t("topbar.export") }}</span>
       </button>
 
       <button
         type="button"
-        :title="rightCollapsed ? 'Mở bảng thuộc tính' : 'Thu gọn bảng thuộc tính'"
-        :aria-label="rightCollapsed ? 'Mở bảng thuộc tính' : 'Thu gọn bảng thuộc tính'"
+        :title="rightCollapsed ? t('topbar.openProps') : t('topbar.closeProps')"
+        :aria-label="rightCollapsed ? t('topbar.openProps') : t('topbar.closeProps')"
         :aria-pressed="!rightCollapsed"
         class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="emit('toggle-right')"

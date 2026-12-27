@@ -536,6 +536,14 @@ pub struct StorageWarning {
     pub detail: Option<String>,
 }
 
+/// Single PNG file payload passed from frontend to backend for batch export.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportPngFile {
+    pub filename: String,
+    pub bytes: Vec<u8>,
+}
+
 /// Parses and validates `manifest.json` (`BoardMeta`).
 ///
 /// Rejects missing `schemaVersion`, version `0`, unknown fields, or empty/malformed metadata

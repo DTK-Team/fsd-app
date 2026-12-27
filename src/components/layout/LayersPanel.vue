@@ -24,12 +24,17 @@ import {
   type LayerItem,
 } from "../../lib/canvas/layers";
 import type { DropPosition, LayerMove } from "../../lib/canvas/layerMove";
+import { MAX_FRAME_NAME_LENGTH } from "../../lib/inspector/propertyUtils";
+import { useLocale } from "../../composables/useLocale";
+
+const { t } = useLocale();
 
 const props = defineProps<{ layers: LayerItem[]; selectedIds: string[]; canEdit: boolean }>();
 const emit = defineEmits<{
   (e: "select", ids: string[], additive: boolean): void;
   (e: "set-flags", ids: string[], flags: { locked?: boolean; visible?: boolean }): void;
   (e: "move", move: LayerMove): void;
+  (e: "rename", nodeId: string, name: string): void;
 }>();
 
 const ICONS: Record<LayerIcon, Component> = {
@@ -72,6 +77,55 @@ watch(
   },
   { immediate: true }
 );
+
+const editingLayerId = ref<string | null>(null);
+const editingLayerDraft = ref("");
+const editingLayerComposing = ref(false);
+const renameInputRef = ref<HTMLInputElement | HTMLInputElement[] | null>(null);
+
+function canRenameLayer(item: LayerItem): boolean {
+  return props.canEdit && !item.locked && item.icon === "frame" && item.nodeIds.length === 1;
+}
+
+function startLayerRename(item: LayerItem): void {
+  if (!canRenameLayer(item)) return;
+  editingLayerId.value = item.id;
+  editingLayerDraft.value = item.label;
+  editingLayerComposing.value = false;
+  void nextTick(() => {
+    const input = Array.isArray(renameInputRef.value)
+      ? renameInputRef.value[0]
+      : renameInputRef.value;
+    input?.focus();
+    input?.select();
+  });
+}
+
+function cancelLayerRename(): void {
+  editingLayerId.value = null;
+  editingLayerDraft.value = "";
+  editingLayerComposing.value = false;
+}
+
+function commitLayerRename(item: LayerItem): void {
+  if (editingLayerId.value !== item.id) return;
+  const trimmed = editingLayerDraft.value.trim().slice(0, MAX_FRAME_NAME_LENGTH);
+  cancelLayerRename();
+  if (!trimmed || trimmed === item.label) return;
+  emit("rename", item.nodeIds[0], trimmed);
+}
+
+function onLayerRenameKeydown(e: KeyboardEvent, item: LayerItem): void {
+  e.stopPropagation();
+  if (e.isComposing || editingLayerComposing.value) return;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    commitLayerRename(item);
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    cancelLayerRename();
+  }
+}
 
 function onSelect(e: MouseEvent, item: LayerItem) {
   emit("select", item.nodeIds, e.shiftKey || e.ctrlKey || e.metaKey);
@@ -235,11 +289,11 @@ function rowClass(index: number) {
 <template>
   <div class="flex h-full min-h-0 flex-col">
     <div class="flex h-10 shrink-0 items-center justify-between pr-2 pl-4">
-      <h2 class="text-xs font-semibold">Layers</h2>
+      <h2 class="text-xs font-semibold">{{ t("layers.title") }}</h2>
       <button
         type="button"
-        title="Thu gọn tất cả"
-        aria-label="Thu gọn tất cả"
+        :title="t('layers.collapseAll')"
+        :aria-label="t('layers.collapseAll')"
         :disabled="expanded.size === 0"
         class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] disabled:cursor-default disabled:opacity-40"
         @click="expanded = new Set()"
@@ -249,7 +303,7 @@ function rowClass(index: number) {
     </div>
 
     <p v-if="rows.length === 0" class="px-4 py-6 text-center text-xs text-[var(--text-secondary)]">
-      Board chưa có khối nào.
+      {{ t("layers.empty") }}
     </p>
     <ul
       v-else
@@ -307,13 +361,29 @@ function rowClass(index: number) {
           ]"
           aria-hidden="true"
         />
+        <input
+          v-if="editingLayerId === item.id"
+          ref="renameInputRef"
+          v-model="editingLayerDraft"
+          type="text"
+          :maxlength="MAX_FRAME_NAME_LENGTH"
+          class="h-6 min-w-0 flex-1 rounded border border-[var(--accent-primary)] bg-[var(--bg-app)] px-1.5 text-xs font-medium text-[var(--text-primary)] outline-none"
+          @click.stop
+          @dblclick.stop
+          @compositionstart="editingLayerComposing = true"
+          @compositionend="editingLayerComposing = false"
+          @keydown="onLayerRenameKeydown($event, item)"
+          @blur="commitLayerRename(item)"
+        />
         <span
+          v-else
           class="min-w-0 flex-1 truncate pl-1"
           :class="[
             selected || (depth === 0 && !inSelected) ? 'font-semibold' : 'font-medium',
             { 'opacity-40': !item.visible },
           ]"
           :title="item.label"
+          @dblclick.stop="startLayerRename(item)"
         >
           {{ item.label }}
         </span>

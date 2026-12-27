@@ -6,6 +6,7 @@ import type {
   BoardSnapshot,
   ConflictResolutionEntry,
   EphemeralPayload,
+  ExportPngFile,
   NodeConflict,
   OpenFsdResult,
   StorageWarning,
@@ -158,6 +159,27 @@ export class TauriAdapter implements BackendAdapter {
 
   async openFsdArchive(archivePath: string): Promise<OpenFsdResult> {
     return getTauriInvoke()<OpenFsdResult>("open_fsd_archive", { archivePath });
+  }
+
+  async pickSavePngPath(defaultName: string, dialogTitle?: string): Promise<string | null> {
+    return getTauriInvoke()<string | null>("pick_save_png_path", {
+      defaultName,
+      dialogTitle: dialogTitle ?? null,
+    });
+  }
+
+  async pickExportFolder(dialogTitle?: string): Promise<string | null> {
+    return getTauriInvoke()<string | null>("pick_export_folder", {
+      dialogTitle: dialogTitle ?? null,
+    });
+  }
+
+  async savePngFile(destPath: string, bytes: number[]): Promise<string> {
+    return getTauriInvoke()<string>("save_png_file", { destPath, bytes });
+  }
+
+  async savePngBatch(folderPath: string, files: ExportPngFile[]): Promise<string[]> {
+    return getTauriInvoke()<string[]>("save_png_batch", { folderPath, files });
   }
 
   async createRoomInvite(

@@ -7,6 +7,9 @@ use tauri::{Emitter, Manager};
 
 mod commands;
 
+pub use commands::export::{
+    pick_export_folder, pick_save_png_path, save_png_batch, save_png_file,
+};
 pub use commands::fsd::{
     dismiss_storage_warning, export_fsd_archive, get_linked_fsd_path, get_storage_warnings,
     open_fsd_archive, pick_open_fsd_path, pick_save_fsd_path, AppState, FsdBundle, FsdSyncEvent,
@@ -604,6 +607,10 @@ pub fn run() {
             pick_open_fsd_path,
             export_fsd_archive,
             open_fsd_archive,
+            pick_save_png_path,
+            pick_export_folder,
+            save_png_file,
+            save_png_batch,
             create_p2p_invite,
             join_p2p_room,
             update_p2p_cursor,

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { Shapes } from "lucide-vue-next";
 import ComponentPalette from "../toolbar/ComponentPalette.vue";
+import { useLocale } from "../../composables/useLocale";
+
+const { t } = useLocale();
 
 defineProps<{
   collapsed: boolean;
@@ -19,7 +22,7 @@ const emit = defineEmits<{ (e: "add-block", blockId: string): void }>();
       class="flex h-10 shrink-0 items-center gap-1.5 border-b border-[var(--border-default)] px-3 text-xs font-semibold"
     >
       <Shapes class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-      Khối thành phần
+      {{ t("sidebar.components") }}
     </div>
 
     <div class="min-h-0 flex-1">
