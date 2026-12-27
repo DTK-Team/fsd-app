@@ -20,7 +20,9 @@ function readInitialTheme(): ThemeMode {
 function syncNativeThemeMenu(mode: ThemeMode): void {
   const invoke = (
     globalThis as {
-      __TAURI_INTERNALS__?: { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> };
+      __TAURI_INTERNALS__?: {
+        invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+      };
     }
   ).__TAURI_INTERNALS__?.invoke;
   if (!invoke) return;
