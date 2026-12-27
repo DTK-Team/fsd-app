@@ -16,21 +16,70 @@ const isFiniteNumber = (value: unknown): value is number =>
 
 const FIT_PADDING = 80; // px màn hình, chừa chỗ cho thanh công cụ
 const GRID_VISIBLE_STORAGE_KEY = "fsd.canvas.gridVisible";
+const RULER_VISIBLE_STORAGE_KEY = "fsd.canvas.rulerVisible";
 
-function readGridVisible(): boolean {
+function readStoredFlag(key: string): boolean {
   try {
-    return localStorage.getItem(GRID_VISIBLE_STORAGE_KEY) === "true";
+    return localStorage.getItem(key) === "true";
   } catch {
     return false;
   }
 }
 
-function saveGridVisible(visible: boolean): void {
+function saveStoredFlag(key: string, visible: boolean): void {
   try {
-    localStorage.setItem(GRID_VISIBLE_STORAGE_KEY, String(visible));
+    localStorage.setItem(key, String(visible));
   } catch {
     // localStorage bị chặn/đầy: bỏ qua.
   }
+}
+
+function invokeNativeMenuSync(command: string, visible: boolean): void {
+  const invoke = (
+    globalThis as {
+      __TAURI_INTERNALS__?: {
+        invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown>;
+      };
+    }
+  ).__TAURI_INTERNALS__?.invoke;
+  if (!invoke) return;
+  void invoke(command, { visible }).catch(() => undefined);
+}
+
+const gridVisible = ref(readStoredFlag(GRID_VISIBLE_STORAGE_KEY));
+invokeNativeMenuSync("sync_grid_menu", gridVisible.value);
+watch(gridVisible, (visible) => {
+  saveStoredFlag(GRID_VISIBLE_STORAGE_KEY, visible);
+  invokeNativeMenuSync("sync_grid_menu", visible);
+});
+
+export function toggleGrid(): void {
+  gridVisible.value = !gridVisible.value;
+}
+
+export function useGrid() {
+  return {
+    gridVisible,
+    toggleGrid,
+  };
+}
+
+const rulerVisible = ref(readStoredFlag(RULER_VISIBLE_STORAGE_KEY));
+invokeNativeMenuSync("sync_ruler_menu", rulerVisible.value);
+watch(rulerVisible, (visible) => {
+  saveStoredFlag(RULER_VISIBLE_STORAGE_KEY, visible);
+  invokeNativeMenuSync("sync_ruler_menu", visible);
+});
+
+export function toggleRuler(): void {
+  rulerVisible.value = !rulerVisible.value;
+}
+
+export function useRuler() {
+  return {
+    rulerVisible,
+    toggleRuler,
+  };
 }
 
 /** Pan/zoom thao tác thẳng trên stage; `scale` và `position` được đồng bộ sang Vue (qua rAF). */
@@ -42,8 +91,6 @@ export function useViewport(
 ) {
   const scale = ref(1);
   const position = ref({ x: 0, y: 0 });
-  const gridVisible = ref(readGridVisible()); // bật trong Property khi cần, lưu trên app
-  watch(gridVisible, saveGridVisible);
   const spaceHeld = ref(false);
   /** Công cụ Bàn tay đang bật: kéo nền để dời khung nhìn mà không cần giữ Space. */
   const handActive = ref(false);
@@ -246,6 +293,7 @@ export function useViewport(
     scrollTo,
     scrollBy,
     gridVisible,
+    rulerVisible,
     handActive,
     panning,
     restore,

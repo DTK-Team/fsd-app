@@ -15,7 +15,7 @@ withDefaults(
 <template>
   <Toaster
     class="fsd-toaster"
-    theme="dark"
+    theme="light"
     position="bottom-center"
     :visible-toasts="3"
     :gap="8"

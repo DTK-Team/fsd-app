@@ -16,7 +16,17 @@ export type EphemeralEvent = EphemeralPayload & { sheetId?: string | null };
 export type BoardDeltaListener = (delta: BoardDelta) => void;
 export type EphemeralListener = (payload: EphemeralEvent) => void;
 export type FileMenuAction =
-  "new" | "open" | "save" | "save_as" | "export" | "close" | "mcp" | "shortcuts" | "toggle_theme";
+  | "new"
+  | "open"
+  | "save"
+  | "save_as"
+  | "export"
+  | "close"
+  | "mcp"
+  | "shortcuts"
+  | "toggle_theme"
+  | "toggle_grid"
+  | "toggle_ruler";
 
 export interface McpServerInfo {
   bridgeActive: boolean;

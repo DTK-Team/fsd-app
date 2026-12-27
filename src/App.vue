@@ -24,6 +24,7 @@ import {
 } from "./lib/fsdArchiveUi";
 import { notify } from "./lib/notify";
 import { useTheme } from "./composables/useTheme";
+import { useGrid, useRuler } from "./composables/useViewport";
 
 const hasTauriRuntime = Boolean(
   (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke
@@ -34,6 +35,8 @@ const isMacOS =
 const showCustomTitlebar = !hasTauriRuntime || !isMacOS;
 const adapter: BackendAdapter = hasTauriRuntime ? new TauriAdapter() : new PersistedMockAdapter();
 const { toggleTheme } = useTheme();
+const { toggleGrid } = useGrid();
+const { toggleRuler } = useRuler();
 
 const SHARED_SPACE_STORAGE_KEY = "fsd.workspace.sharedSpaces";
 
@@ -219,6 +222,10 @@ function handleMenuAction(action: FileMenuAction): void {
     shortcutsOpen.value = true;
   } else if (action === "toggle_theme") {
     toggleTheme();
+  } else if (action === "toggle_grid") {
+    toggleGrid();
+  } else if (action === "toggle_ruler") {
+    toggleRuler();
   }
 }
 

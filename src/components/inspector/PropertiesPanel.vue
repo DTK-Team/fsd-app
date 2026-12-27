@@ -20,27 +20,38 @@ const props = defineProps<{
 const readOnlyNotice = computed(() => {
   if (props.readOnlyReason === "kicked") {
     return {
-      title: "Đã bị thu hồi quyền",
+      title: "Đã thu hồi quyền",
       description: "Chủ phòng đã mời bạn rời khỏi phòng cộng tác.",
       icon: ShieldOff,
-      badgeClass: "bg-[var(--danger-soft)] text-[var(--danger-text)]",
+      cardClass:
+        "border-[color-mix(in_srgb,var(--danger)_28%,transparent)] bg-[var(--danger-soft)]/80",
+      iconClass: "text-[var(--danger-text)]",
+      titleClass: "text-[var(--danger-text)]",
+      descClass: "text-[var(--text-secondary)]",
       role: "alert" as const,
     };
   }
   if (props.readOnlyReason === "conflict") {
     return {
-      title: "Tạm khóa khi xử lý xung đột",
-      description: "Hoàn tất đối chiếu trước khi tiếp tục chỉnh sửa.",
+      title: "Tạm khóa do xung đột",
+      description: "Hoàn tất đối chiếu trước khi chỉnh sửa tiếp.",
       icon: GitMerge,
-      badgeClass: "bg-[var(--warning-soft)] text-[var(--warning-text)]",
+      cardClass:
+        "border-[color-mix(in_srgb,var(--warning)_32%,transparent)] bg-[var(--warning-soft)]/80",
+      iconClass: "text-[var(--warning-text)]",
+      titleClass: "text-[var(--warning-text)]",
+      descClass: "text-[var(--text-secondary)]",
       role: "status" as const,
     };
   }
   return {
-    title: "Chế độ chỉ xem",
-    description: "Bạn không thể thay đổi thuộc tính của bảng này.",
+    title: "Chỉ xem",
+    description: "Liên hệ chủ phòng nếu bạn cần quyền chỉnh sửa.",
     icon: Eye,
-    badgeClass: "bg-[var(--warning-soft)] text-[var(--warning-text)]",
+    cardClass: "border-[var(--border-default)] bg-[var(--bg-surface)]/75",
+    iconClass: "text-[var(--text-secondary)]",
+    titleClass: "text-[var(--text-primary)]",
+    descClass: "text-[var(--text-secondary)]",
     role: "status" as const,
   };
 });
@@ -107,28 +118,30 @@ const {
     </p>
 
     <div
-      v-if="!canEdit"
+      v-if="!canEdit && (readOnlyReason === 'kicked' || readOnlyReason === 'conflict')"
       :role="readOnlyNotice.role"
-      class="mx-3 mt-3 flex items-start gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2.5"
+      class="mx-3 mt-3 flex items-start gap-2 rounded-lg border px-2.5 py-2"
+      :class="readOnlyNotice.cardClass"
     >
-      <span
-        class="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
-        :class="readOnlyNotice.badgeClass"
-      >
-        <component :is="readOnlyNotice.icon" class="h-3.5 w-3.5" aria-hidden="true" />
-      </span>
+      <component
+        :is="readOnlyNotice.icon"
+        class="mt-[1px] h-3.5 w-3.5 shrink-0"
+        :stroke-width="1.8"
+        :class="readOnlyNotice.iconClass"
+        aria-hidden="true"
+      />
       <div class="min-w-0">
-        <p class="text-[12px] font-semibold leading-tight text-[var(--text-primary)]">
+        <p class="text-[12px] font-medium leading-tight" :class="readOnlyNotice.titleClass">
           {{ readOnlyNotice.title }}
         </p>
-        <p class="mt-0.5 text-[11px] leading-[1.35] text-[var(--text-secondary)]">
+        <p class="mt-0.5 text-[11px] leading-[1.4]" :class="readOnlyNotice.descClass">
           {{ readOnlyNotice.description }}
         </p>
       </div>
     </div>
 
     <div
-      v-else-if="allLocked"
+      v-else-if="canEdit && allLocked"
       class="mx-3 mt-2.5 flex items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--text-secondary)]"
     >
       <Lock class="h-3.5 w-3.5 shrink-0" />

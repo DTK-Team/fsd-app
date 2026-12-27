@@ -7,6 +7,7 @@ import {
   Cloud,
   CloudOff,
   Download,
+  Eye,
   PanelLeft,
   PanelRight,
   Redo2,
@@ -32,6 +33,7 @@ const props = withDefaults(
     leftCollapsed: boolean;
     rightCollapsed: boolean;
     canEdit?: boolean;
+    readOnlyReason?: "view" | "kicked" | "conflict";
     canUndo?: boolean;
     canRedo?: boolean;
     renamable?: boolean;
@@ -44,6 +46,7 @@ const props = withDefaults(
   {
     dirty: false,
     canEdit: true,
+    readOnlyReason: "view",
     canUndo: false,
     canRedo: false,
     renamable: true,
@@ -481,6 +484,16 @@ function onSubmitRename(): void {
       >
         {{ title }}
       </h1>
+
+      <span
+        v-if="!canEdit && readOnlyReason === 'view'"
+        role="status"
+        title="Bạn đang ở chế độ chỉ xem — liên hệ chủ phòng nếu cần quyền chỉnh sửa"
+        class="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap px-1 text-[11.5px] font-medium text-[var(--warning-text)]"
+      >
+        <Eye class="h-3.5 w-3.5 shrink-0" :stroke-width="1.8" aria-hidden="true" />
+        <span>Chỉ xem</span>
+      </span>
 
       <span
         v-if="dirty"

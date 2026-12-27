@@ -465,29 +465,46 @@ fn get_mcp_server_info(state: tauri::State<'_, AppState>) -> McpServerInfo {
     }
 }
 
-#[tauri::command]
-fn sync_theme_menu(app: tauri::AppHandle, is_dark: bool) {
-    #[cfg(target_os = "macos")]
-    {
-        if let Some(menu) = app.menu() {
-            if let Ok(items) = menu.items() {
-                for entry in items {
-                    if let Some(sub) = entry.as_submenu() {
-                        if let Some(item) = sub.get("settings_theme") {
-                            if let Some(check) = item.as_check_menuitem() {
-                                let _ = check.set_checked(is_dark);
-                                break;
-                            }
+#[cfg(target_os = "macos")]
+fn set_check_menu_item(app: &tauri::AppHandle, id: &str, checked: bool) {
+    if let Some(menu) = app.menu() {
+        if let Ok(items) = menu.items() {
+            for entry in items {
+                if let Some(sub) = entry.as_submenu() {
+                    if let Some(item) = sub.get(id) {
+                        if let Some(check) = item.as_check_menuitem() {
+                            let _ = check.set_checked(checked);
+                            break;
                         }
                     }
                 }
             }
         }
     }
+}
+
+#[tauri::command]
+fn sync_theme_menu(app: tauri::AppHandle, is_dark: bool) {
+    #[cfg(target_os = "macos")]
+    set_check_menu_item(&app, "view_dark_mode", is_dark);
     #[cfg(not(target_os = "macos"))]
-    {
-        let _ = (app, is_dark);
-    }
+    let _ = (app, is_dark);
+}
+
+#[tauri::command]
+fn sync_grid_menu(app: tauri::AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    set_check_menu_item(&app, "view_grid", visible);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
+#[tauri::command]
+fn sync_ruler_menu(app: tauri::AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    set_check_menu_item(&app, "view_ruler", visible);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
 }
 
 #[cfg(target_os = "macos")]
@@ -523,15 +540,6 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
         ],
     )?;
 
-    let settings_mcp = MenuItem::with_id(app, "settings_mcp", "MCP Server…", true, None::<&str>)?;
-    let settings_theme = CheckMenuItem::with_id(
-        app,
-        "settings_theme",
-        "Dark Mode",
-        true,
-        false,
-        None::<&str>,
-    )?;
     let settings_shortcuts = MenuItem::with_id(
         app,
         "settings_shortcuts",
@@ -539,12 +547,21 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
         true,
         Some("CmdOrCtrl+/"),
     )?;
-    let settings_menu = Submenu::with_items(
+    let settings_menu = Submenu::with_items(app, "Settings", true, &[&settings_shortcuts])?;
+
+    let view_grid = CheckMenuItem::with_id(app, "view_grid", "Grid", true, false, None::<&str>)?;
+    let view_ruler = CheckMenuItem::with_id(app, "view_ruler", "Ruler", true, false, None::<&str>)?;
+    let view_dark_mode =
+        CheckMenuItem::with_id(app, "view_dark_mode", "Dark Mode", true, false, None::<&str>)?;
+    let view_menu = Submenu::with_items(
         app,
-        "Settings",
+        "View",
         true,
-        &[&settings_theme, &settings_mcp, &settings_shortcuts],
+        &[&view_grid, &view_ruler, &view_dark_mode],
     )?;
+
+    let pref_mcp = MenuItem::with_id(app, "pref_mcp", "MCP Server…", true, None::<&str>)?;
+    let preferences_menu = Submenu::with_items(app, "Preferences", true, &[&pref_mcp])?;
 
     let app_menu = Submenu::with_items(
         app,
@@ -560,7 +577,16 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
             &PredefinedMenuItem::quit(app, None)?,
         ],
     )?;
-    Menu::with_items(app, &[&app_menu, &file_menu, &settings_menu])
+    Menu::with_items(
+        app,
+        &[
+            &app_menu,
+            &file_menu,
+            &settings_menu,
+            &view_menu,
+            &preferences_menu,
+        ],
+    )
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -623,9 +649,11 @@ pub fn run() {
                 "file_save_as" => Some("save_as"),
                 "file_export" => Some("export"),
                 "file_close" => Some("close"),
-                "settings_mcp" => Some("mcp"),
-                "settings_theme" => Some("toggle_theme"),
                 "settings_shortcuts" => Some("shortcuts"),
+                "view_grid" => Some("toggle_grid"),
+                "view_ruler" => Some("toggle_ruler"),
+                "view_dark_mode" => Some("toggle_theme"),
+                "pref_mcp" => Some("mcp"),
                 _ => None,
             };
             if let Some(action) = action {
@@ -720,7 +748,9 @@ pub fn run() {
             window_close,
             window_start_dragging,
             get_mcp_server_info,
-            sync_theme_menu
+            sync_theme_menu,
+            sync_grid_menu,
+            sync_ruler_menu
         ])
         .build(tauri::generate_context!());
     match app {

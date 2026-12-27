@@ -367,8 +367,6 @@ function handleSelectSheet(sheetId: string) {
   saveActiveSheet(activeBoardId.value, sheetId);
 }
 
-const gridVisible = computed(() => canvas.value?.gridVisible ?? false);
-
 watch(
   () => props.board.id,
   (newId) => {
@@ -388,11 +386,6 @@ function handleAddBlock(blockId: string) {
   if (!canEdit.value) return;
   void canvas.value?.createBlockAt(blockId);
   if (activeTab.value) activeTab.value.dirty = true;
-}
-
-function handleToggleGrid() {
-  if (!canvas.value) return;
-  canvas.value.gridVisible = !canvas.value.gridVisible;
 }
 
 function stripFsdExtension(title: string): string {
@@ -567,6 +560,8 @@ async function syncBoardAccessOnOpen(boardId: string): Promise<void> {
   }
 }
 
+let lastNotifiedRoomKey: string | null = null;
+
 function applyRoomState(state: {
   joinCode: string;
   role: BoardAccessRole;
@@ -579,9 +574,12 @@ function applyRoomState(state: {
   const shared =
     state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
   const kicked = shared && state.role === "kicked";
+  const prevRole = roomIsShared.value ? roomLocalRole.value : null;
   roomIsShared.value = shared;
   roomLocalRole.value = state.role;
   if (kicked) {
+    lastNotifiedRoomKey = `${activeBoardId.value}:kicked`;
+    notify.dismiss("room-access-role");
     roomJoinCode.value = "";
     roomLocalIsOwner.value = false;
     roomPeers.value = [];
@@ -612,6 +610,20 @@ function applyRoomState(state: {
   roomConnectedPeerCount.value = shared ? (state.connectedPeerCount ?? 0) : 0;
   if (shared) {
     canEdit.value = state.role === "can_edit";
+    const roomKey = `${activeBoardId.value}:${state.role}`;
+    if (state.role === "can_view" && lastNotifiedRoomKey !== roomKey) {
+      lastNotifiedRoomKey = roomKey;
+      notify.info("Chế độ chỉ xem — không thể chỉnh sửa", {
+        id: "room-access-role",
+      });
+    } else if (state.role === "can_edit" && prevRole === "can_view") {
+      lastNotifiedRoomKey = roomKey;
+      notify.success("Đã được cấp quyền chỉnh sửa", {
+        id: "room-access-role",
+      });
+    } else if (state.role === "can_edit") {
+      lastNotifiedRoomKey = roomKey;
+    }
     const remoteTitle = state.boardTitle
       ?.trim()
       .replace(/\.fsd$/i, "")
@@ -629,10 +641,13 @@ function applyRoomState(state: {
         });
       }
     }
+  } else {
+    lastNotifiedRoomKey = null;
   }
 }
 
 function resetRoomState(): void {
+  lastNotifiedRoomKey = null;
   roomIsShared.value = false;
   roomJoinCode.value = "";
   roomLocalRole.value = "can_edit";
@@ -1603,6 +1618,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
       :left-collapsed="leftCollapsed"
       :right-collapsed="rightCollapsed"
       :can-edit="effectiveCanEdit"
+      :read-only-reason="readOnlyReason"
       :can-undo="canUndo"
       :can-redo="canRedo"
       :renamable="effectiveCanEdit"
@@ -1718,8 +1734,6 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
         :board="{ ...board, id: activeBoardId, title: activeBoardTitle.replace(/\.fsd$/i, '') }"
         :collapsed="rightCollapsed"
         :selected-count="selectedIds.length"
-        :grid-visible="gridVisible"
-        @toggle-grid="handleToggleGrid"
       >
         <template #layers>
           <LayersPanel

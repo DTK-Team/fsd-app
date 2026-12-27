@@ -6,11 +6,13 @@ import {
   Download,
   FilePlus2,
   FolderOpen,
+  Grid3x3,
   Keyboard,
   LogOut,
   Minus,
   Moon,
   Plug,
+  Ruler,
   Save,
   SaveAll,
   Square,
@@ -19,8 +21,11 @@ import {
 } from "lucide-vue-next";
 import type { FileMenuAction } from "../../adapters/backendAdapter";
 import { useTheme } from "../../composables/useTheme";
+import { useGrid, useRuler } from "../../composables/useViewport";
 
 const { isDark, toggleTheme } = useTheme();
+const { gridVisible } = useGrid();
+const { rulerVisible } = useRuler();
 
 const props = withDefaults(
   defineProps<{
@@ -39,7 +44,7 @@ const emit = defineEmits<{
   (e: "action", action: FileMenuAction): void;
 }>();
 
-type OpenMenu = "file" | "settings" | null;
+type OpenMenu = "file" | "settings" | "view" | "preferences" | null;
 const openMenu = ref<OpenMenu>(null);
 const isMaximized = ref(false);
 const barRef = ref<HTMLElement | null>(null);
@@ -302,7 +307,7 @@ onBeforeUnmount(() => {
           type="button"
           aria-haspopup="menu"
           :aria-expanded="openMenu === 'settings'"
-          class="inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[12px] font-medium tracking-[-0.005em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+          class="inline-flex h-6.5 cursor-pointer items-center rounded-md px-2 text-[12px] font-medium tracking-[-0.005em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
           :class="
             openMenu === 'settings'
               ? 'bg-[var(--text-primary)]/[0.08] text-[var(--text-primary)]'
@@ -311,13 +316,7 @@ onBeforeUnmount(() => {
           @click="toggleMenu('settings')"
           @mouseenter="handleMenuHover('settings')"
         >
-          <span>Settings</span>
-          <span
-            v-if="mcpActive"
-            class="h-1.5 w-1.5 rounded-full bg-[var(--success)]"
-            title="MCP bridge running"
-            aria-hidden="true"
-          />
+          Settings
         </button>
 
         <Transition name="fsd-menu">
@@ -325,8 +324,85 @@ onBeforeUnmount(() => {
             v-if="openMenu === 'settings'"
             role="menu"
             aria-label="Settings menu"
-            class="absolute top-[calc(100%+2px)] left-0 w-64 origin-top-left rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1 text-[12.5px] text-[var(--text-primary)] shadow-[0_14px_36px_-10px_rgba(9,9,11,0.18),0_2px_8px_-2px_rgba(9,9,11,0.06)] dark:shadow-[0_18px_40px_-10px_rgba(0,0,0,0.62)]"
+            class="absolute top-[calc(100%+2px)] left-0 w-60 origin-top-left rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1 text-[12.5px] text-[var(--text-primary)] shadow-[0_14px_36px_-10px_rgba(9,9,11,0.18),0_2px_8px_-2px_rgba(9,9,11,0.06)] dark:shadow-[0_18px_40px_-10px_rgba(0,0,0,0.62)]"
           >
+            <button
+              type="button"
+              role="menuitem"
+              class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)] focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none"
+              @click="trigger('shortcuts')"
+            >
+              <span class="inline-flex items-center gap-2">
+                <Keyboard class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                <span>Keyboard Shortcuts…</span>
+              </span>
+              <kbd class="fsd-menu-kbd">{{ shortcuts.help }}</kbd>
+            </button>
+          </div>
+        </Transition>
+      </div>
+
+      <!-- View Menu -->
+      <div class="relative flex h-full items-center">
+        <button
+          type="button"
+          aria-haspopup="menu"
+          :aria-expanded="openMenu === 'view'"
+          class="inline-flex h-6.5 cursor-pointer items-center rounded-md px-2 text-[12px] font-medium tracking-[-0.005em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+          :class="
+            openMenu === 'view'
+              ? 'bg-[var(--text-primary)]/[0.08] text-[var(--text-primary)]'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.05] hover:text-[var(--text-primary)]'
+          "
+          @click="toggleMenu('view')"
+          @mouseenter="handleMenuHover('view')"
+        >
+          View
+        </button>
+
+        <Transition name="fsd-menu">
+          <div
+            v-if="openMenu === 'view'"
+            role="menu"
+            aria-label="View menu"
+            class="absolute top-[calc(100%+2px)] left-0 w-52 origin-top-left rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1 text-[12.5px] text-[var(--text-primary)] shadow-[0_14px_36px_-10px_rgba(9,9,11,0.18),0_2px_8px_-2px_rgba(9,9,11,0.06)] dark:shadow-[0_18px_40px_-10px_rgba(0,0,0,0.62)]"
+          >
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              :aria-checked="gridVisible"
+              class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)] focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none"
+              @click="trigger('toggle_grid')"
+            >
+              <span class="inline-flex items-center gap-2">
+                <Grid3x3 class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                <span>Grid</span>
+              </span>
+              <Check
+                v-if="gridVisible"
+                class="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]"
+                aria-hidden="true"
+              />
+            </button>
+
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              :aria-checked="rulerVisible"
+              class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)] focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none"
+              @click="trigger('toggle_ruler')"
+            >
+              <span class="inline-flex items-center gap-2">
+                <Ruler class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                <span>Ruler</span>
+              </span>
+              <Check
+                v-if="rulerVisible"
+                class="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]"
+                aria-hidden="true"
+              />
+            </button>
+
             <button
               type="button"
               role="menuitemcheckbox"
@@ -344,7 +420,41 @@ onBeforeUnmount(() => {
                 aria-hidden="true"
               />
             </button>
+          </div>
+        </Transition>
+      </div>
 
+      <!-- Preferences Menu -->
+      <div class="relative flex h-full items-center">
+        <button
+          type="button"
+          aria-haspopup="menu"
+          :aria-expanded="openMenu === 'preferences'"
+          class="inline-flex h-6.5 cursor-pointer items-center gap-1.5 rounded-md px-2 text-[12px] font-medium tracking-[-0.005em] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+          :class="
+            openMenu === 'preferences'
+              ? 'bg-[var(--text-primary)]/[0.08] text-[var(--text-primary)]'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.05] hover:text-[var(--text-primary)]'
+          "
+          @click="toggleMenu('preferences')"
+          @mouseenter="handleMenuHover('preferences')"
+        >
+          <span>Preferences</span>
+          <span
+            v-if="mcpActive"
+            class="h-1.5 w-1.5 rounded-full bg-[var(--success)]"
+            title="MCP bridge running"
+            aria-hidden="true"
+          />
+        </button>
+
+        <Transition name="fsd-menu">
+          <div
+            v-if="openMenu === 'preferences'"
+            role="menu"
+            aria-label="Preferences menu"
+            class="absolute top-[calc(100%+2px)] left-0 w-56 origin-top-left rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1 text-[12.5px] text-[var(--text-primary)] shadow-[0_14px_36px_-10px_rgba(9,9,11,0.18),0_2px_8px_-2px_rgba(9,9,11,0.06)] dark:shadow-[0_18px_40px_-10px_rgba(0,0,0,0.62)]"
+          >
             <button
               type="button"
               role="menuitem"
@@ -373,19 +483,6 @@ onBeforeUnmount(() => {
                 />
                 {{ mcpActive ? "Live" : "stdio" }}
               </span>
-            </button>
-
-            <button
-              type="button"
-              role="menuitem"
-              class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)] focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none"
-              @click="trigger('shortcuts')"
-            >
-              <span class="inline-flex items-center gap-2">
-                <Keyboard class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>Keyboard Shortcuts…</span>
-              </span>
-              <kbd class="fsd-menu-kbd">{{ shortcuts.help }}</kbd>
             </button>
           </div>
         </Transition>

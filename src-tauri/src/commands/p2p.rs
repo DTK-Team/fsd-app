@@ -1081,7 +1081,7 @@ async fn apply_remote_delta_snapshot(
     }
 }
 
-pub const DEFAULT_AI_CURSOR_NAME: &str = "AI (MCP)";
+pub const DEFAULT_AI_CURSOR_NAME: &str = "AI Assistant";
 const MAX_AI_CURSOR_NAME_CHARS: usize = 40;
 
 pub(crate) fn sanitize_ai_cursor_name(raw: Option<&str>) -> String {
