@@ -57,6 +57,7 @@ import {
 } from "../../lib/canvas/hierarchy";
 import { freedomOf, groupOf } from "../../lib/canvas/membership";
 import { gridPositions, nextGridOffset, type GridView } from "../../lib/canvas/grid";
+import { RULER_SIZE } from "../../lib/canvas/ruler";
 import {
   CANVAS_COLORS,
   CONNECTOR_HANDLE_NAME,
@@ -69,6 +70,7 @@ import NodeView from "./NodeView.vue";
 import StampGhost from "./StampGhost.vue";
 import SelectionLayer from "./SelectionLayer.vue";
 import TextEditorOverlay from "./TextEditorOverlay.vue";
+import CanvasRuler from "./CanvasRuler.vue";
 import CanvasScrollbar from "./CanvasScrollbar.vue";
 import CanvasToolbar from "./CanvasToolbar.vue";
 import QuickBar from "./QuickBar.vue";
@@ -753,6 +755,36 @@ const draggableNodes = computed(
   () => props.canEdit && isSelecting.value && !viewport.panning.value
 );
 
+const rulerPointer = ref<{ x: number; y: number } | null>(null);
+const rulerOffset = computed(() => (viewport.rulerVisible.value ? RULER_SIZE : 0));
+const selectionBounds = computed<Bounds | null>(() => {
+  if (!viewport.rulerVisible.value || selection.ids.value.length === 0) return null;
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const id of selection.ids.value) {
+    const node = board.nodes.value.get(id);
+    if (!node) continue;
+    const b = nodeBounds(node);
+    if (b.left < left) left = b.left;
+    if (b.top < top) top = b.top;
+    if (b.right > right) right = b.right;
+    if (b.bottom > bottom) bottom = b.bottom;
+  }
+  return left <= right && top <= bottom ? { left, top, right, bottom } : null;
+});
+
+function onHostPointerMove(e: PointerEvent) {
+  if (!viewport.rulerVisible.value || !containerRef.value) return;
+  const rect = containerRef.value.getBoundingClientRect();
+  rulerPointer.value = { x: e.clientX - rect.left, y: e.clientY - rect.top };
+}
+
+function onHostPointerLeave() {
+  rulerPointer.value = null;
+}
+
 const { layers, selectLayer, setLayerFlags, moveLayer } = useLayers({
   board,
   selection,
@@ -773,6 +805,7 @@ defineExpose({
   resetView: viewport.resetView,
   scale: viewport.scale,
   gridVisible: viewport.gridVisible,
+  rulerVisible: viewport.rulerVisible,
 });
 </script>
 
@@ -780,6 +813,7 @@ defineExpose({
   <div
     ref="containerRef"
     class="canvas-host"
+    :style="{ '--ruler-offset': `${rulerOffset}px` }"
     :class="{
       'is-drawing':
         (isDrawTool(drawTool.tool.value) || stamp.block.value) && !viewport.panning.value,
@@ -787,6 +821,8 @@ defineExpose({
     @dragover="onDragOver"
     @drop="onDrop"
     @wheel="onWheel"
+    @pointermove="onHostPointerMove"
+    @pointerleave="onHostPointerLeave"
   >
     <p v-if="errorMessage" role="alert" class="canvas-error">{{ errorMessage }}</p>
     <v-stage
@@ -856,14 +892,28 @@ defineExpose({
       <CanvasScrollbar
         orientation="horizontal"
         :axis="viewport.scrollAxes.value.x"
+        :offset="rulerOffset"
         @scroll="viewport.scrollTo('x', $event)"
       />
       <CanvasScrollbar
         orientation="vertical"
         :axis="viewport.scrollAxes.value.y"
+        :offset="rulerOffset"
         @scroll="viewport.scrollTo('y', $event)"
       />
     </template>
+    <CanvasRuler
+      v-if="viewport.rulerVisible.value && size.width > 0 && size.height > 0"
+      :width="size.width"
+      :height="size.height"
+      :scale="viewport.scale.value"
+      :offset-x="viewport.position.value.x"
+      :offset-y="viewport.position.value.y"
+      :pointer-x="rulerPointer?.x ?? null"
+      :pointer-y="rulerPointer?.y ?? null"
+      :selection-bounds="selectionBounds"
+      @reset-view="viewport.resetView"
+    />
     <TextEditorOverlay
       v-if="textEditor.editing.value"
       :key="`${textEditor.editing.value.nodeId}-${textEditor.editing.value.fieldIndex}`"

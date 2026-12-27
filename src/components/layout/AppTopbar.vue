@@ -7,6 +7,7 @@ import {
   Cloud,
   CloudOff,
   Download,
+  Eye,
   PanelLeft,
   PanelRight,
   Redo2,
@@ -32,6 +33,7 @@ const props = withDefaults(
     leftCollapsed: boolean;
     rightCollapsed: boolean;
     canEdit?: boolean;
+    readOnlyReason?: "view" | "kicked" | "conflict";
     canUndo?: boolean;
     canRedo?: boolean;
     renamable?: boolean;
@@ -44,6 +46,7 @@ const props = withDefaults(
   {
     dirty: false,
     canEdit: true,
+    readOnlyReason: "view",
     canUndo: false,
     canRedo: false,
     renamable: true,
@@ -379,61 +382,72 @@ function onSubmitRename(): void {
 
 <template>
   <header
-    class="relative flex h-[52px] shrink-0 items-center gap-3 border-b border-[var(--border-default)] bg-[var(--bg-app)] px-3 text-[var(--text-primary)]"
+    class="relative flex h-12 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 text-[var(--text-primary)] sm:gap-3 sm:px-3"
   >
-    <!-- Trái: Home + Toggle Left Sidebar + Divider + Undo/Redo -->
-    <div class="flex shrink-0 items-center gap-1.5">
+    <!-- Trái: Home + Divider + Toggle Left + Undo/Redo segmented group -->
+    <div class="flex shrink-0 items-center gap-1">
       <button
         type="button"
         title="Về Trang chủ"
         aria-label="Về Trang chủ"
-        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="emit('go-home')"
       >
-        <ArrowLeft class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
+        <ArrowLeft class="h-4 w-4" :stroke-width="1.8" aria-hidden="true" />
       </button>
+
+      <div class="mx-0.5 hidden h-4 w-px bg-[var(--border-default)] sm:block" aria-hidden="true" />
 
       <button
         type="button"
         :title="leftCollapsed ? 'Mở thanh công cụ' : 'Thu gọn thanh công cụ'"
         :aria-label="leftCollapsed ? 'Mở thanh công cụ' : 'Thu gọn thanh công cụ'"
         :aria-pressed="!leftCollapsed"
-        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        :class="
+          !leftCollapsed
+            ? 'bg-[var(--text-primary)]/[0.06] text-[var(--text-primary)] hover:bg-[var(--text-primary)]/[0.09]'
+            : 'text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]'
+        "
         @click="emit('toggle-left')"
       >
-        <PanelLeft class="h-4 w-4" />
+        <PanelLeft class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
       </button>
 
-      <div class="mx-1 h-4 w-px bg-[var(--border-default)]" aria-hidden="true" />
-
-      <button
-        type="button"
-        title="Hoàn tác (Ctrl/Cmd+Z)"
-        aria-label="Hoàn tác"
-        :disabled="!canEdit || !canUndo"
-        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-        @click="emit('undo')"
+      <div
+        class="ml-0.5 hidden items-center rounded-lg border border-[var(--border-default)]/80 bg-[var(--bg-surface)]/75 p-0.5 sm:inline-flex"
+        role="group"
+        aria-label="Lịch sử chỉnh sửa"
       >
-        <Undo2 class="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
+        <button
+          type="button"
+          title="Hoàn tác (Ctrl/Cmd+Z)"
+          aria-label="Hoàn tác"
+          :disabled="!canEdit || !canUndo"
+          class="inline-flex h-6.5 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--bg-app)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
+          @click="emit('undo')"
+        >
+          <Undo2 class="h-3.5 w-3.5" :stroke-width="1.8" aria-hidden="true" />
+        </button>
 
-      <button
-        type="button"
-        title="Làm lại (Ctrl/Cmd+Shift+Z)"
-        aria-label="Làm lại"
-        :disabled="!canEdit || !canRedo"
-        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
-        @click="emit('redo')"
-      >
-        <Redo2 class="h-3.5 w-3.5" aria-hidden="true" />
-      </button>
+        <button
+          type="button"
+          title="Làm lại (Ctrl/Cmd+Shift+Z)"
+          aria-label="Làm lại"
+          :disabled="!canEdit || !canRedo"
+          class="inline-flex h-6.5 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--bg-app)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
+          @click="emit('redo')"
+        >
+          <Redo2 class="h-3.5 w-3.5" :stroke-width="1.8" aria-hidden="true" />
+        </button>
+      </div>
     </div>
 
-    <!-- Giữa: tên tệp đang mở (nhấn để sửa trực tiếp) -->
-    <div class="flex min-w-0 flex-1 items-center gap-1">
+    <!-- Giữa: tên tệp đang mở + trạng thái lưu -->
+    <div class="flex min-w-0 flex-1 items-center gap-1.5 sm:pl-1">
       <form
         v-if="editingTitle"
-        class="mr-1 inline-flex min-w-0 max-w-[360px] flex-1 items-center rounded-md border border-[var(--accent-primary)] bg-[var(--bg-surface)] px-2 py-0.5"
+        class="inline-flex min-w-0 max-w-[360px] flex-1 items-center rounded-lg border border-[var(--accent-primary)] bg-[var(--bg-surface)] px-2.5 py-1 ring-2 ring-[var(--accent-primary)]/15"
         @submit.prevent="onSubmitRename"
       >
         <input
@@ -441,7 +455,7 @@ function onSubmitRename(): void {
           v-model="draftTitle"
           type="text"
           aria-label="Đổi tên tệp"
-          class="min-w-0 flex-1 bg-transparent text-sm font-semibold text-[var(--text-primary)] outline-none"
+          class="min-w-0 flex-1 bg-transparent text-[13.5px] font-semibold tracking-[-0.015em] text-[var(--text-primary)] outline-none"
           @compositionstart="onCompositionStart"
           @compositionend="onCompositionEnd"
           @keydown.stop="onRenameKeydown"
@@ -449,7 +463,7 @@ function onSubmitRename(): void {
         />
         <span
           v-if="hasFsdSuffix"
-          class="shrink-0 select-none text-sm font-medium text-[var(--text-secondary)]"
+          class="shrink-0 select-none text-[13.5px] font-medium text-[var(--text-secondary)]"
           >.fsd</span
         >
       </form>
@@ -458,14 +472,29 @@ function onSubmitRename(): void {
         type="button"
         :title="`${title} — Nhấn để đổi tên`"
         aria-label="Nhấn để đổi tên tệp"
-        class="max-w-full cursor-text truncate rounded-md py-0.5 pl-1.5 pr-1 text-left text-sm font-semibold transition hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        class="max-w-full cursor-text truncate rounded-lg border border-transparent px-2 py-1 text-left text-[13.5px] font-semibold tracking-[-0.015em] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="startEditingTitle"
       >
         {{ title }}
       </button>
-      <h1 v-else class="truncate py-0.5 pl-1.5 pr-1 text-sm font-semibold" :title="title">
+      <h1
+        v-else
+        class="truncate px-2 py-1 text-[13.5px] font-semibold tracking-[-0.015em]"
+        :title="title"
+      >
         {{ title }}
       </h1>
+
+      <span
+        v-if="!canEdit && readOnlyReason === 'view'"
+        role="status"
+        title="Bạn đang ở chế độ chỉ xem — liên hệ chủ phòng nếu cần quyền chỉnh sửa"
+        class="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap px-1 text-[11.5px] font-medium text-[var(--warning-text)]"
+      >
+        <Eye class="h-3.5 w-3.5 shrink-0" :stroke-width="1.8" aria-hidden="true" />
+        <span>Chỉ xem</span>
+      </span>
+
       <span
         v-if="dirty"
         role="img"
@@ -480,7 +509,7 @@ function onSubmitRename(): void {
           :aria-expanded="autoSavePopoverOpen"
           aria-controls="autosave-status-popover"
           :aria-label="autoSaveMeta.ariaLabel"
-          class="relative inline-flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-md transition-[background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+          class="relative inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-full px-1.5 transition-[background-color,color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
           :class="[
             autoSaveMeta.triggerClass,
             autoSavePopoverOpen ? autoSaveMeta.openTriggerClass : '',
@@ -489,14 +518,14 @@ function onSubmitRename(): void {
         >
           <span
             v-if="justSavedPulse"
-            class="fsd-autosave-ring pointer-events-none absolute inset-0 rounded-md motion-reduce:hidden"
+            class="fsd-autosave-ring pointer-events-none absolute inset-0 rounded-full motion-reduce:hidden"
             aria-hidden="true"
           />
           <component
             :is="autoSaveMeta.icon"
             :key="`${autoSaveState}-${isShared}-${isOffline}`"
-            class="relative h-4 w-4"
-            :stroke-width="1.75"
+            class="relative h-3.5 w-3.5 shrink-0"
+            :stroke-width="1.85"
             :class="[
               autoSaveMeta.spinning ? 'animate-spin motion-reduce:animate-none' : '',
               justSavedPulse ? 'fsd-autosave-pop motion-reduce:animate-none' : '',
@@ -504,8 +533,20 @@ function onSubmitRename(): void {
             aria-hidden="true"
           />
           <span
+            v-if="autoSaveState !== 'saved' || isOffline"
+            class="hidden text-[11px] font-medium leading-none md:inline"
+          >
+            {{
+              autoSaveState === "saving"
+                ? "Đang lưu"
+                : autoSaveState === "error"
+                  ? "Lỗi lưu"
+                  : "Offline"
+            }}
+          </span>
+          <span
             v-if="autoSaveMeta.showDot"
-            class="absolute bottom-[4px] right-[3px] h-[7px] w-[7px] rounded-full ring-[1.5px] ring-[var(--bg-app)]"
+            class="absolute bottom-[4px] right-[4px] h-[6px] w-[6px] rounded-full ring-[1.5px] ring-[var(--bg-app)]"
             :class="autoSaveMeta.dotClass"
             aria-hidden="true"
           />
@@ -577,11 +618,11 @@ function onSubmitRename(): void {
       </div>
     </div>
 
-    <!-- Phải: Avatar stack tối giản + Share + Export + Toggle Right Sidebar -->
-    <div class="flex shrink-0 items-center gap-2">
+    <!-- Phải: Avatar stack + Offline + Export + Share (primary) + Toggle Right -->
+    <div class="flex shrink-0 items-center gap-1.5">
       <div
         v-if="collaborators.length > 0"
-        class="flex items-center -space-x-1.5"
+        class="mr-1 hidden items-center -space-x-1.5 sm:flex"
         aria-label="Cộng tác viên đang trực tuyến"
       >
         <span
@@ -589,7 +630,7 @@ function onSubmitRename(): void {
           :key="person.id"
           :title="person.name"
           :aria-label="person.name"
-          class="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full border-2 border-[var(--bg-app)] text-[10px] font-semibold text-white"
+          class="inline-flex h-6.5 w-6.5 shrink-0 items-center justify-center rounded-full text-[10px] font-semibold text-white ring-2 ring-[var(--bg-app)]"
           :style="{ backgroundColor: person.color }"
         >
           {{ person.initials }}
@@ -602,8 +643,8 @@ function onSubmitRename(): void {
           :aria-expanded="offlinePopoverOpen"
           aria-haspopup="true"
           aria-label="Đang offline — xem chi tiết"
-          class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--warning-text)] transition hover:bg-[var(--text-primary)]/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--warning)]"
-          :class="offlinePopoverOpen ? 'bg-[var(--text-primary)]/[0.08]' : ''"
+          class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--warning-text)] transition hover:bg-[var(--warning-soft)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--warning)]"
+          :class="offlinePopoverOpen ? 'bg-[var(--warning-soft)]' : ''"
           @click="toggleOfflinePopover"
         >
           <WifiOff class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
@@ -638,6 +679,17 @@ function onSubmitRename(): void {
 
       <button
         type="button"
+        title="Xuất tệp"
+        aria-label="Xuất tệp"
+        class="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-transparent px-2 text-[12px] font-medium text-[var(--text-secondary)] transition hover:border-[var(--border-default)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] sm:px-2.5"
+        @click="emit('export')"
+      >
+        <Download class="h-3.5 w-3.5" :stroke-width="1.8" aria-hidden="true" />
+        <span class="hidden lg:inline">Export</span>
+      </button>
+
+      <button
+        type="button"
         :title="
           isShared
             ? isOffline
@@ -652,37 +704,44 @@ function onSubmitRename(): void {
               : 'Quản lý chia sẻ P2P — đã kết nối phòng'
             : 'Chia sẻ tệp qua P2P'
         "
-        class="relative inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        class="relative inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg px-2 text-[12px] font-semibold transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] focus-visible:ring-offset-1 sm:px-3"
+        :class="
+          isShared && !isOffline
+            ? 'border border-[var(--success)]/30 bg-[var(--success-soft)] text-[var(--success-text)] hover:border-[var(--success)]/45'
+            : 'bg-[var(--primary)] text-[var(--primary-fg)] hover:opacity-90'
+        "
         @click="emit('share')"
       >
-        <Share2 class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
         <span
           v-if="isShared && !isOffline"
-          class="absolute right-[3px] top-[3px] h-[7px] w-[7px] rounded-full bg-[var(--success)] ring-[1.5px] ring-[var(--bg-app)]"
+          class="hidden h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--success)] sm:inline-block"
+          aria-hidden="true"
+        />
+        <Share2 class="h-3.5 w-3.5 shrink-0" :stroke-width="1.9" aria-hidden="true" />
+        <span class="hidden sm:inline">{{ isShared ? "Đang chia sẻ" : "Chia sẻ" }}</span>
+        <span
+          v-if="isShared && !isOffline"
+          class="absolute right-[3px] top-[3px] h-[6px] w-[6px] rounded-full bg-[var(--success)] ring-[1.5px] ring-[var(--bg-app)] sm:hidden"
           aria-hidden="true"
         />
       </button>
 
-      <button
-        type="button"
-        title="Xuất PNG / PDF (sắp ra mắt)"
-        aria-label="Xuất PNG / PDF (sắp ra mắt)"
-        class="inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
-        @click="emit('export')"
-      >
-        <Download class="h-3.5 w-3.5" aria-hidden="true" />
-        <span class="hidden lg:inline">Export</span>
-      </button>
+      <div class="mx-0.5 hidden h-4 w-px bg-[var(--border-default)] sm:block" aria-hidden="true" />
 
       <button
         type="button"
         :title="rightCollapsed ? 'Mở bảng thuộc tính' : 'Thu gọn bảng thuộc tính'"
         :aria-label="rightCollapsed ? 'Mở bảng thuộc tính' : 'Thu gọn bảng thuộc tính'"
         :aria-pressed="!rightCollapsed"
-        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        :class="
+          !rightCollapsed
+            ? 'bg-[var(--text-primary)]/[0.06] text-[var(--text-primary)] hover:bg-[var(--text-primary)]/[0.09]'
+            : 'text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]'
+        "
         @click="emit('toggle-right')"
       >
-        <PanelRight class="h-4 w-4" aria-hidden="true" />
+        <PanelRight class="h-4 w-4" :stroke-width="1.75" aria-hidden="true" />
       </button>
     </div>
   </header>

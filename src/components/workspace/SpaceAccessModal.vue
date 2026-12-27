@@ -28,6 +28,7 @@ const emit = defineEmits<{
   (e: "create-room"): void;
   (e: "move-to-solo"): void;
   (e: "role-change", peerId: string, role: BoardAccessRole): void;
+  (e: "kick-peer", peerId: string): void;
   (e: "close-room"): void;
 }>();
 
@@ -37,12 +38,14 @@ let copyTimer: ReturnType<typeof setTimeout> | null = null;
 const canManageRoles = computed(() => Boolean(props.localIsOwner));
 
 const sortedPeers = computed(() =>
-  [...props.peers].sort((a, b) => {
-    if (a.peerId === "local") return -1;
-    if (b.peerId === "local") return 1;
-    if (a.online !== b.online) return a.online ? -1 : 1;
-    return a.displayName.localeCompare(b.displayName);
-  })
+  props.peers
+    .filter((peer) => peer.role !== "kicked")
+    .sort((a, b) => {
+      if (a.peerId === "local") return -1;
+      if (b.peerId === "local") return 1;
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName);
+    })
 );
 
 function peerColor(peerId: string): string {
@@ -237,9 +240,22 @@ onBeforeUnmount(() => {
                   <div class="shrink-0">
                     <span
                       v-if="peer.peerId === 'local'"
-                      class="inline-flex h-8 items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)]"
+                      class="inline-flex h-8 items-center rounded-lg border px-3 text-xs font-medium"
+                      :class="
+                        localRole === 'kicked'
+                          ? 'border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger-text)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                      "
                     >
-                      {{ localIsOwner ? "Chủ phòng" : localRole === "can_edit" ? "Edit" : "View" }}
+                      {{
+                        localIsOwner
+                          ? "Chủ phòng"
+                          : localRole === "kicked"
+                            ? "Đã bị đuổi"
+                            : localRole === "can_edit"
+                              ? "Edit"
+                              : "View"
+                      }}
                     </span>
                     <span
                       v-else-if="peer.isOwner"
@@ -253,12 +269,24 @@ onBeforeUnmount(() => {
                       :peer-label="peer.displayName || peer.peerId"
                       :disabled="updatingPeerId === peer.peerId"
                       @change-role="(role) => emit('role-change', peer.peerId, role)"
+                      @kick="emit('kick-peer', peer.peerId)"
                     />
                     <span
                       v-else
-                      class="inline-flex h-8 items-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 text-xs font-medium text-[var(--text-secondary)]"
+                      class="inline-flex h-8 items-center rounded-lg border px-3 text-xs font-medium"
+                      :class="
+                        peer.role === 'kicked'
+                          ? 'border-[var(--danger)]/40 bg-[var(--danger-soft)] text-[var(--danger-text)]'
+                          : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                      "
                     >
-                      {{ peer.role === "can_edit" ? "Edit" : "View" }}
+                      {{
+                        peer.role === "kicked"
+                          ? "Đã bị đuổi"
+                          : peer.role === "can_edit"
+                            ? "Edit"
+                            : "View"
+                      }}
                     </span>
                   </div>
                 </div>

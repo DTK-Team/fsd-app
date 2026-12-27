@@ -47,9 +47,12 @@ function formatBackendErrorString(raw: string, fallback: string): string {
 
 export function resolveAccessRoleLabel(role: BoardAccessRole | undefined): {
   canEdit: boolean;
-  roleLabel: "Can edit" | "Can view";
+  roleLabel: "Can edit" | "Can view" | "Kicked";
 } {
-  const canEdit = role !== "can_view";
+  if (role === "kicked") {
+    return { canEdit: false, roleLabel: "Kicked" };
+  }
+  const canEdit = role === "can_edit";
   return {
     canEdit,
     roleLabel: canEdit ? "Can edit" : "Can view",

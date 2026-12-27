@@ -6,6 +6,7 @@ import HomeView from "./views/HomeView.vue";
 import EditorView from "./views/EditorView.vue";
 import WebMenuBar from "./components/layout/WebMenuBar.vue";
 import ShortcutsModal from "./components/dialogs/ShortcutsModal.vue";
+import McpSettingsModal from "./components/dialogs/McpSettingsModal.vue";
 import AppToaster from "./components/ui/AppToaster.vue";
 import { PersistedMockAdapter } from "./lib/canvas/persistedMockAdapter";
 import { TauriAdapter } from "./adapters/tauriAdapter";
@@ -23,6 +24,7 @@ import {
 } from "./lib/fsdArchiveUi";
 import { notify } from "./lib/notify";
 import { useTheme } from "./composables/useTheme";
+import { useGrid, useRuler } from "./composables/useViewport";
 
 const hasTauriRuntime = Boolean(
   (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke
@@ -33,12 +35,14 @@ const isMacOS =
 const showCustomTitlebar = !hasTauriRuntime || !isMacOS;
 const adapter: BackendAdapter = hasTauriRuntime ? new TauriAdapter() : new PersistedMockAdapter();
 const { toggleTheme } = useTheme();
+const { toggleGrid } = useGrid();
+const { toggleRuler } = useRuler();
 
 const SHARED_SPACE_STORAGE_KEY = "fsd.workspace.sharedSpaces";
 
 interface SharedSpaceEntry {
   spaceLabel: string;
-  role: "Can edit" | "Can view";
+  role: "Can edit" | "Can view" | "Kicked";
   peersOnline: number;
 }
 
@@ -92,11 +96,23 @@ function clearSharedSpace(boardId: string): void {
 const activeBoard = ref<BoardMeta | null>(null);
 const activeInitialTabId = ref<string | null>(null);
 const shortcutsOpen = ref(false);
+const mcpOpen = ref(false);
+const mcpBridgeActive = ref(false);
 const editorRef = ref<InstanceType<typeof EditorView> | null>(null);
 const archiveInputRef = ref<HTMLInputElement | null>(null);
 const isDraggingFsd = ref(false);
 let unsubscribeMenu: Unsubscribe | null = null;
 let unsubscribeFileDrop: Unsubscribe | null = null;
+
+async function refreshMcpBridgeState(): Promise<void> {
+  if (!hasTauriRuntime || !adapter.getMcpServerInfo) return;
+  try {
+    const info = await adapter.getMcpServerInfo();
+    mcpBridgeActive.value = info.bridgeActive;
+  } catch {
+    mcpBridgeActive.value = false;
+  }
+}
 
 function openBoardWithTab(board: BoardMeta, tabId?: string): void {
   activeInitialTabId.value = tabId ?? null;
@@ -150,7 +166,11 @@ async function openFsdAtPath(filePath: string, displayName?: string): Promise<vo
       notify.warning("Một số tài nguyên bị thiếu", { description: msg })
     );
     notify.success(
-      result.role === "can_view" ? `Đã mở ${fileName} (Chỉ xem)` : `Đã mở ${fileName}`,
+      result.role === "kicked"
+        ? `Đã mở ${fileName} (Đã bị đuổi khỏi phòng)`
+        : result.role === "can_view"
+          ? `Đã mở ${fileName} (Chỉ xem)`
+          : `Đã mở ${fileName}`,
       { id: "open-fsd" }
     );
     openBoardWithTab(result.snapshot.meta);
@@ -196,10 +216,16 @@ function handleMenuAction(action: FileMenuAction): void {
   else if (action === "close") {
     activeInitialTabId.value = null;
     activeBoard.value = null;
+  } else if (action === "mcp") {
+    mcpOpen.value = true;
   } else if (action === "shortcuts") {
     shortcutsOpen.value = true;
   } else if (action === "toggle_theme") {
     toggleTheme();
+  } else if (action === "toggle_grid") {
+    toggleGrid();
+  } else if (action === "toggle_ruler") {
+    toggleRuler();
   }
 }
 
@@ -257,6 +283,7 @@ onMounted(async () => {
       return null;
     });
   }
+  void refreshMcpBridgeState();
 });
 
 onBeforeUnmount(() => {
@@ -275,6 +302,7 @@ onBeforeUnmount(() => {
       :has-active-board="Boolean(activeBoard)"
       :is-desktop="hasTauriRuntime"
       :board-title="activeBoard?.title"
+      :mcp-active="mcpBridgeActive"
       @action="handleMenuAction"
     />
     <input
@@ -319,5 +347,14 @@ onBeforeUnmount(() => {
     </div>
   </div>
   <ShortcutsModal :open="shortcutsOpen" @close="shortcutsOpen = false" />
+  <McpSettingsModal
+    :open="mcpOpen"
+    :adapter="adapter"
+    :active-board="activeBoard"
+    @close="
+      mcpOpen = false;
+      void refreshMcpBridgeState();
+    "
+  />
   <AppToaster :offset-bottom="activeBoard ? 112 : 24" />
 </template>

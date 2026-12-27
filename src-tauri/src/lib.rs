@@ -2,10 +2,12 @@
 
 use std::path::PathBuf;
 #[cfg(target_os = "macos")]
-use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager};
 
 mod commands;
+pub mod mcp;
+pub mod mcp_bridge;
 
 pub use commands::fsd::{
     dismiss_storage_warning, export_fsd_archive, get_linked_fsd_path, get_storage_warnings,
@@ -14,7 +16,7 @@ pub use commands::fsd::{
 };
 pub use commands::p2p::{
     close_p2p_room, create_p2p_invite, get_merge_conflicts, get_p2p_room_state, join_p2p_room,
-    resolve_merge_conflicts, set_p2p_peer_role, set_p2p_room_active, sync_p2p_tabs,
+    kick_p2p_peer, resolve_merge_conflicts, set_p2p_peer_role, set_p2p_room_active, sync_p2p_tabs,
     update_p2p_cursor, P2pRoomState, RoomPeerPresence, RoomShareState, RoomTabMeta,
 };
 
@@ -392,20 +394,132 @@ fn window_start_dragging(window: tauri::Window) {
     let _ = window.start_dragging();
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct McpServerInfo {
+    bridge_active: bool,
+    binary_path: String,
+    binary_exists: bool,
+    data_root: String,
+    socket_path: String,
+    transport: &'static str,
+    platform: &'static str,
+}
+
+fn resolve_mcp_binary_path() -> (PathBuf, bool) {
+    let bin_name = if cfg!(windows) {
+        "fsd-mcp.exe"
+    } else {
+        "fsd-mcp"
+    };
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let sibling = dir.join(bin_name);
+            if sibling.exists() {
+                return (sibling, true);
+            }
+        }
+    }
+    #[cfg(debug_assertions)]
+    {
+        let dev_bin = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target")
+            .join("debug")
+            .join(bin_name);
+        if dev_bin.exists() {
+            return (dev_bin, true);
+        }
+        return (dev_bin, false);
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let fallback = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|d| d.join(bin_name)))
+            .unwrap_or_else(|| PathBuf::from(bin_name));
+        let exists = fallback.exists();
+        (fallback, exists)
+    }
+}
+
+#[tauri::command]
+fn get_mcp_server_info(state: tauri::State<'_, AppState>) -> McpServerInfo {
+    let data_root = state.local_storage_root();
+    let socket_path = mcp_bridge::bridge_socket_path(&data_root);
+    let (binary_path, binary_exists) = resolve_mcp_binary_path();
+    let platform = if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    };
+    McpServerInfo {
+        bridge_active: mcp_bridge::is_bridge_active(),
+        binary_path: binary_path.to_string_lossy().into_owned(),
+        binary_exists,
+        data_root: data_root.to_string_lossy().into_owned(),
+        socket_path: socket_path.to_string_lossy().into_owned(),
+        transport: "stdio",
+        platform,
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn set_check_menu_item(app: &tauri::AppHandle, id: &str, checked: bool) {
+    if let Some(menu) = app.menu() {
+        if let Ok(items) = menu.items() {
+            for entry in items {
+                if let Some(sub) = entry.as_submenu() {
+                    if let Some(item) = sub.get(id) {
+                        if let Some(check) = item.as_check_menuitem() {
+                            let _ = check.set_checked(checked);
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[tauri::command]
+fn sync_theme_menu(app: tauri::AppHandle, is_dark: bool) {
+    #[cfg(target_os = "macos")]
+    set_check_menu_item(&app, "view_dark_mode", is_dark);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, is_dark);
+}
+
+#[tauri::command]
+fn sync_grid_menu(app: tauri::AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    set_check_menu_item(&app, "view_grid", visible);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
+#[tauri::command]
+fn sync_ruler_menu(app: tauri::AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    set_check_menu_item(&app, "view_ruler", visible);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
 #[cfg(target_os = "macos")]
 fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
     let file_new = MenuItem::with_id(app, "file_new", "New", true, Some("CmdOrCtrl+N"))?;
-    let file_open = MenuItem::with_id(app, "file_open", "Open...", true, Some("CmdOrCtrl+O"))?;
+    let file_open = MenuItem::with_id(app, "file_open", "Open…", true, Some("CmdOrCtrl+O"))?;
     let file_save = MenuItem::with_id(app, "file_save", "Save", true, Some("CmdOrCtrl+S"))?;
     let file_save_as = MenuItem::with_id(
         app,
         "file_save_as",
-        "Save As...",
+        "Save As…",
         true,
         Some("CmdOrCtrl+Shift+S"),
     )?;
-    let file_export =
-        MenuItem::with_id(app, "file_export", "Export...", true, Some("CmdOrCtrl+E"))?;
+    let file_export = MenuItem::with_id(app, "file_export", "Export…", true, Some("CmdOrCtrl+E"))?;
     let file_close =
         MenuItem::with_id(app, "file_close", "Close Board", true, Some("CmdOrCtrl+W"))?;
     let file_menu = Submenu::with_items(
@@ -426,30 +540,28 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
         ],
     )?;
 
-    let settings_theme = MenuItem::with_id(
-        app,
-        "settings_theme",
-        "Chuyển giao diện sáng / tối",
-        true,
-        None::<&str>,
-    )?;
     let settings_shortcuts = MenuItem::with_id(
         app,
         "settings_shortcuts",
-        "Phím tắt",
+        "Keyboard Shortcuts…",
         true,
         Some("CmdOrCtrl+/"),
     )?;
-    let settings_menu = Submenu::with_items(
+    let settings_menu = Submenu::with_items(app, "Settings", true, &[&settings_shortcuts])?;
+
+    let view_grid = CheckMenuItem::with_id(app, "view_grid", "Grid", true, false, None::<&str>)?;
+    let view_ruler = CheckMenuItem::with_id(app, "view_ruler", "Ruler", true, false, None::<&str>)?;
+    let view_dark_mode =
+        CheckMenuItem::with_id(app, "view_dark_mode", "Dark Mode", true, false, None::<&str>)?;
+    let view_menu = Submenu::with_items(
         app,
-        "Settings",
+        "View",
         true,
-        &[
-            &settings_theme,
-            &PredefinedMenuItem::separator(app)?,
-            &settings_shortcuts,
-        ],
+        &[&view_grid, &view_ruler, &view_dark_mode],
     )?;
+
+    let pref_mcp = MenuItem::with_id(app, "pref_mcp", "MCP Server…", true, None::<&str>)?;
+    let preferences_menu = Submenu::with_items(app, "Preferences", true, &[&pref_mcp])?;
 
     let app_menu = Submenu::with_items(
         app,
@@ -465,7 +577,16 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
             &PredefinedMenuItem::quit(app, None)?,
         ],
     )?;
-    Menu::with_items(app, &[&app_menu, &file_menu, &settings_menu])
+    Menu::with_items(
+        app,
+        &[
+            &app_menu,
+            &file_menu,
+            &settings_menu,
+            &view_menu,
+            &preferences_menu,
+        ],
+    )
 }
 
 #[derive(Clone, serde::Serialize)]
@@ -528,8 +649,11 @@ pub fn run() {
                 "file_save_as" => Some("save_as"),
                 "file_export" => Some("export"),
                 "file_close" => Some("close"),
-                "settings_theme" => Some("toggle_theme"),
                 "settings_shortcuts" => Some("shortcuts"),
+                "view_grid" => Some("toggle_grid"),
+                "view_ruler" => Some("toggle_ruler"),
+                "view_dark_mode" => Some("toggle_theme"),
+                "pref_mcp" => Some("mcp"),
                 _ => None,
             };
             if let Some(action) = action {
@@ -558,6 +682,7 @@ pub fn run() {
             app_state.spawn_linked_fsd_watcher(app.handle().clone());
             let room_state = P2pRoomState::with_data_root(&data_root);
             app.manage(room_state.clone());
+            mcp_bridge::spawn_mcp_bridge(app.handle().clone(), app_state.clone(), room_state.clone());
             let core_root = data_root.join("p2p");
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
@@ -610,6 +735,7 @@ pub fn run() {
             get_p2p_room_state,
             set_p2p_room_active,
             set_p2p_peer_role,
+            kick_p2p_peer,
             sync_p2p_tabs,
             close_p2p_room,
             get_merge_conflicts,
@@ -620,7 +746,11 @@ pub fn run() {
             window_toggle_maximize,
             window_is_maximized,
             window_close,
-            window_start_dragging
+            window_start_dragging,
+            get_mcp_server_info,
+            sync_theme_menu,
+            sync_grid_menu,
+            sync_ruler_menu
         ])
         .build(tauri::generate_context!());
     match app {

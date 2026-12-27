@@ -9,14 +9,17 @@ import {
   type ScrollRange,
 } from "../../lib/canvas/scroll";
 
-const props = defineProps<{ orientation: "horizontal" | "vertical"; axis: ScrollAxis }>();
+const props = withDefaults(
+  defineProps<{ orientation: "horizontal" | "vertical"; axis: ScrollAxis; offset?: number }>(),
+  { offset: 0 }
+);
 const emit = defineEmits<{ (e: "scroll", view: number): void }>();
 
 const THICKNESS = 12;
 const PAGE_RATIO = 0.9;
 
 const horizontal = computed(() => props.orientation === "horizontal");
-const track = computed(() => props.axis.viewSize - THICKNESS); // chừa góc giao hai thanh
+const track = computed(() => Math.max(1, props.axis.viewSize - THICKNESS - props.offset)); // chừa góc giao hai thanh & thước
 // Giữ nguyên vùng cuộn trong lúc kéo, nếu không con trượt sẽ chạy khỏi con trỏ.
 const drag = ref<{ pointer: number; offset: number; range: ScrollRange } | null>(null);
 const range = computed(() => drag.value?.range ?? scrollRange(props.axis));
@@ -85,6 +88,7 @@ function pageToward(e: PointerEvent) {
 <style scoped>
 .canvas-scrollbar {
   --thickness: v-bind("`${THICKNESS}px`");
+  --offset: v-bind("`${offset}px`");
   position: absolute;
   user-select: none;
   touch-action: none;
@@ -92,11 +96,11 @@ function pageToward(e: PointerEvent) {
 .horizontal {
   right: var(--thickness);
   bottom: 0;
-  left: 0;
+  left: var(--offset);
   height: var(--thickness);
 }
 .vertical {
-  top: 0;
+  top: var(--offset);
   right: 0;
   bottom: var(--thickness);
   width: var(--thickness);

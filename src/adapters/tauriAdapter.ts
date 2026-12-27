@@ -18,6 +18,7 @@ import type {
   FileDropEvent,
   FileMenuAction,
   FsdSyncEvent,
+  McpServerInfo,
   MergeConflictsResolvedEvent,
   RoomShareState,
   RoomTabMeta,
@@ -232,6 +233,10 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<RoomShareState>("set_p2p_peer_role", { boardId, peerId, role });
   }
 
+  async kickPeer(boardId: string, peerId: string): Promise<RoomShareState> {
+    return getTauriInvoke()<RoomShareState>("kick_p2p_peer", { boardId, peerId });
+  }
+
   async subscribeMergeConflicts(
     boardId: string,
     listener: (conflicts: NodeConflict[]) => void
@@ -315,5 +320,9 @@ export class TauriAdapter implements BackendAdapter {
 
   async redoBoard(boardId: string): Promise<UndoRedoResult> {
     return getTauriInvoke()<UndoRedoResult>("redo_board", { boardId });
+  }
+
+  async getMcpServerInfo(): Promise<McpServerInfo> {
+    return getTauriInvoke()<McpServerInfo>("get_mcp_server_info");
   }
 }

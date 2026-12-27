@@ -89,7 +89,9 @@ const ownerInitials = computed(() => {
 });
 
 const soloItems = computed(() => items.value.filter((i) => i.space === "solo"));
-const teamItems = computed(() => items.value.filter((i) => i.space === "team"));
+const teamItems = computed(() =>
+  items.value.filter((i) => i.space === "team" && i.role !== "Kicked")
+);
 
 const soloCount = computed(() => soloItems.value.length);
 const soloSheetsCount = computed(() =>
@@ -105,6 +107,7 @@ const teamAvatars = computed<FolderAvatarItem[]>(() => {
   const result: FolderAvatarItem[] = [];
   for (const item of teamItems.value) {
     for (const peer of item.peers ?? []) {
+      if (peer.role === "kicked") continue;
       const key = peer.peerId;
       if (seen.has(key)) continue;
       seen.add(key);
@@ -351,9 +354,16 @@ async function handleRoleChange(peerId: string, role: BoardAccessRole): Promise<
     if (activeAccessItem.value?.id === target.id) {
       applyAccessState(nextState);
     }
-    notify.success(role === "can_edit" ? "Đã cấp quyền chỉnh sửa" : "Đã chuyển sang chỉ xem", {
-      id: "peer-role",
-    });
+    notify.success(
+      role === "kicked"
+        ? "Đã đuổi thành viên khỏi phòng"
+        : role === "can_edit"
+          ? "Đã cấp quyền chỉnh sửa"
+          : "Đã chuyển sang chỉ xem",
+      {
+        id: "peer-role",
+      }
+    );
   } catch (err: unknown) {
     accessError.value =
       typeof err === "string"
@@ -361,6 +371,33 @@ async function handleRoleChange(peerId: string, role: BoardAccessRole): Promise<
         : err instanceof Error
           ? err.message
           : "Không thể cập nhật quyền thành viên.";
+  } finally {
+    accessUpdatingPeerId.value = null;
+  }
+}
+
+async function handleKickPeer(peerId: string): Promise<void> {
+  const target = activeAccessItem.value;
+  if (!target) return;
+  if (!props.adapter.kickPeer) {
+    accessError.value = "Môi trường hiện tại chưa hỗ trợ đuổi thành viên.";
+    return;
+  }
+  accessUpdatingPeerId.value = peerId;
+  accessError.value = null;
+  try {
+    const nextState = await props.adapter.kickPeer(target.id, peerId);
+    if (activeAccessItem.value?.id === target.id) {
+      applyAccessState(nextState);
+    }
+    notify.success("Đã đuổi thành viên khỏi phòng", { id: "peer-role" });
+  } catch (err: unknown) {
+    accessError.value =
+      typeof err === "string"
+        ? err
+        : err instanceof Error
+          ? err.message
+          : "Không thể đuổi thành viên khỏi phòng.";
   } finally {
     accessUpdatingPeerId.value = null;
   }
@@ -433,7 +470,9 @@ let isUnmounted = false;
 function syncTeamRoomSubscriptions(): void {
   if (!props.adapter.subscribeRoomState || isUnmounted) return;
   const teamIds = new Set(
-    items.value.filter((item) => item.space === "team").map((item) => item.id)
+    items.value
+      .filter((item) => item.space === "team" && item.role !== "Kicked")
+      .map((item) => item.id)
   );
 
   for (const [boardId, unsub] of roomSubscriptions) {
@@ -452,7 +491,9 @@ function syncTeamRoomSubscriptions(): void {
       })
       .then((unsub) => {
         pendingSubBoardIds.delete(boardId);
-        const stillTeam = items.value.some((item) => item.id === boardId && item.space === "team");
+        const stillTeam = items.value.some(
+          (item) => item.id === boardId && item.space === "team" && item.role !== "Kicked"
+        );
         if (isUnmounted || !stillTeam) {
           unsub();
           return;
@@ -468,7 +509,7 @@ function syncTeamRoomSubscriptions(): void {
 watch(
   () =>
     items.value
-      .filter((item) => item.space === "team")
+      .filter((item) => item.space === "team" && item.role !== "Kicked")
       .map((item) => item.id)
       .sort()
       .join("\0"),
@@ -554,6 +595,7 @@ onBeforeUnmount(() => {
     <main class="workspace-main">
       <WorkspaceHeader
         ref="headerRef"
+        class="shrink-0"
         :search-query="searchQuery"
         :creating-board="creatingBoard"
         :active-filter="activeFilter"
@@ -642,6 +684,7 @@ onBeforeUnmount(() => {
       @create-room="handleCreateAccessRoom"
       @move-to-solo="handleMoveToSolo"
       @role-change="handleRoleChange"
+      @kick-peer="handleKickPeer"
       @close-room="handleCloseRoom"
     />
   </div>
@@ -661,21 +704,28 @@ onBeforeUnmount(() => {
 .workspace-main {
   flex: 1;
   min-width: 0;
-  overflow: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .content {
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  padding: 16px 40px 36px;
+  padding: 16px 40px 24px;
   display: flex;
   flex-direction: column;
   gap: 18px;
+  overflow: hidden;
 }
 
 .warning-stack {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .warning-banner {

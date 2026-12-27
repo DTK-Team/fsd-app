@@ -245,6 +245,7 @@ pub struct BoardDocument {
 pub enum BoardAccessRole {
     CanView,
     CanEdit,
+    Kicked,
 }
 
 /// Full runtime IPC payload sent from Rust to Vue when opening a board.
@@ -630,7 +631,8 @@ pub fn parse_document(json: &str) -> Result<BoardDocument, ContractError> {
     Ok(doc)
 }
 
-fn validate_shape_node(node: &ShapeNode) -> Result<(), ContractError> {
+/// Validates a single `ShapeNode` against v1 contract constraints.
+pub fn validate_shape_node(node: &ShapeNode) -> Result<(), ContractError> {
     if node.id.trim().is_empty() {
         return Err(ContractError::invalid_document(
             "ShapeNode.id must not be empty",

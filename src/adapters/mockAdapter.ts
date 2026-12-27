@@ -19,6 +19,7 @@ import type {
   BackendAdapter,
   BoardDeltaListener,
   EphemeralListener,
+  McpServerInfo,
   RoomShareState,
   SnapshotSummary,
   UndoRedoResult,
@@ -458,11 +459,19 @@ export class MockAdapter implements BackendAdapter {
     const current = await this.getRoomShareState(boardId);
     const updated: RoomShareState = {
       ...current,
-      peers: current.peers.map((peer) => (peer.peerId === peerId ? { ...peer, role } : peer)),
+      peers: current.peers.map((peer) =>
+        peer.peerId === peerId
+          ? { ...peer, role, online: role === "kicked" ? false : peer.online }
+          : peer
+      ),
     };
     this.roomStates.set(boardId, updated);
     this.emitRoomState(boardId, updated);
     return updated;
+  }
+
+  async kickPeer(boardId: string, peerId: string): Promise<RoomShareState> {
+    return this.setPeerRole(boardId, peerId, "kicked");
   }
 
   async subscribeMergeConflicts(): Promise<Unsubscribe> {
@@ -663,6 +672,32 @@ export class MockAdapter implements BackendAdapter {
       applied: true,
       canUndo: undoStack.length > 0,
       canRedo: redoStack.length > 0,
+    };
+  }
+
+  async getMcpServerInfo(): Promise<McpServerInfo> {
+    const isWindows =
+      typeof navigator !== "undefined" && /Win/i.test(navigator.platform || navigator.userAgent);
+    const isLinux =
+      typeof navigator !== "undefined" && /Linux/i.test(navigator.platform || navigator.userAgent);
+    const platform: McpServerInfo["platform"] = isWindows ? "windows" : isLinux ? "linux" : "macos";
+    return {
+      bridgeActive: false,
+      binaryPath:
+        platform === "windows"
+          ? "C:\\path\\to\\fsd-mcp.exe"
+          : "/path/to/src-tauri/target/debug/fsd-mcp",
+      binaryExists: false,
+      dataRoot:
+        platform === "windows"
+          ? "%APPDATA%\\com.drawteam.fsd"
+          : platform === "linux"
+            ? "~/.local/share/com.drawteam.fsd"
+            : "~/Library/Application Support/com.drawteam.fsd",
+      socketPath:
+        platform === "windows" ? "\\\\.\\pipe\\drawteam-fsd-mcp" : "/tmp/fsd-mcp/bridge.sock",
+      transport: "stdio",
+      platform,
     };
   }
 }

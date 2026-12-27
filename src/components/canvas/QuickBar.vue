@@ -113,7 +113,8 @@ function onWheel(e: WheelEvent) {
 <template>
   <div
     ref="rootRef"
-    class="pointer-events-none absolute top-4 right-5 bottom-20 z-10 flex items-start gap-2 text-[var(--text-primary)]"
+    class="pointer-events-none absolute right-5 bottom-20 z-10 flex items-start gap-2 text-[var(--text-primary)]"
+    :style="{ top: 'calc(1rem + var(--ruler-offset, 0px))' }"
   >
     <section
       v-if="picking !== null"
