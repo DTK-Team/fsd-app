@@ -84,7 +84,11 @@ const props = withDefaults(
   // TODO(DRA-4): nối cờ quyền thật từ nhóm (Chí Trọng/adapter); hiện chỉ đọc cờ.
   { canEdit: true }
 );
-const emit = defineEmits<{ (e: "selection-change", ids: string[]): void }>();
+const emit = defineEmits<{
+  (e: "selection-change", ids: string[]): void;
+  (e: "undo"): void;
+  (e: "redo"): void;
+}>();
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
@@ -633,6 +637,12 @@ useShortcuts({
   ...actions,
   paste: () => void actions.paste(),
   duplicate: () => void actions.duplicate(),
+  undo: () => {
+    if (props.canEdit) emit("undo");
+  },
+  redo: () => {
+    if (props.canEdit) emit("redo");
+  },
   escape: () => {
     if (
       stamp.cancel() ||
@@ -660,28 +670,29 @@ const menuItems = computed<MenuItem[]>(() => {
   const hasSelection = selection.ids.value.length > 0;
   const copyItem: MenuItem = {
     id: "copy",
-    label: "Copy",
+    label: "Sao chép",
     hint: `${MOD}C`,
     disabled: !hasSelection,
   };
-  if (!props.canEdit) return [copyItem]; // Can view: chỉ còn Copy
+  if (!props.canEdit) return [copyItem]; // Can view: chỉ còn Sao chép
   const needsSelection = !hasSelection;
   return [
     copyItem,
-    { id: "paste", label: "Paste", hint: `${MOD}V`, disabled: !clipboard.hasClipboard.value },
-    { id: "duplicate", label: "Duplicate", hint: `${MOD}D`, disabled: needsSelection },
-    // TODO(DRA-24): nối Group/Ungroup, Lock/Unlock, Hide/Show. TODO(DRA-19): Export Selected.
-    { id: "group", label: "Group / Ungroup", disabled: true, separatorBefore: true },
-    { id: "lock", label: "Lock / Unlock", disabled: true },
-    { id: "hide", label: "Hide / Show", disabled: true },
-    { id: "forward", label: "Bring Forward", hint: `${MOD}]`, disabled: needsSelection },
-    { id: "backward", label: "Send Backward", hint: `${MOD}[`, disabled: needsSelection },
-    { id: "front", label: "Bring to Front", disabled: needsSelection },
-    { id: "back", label: "Send to Back", disabled: needsSelection },
-    { id: "export", label: "Export Selected", disabled: true, separatorBefore: true },
+    { id: "paste", label: "Dán", hint: `${MOD}V`, disabled: !clipboard.hasClipboard.value },
+    { id: "duplicate", label: "Nhân bản", hint: `${MOD}D`, disabled: needsSelection },
+    {
+      id: "forward",
+      label: "Đưa lên một lớp",
+      hint: `${MOD}]`,
+      disabled: needsSelection,
+      separatorBefore: true,
+    },
+    { id: "backward", label: "Đẩy xuống một lớp", hint: `${MOD}[`, disabled: needsSelection },
+    { id: "front", label: "Đưa lên trên cùng", disabled: needsSelection },
+    { id: "back", label: "Đẩy xuống dưới cùng", disabled: needsSelection },
     {
       id: "delete",
-      label: "Delete",
+      label: "Xóa",
       hint: "Del",
       disabled: needsSelection,
       danger: true,

@@ -123,6 +123,49 @@ async fn main() -> Result<()> {
                 CoreEvent::SyncError { message, .. } => {
                     eprintln!("\n[SYNC ERROR] {}", message);
                 }
+                CoreEvent::ConflictsDetected {
+                    topic_id,
+                    conflicts,
+                } => {
+                    println!(
+                        "\n[CONFLICT] topic={} count={}",
+                        topic_id,
+                        conflicts.len()
+                    );
+                }
+                CoreEvent::ConflictsResolved {
+                    topic_id,
+                    remaining,
+                    resolved_count,
+                    resolver_name,
+                    concurrent,
+                    ..
+                } => {
+                    println!(
+                        "\n[CONFLICT RESOLVED] topic={} resolved={} remaining={} by={} concurrent={}",
+                        topic_id,
+                        resolved_count,
+                        remaining.len(),
+                        resolver_name,
+                        concurrent
+                    );
+                }
+                CoreEvent::RoomRecovered {
+                    topic_id,
+                    source,
+                    wal_frames_replayed,
+                    wal_truncated,
+                    quarantined_files,
+                } => {
+                    eprintln!(
+                        "\n[RECOVERED] topic={} source={} wal_frames={} truncated={} quarantined={}",
+                        topic_id,
+                        source,
+                        wal_frames_replayed,
+                        wal_truncated,
+                        quarantined_files.len()
+                    );
+                }
             }
         }
     });

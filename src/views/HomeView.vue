@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import type { BoardAccessRole, BoardMeta } from "@drawteam/contract";
+import { AlertTriangle, X } from "lucide-vue-next";
+import type { BoardAccessRole, BoardMeta, StorageWarning } from "@drawteam/contract";
 import type {
   BackendAdapter,
   RoomPeerPresence,
@@ -10,6 +11,7 @@ import type {
 import { useBoards, type SpaceKind, type WorkspaceBoardItem } from "../composables/useBoards";
 import BoardListSection from "../components/workspace/BoardListSection.vue";
 import type { FolderAvatarItem } from "../components/workspace/FolderIllustration.vue";
+import ConfirmDeleteModal from "../components/workspace/ConfirmDeleteModal.vue";
 import JoinRoomModal from "../components/workspace/JoinRoomModal.vue";
 import SpaceAccessModal from "../components/workspace/SpaceAccessModal.vue";
 import WorkspaceHeader from "../components/workspace/WorkspaceHeader.vue";
@@ -19,7 +21,7 @@ import { saveActiveSheet } from "../lib/canvas/sheets";
 import { notify } from "../lib/notify";
 
 const DISPLAY_NAME_KEY = "fsd.profile.displayName";
-const AVATAR_COLORS = ["#18181b", "#059669", "#7c3aed", "#d97706", "#2563eb", "#db2777"] as const;
+const AVATAR_COLORS = ["#18181b", "#047857", "#7c3aed", "#b45309", "#2563eb", "#db2777"] as const;
 
 const props = defineProps<{ adapter: BackendAdapter }>();
 const emit = defineEmits<{ (e: "open-board", board: BoardMeta, tabId?: string): void }>();
@@ -145,10 +147,7 @@ async function handleQuickCreate(space: SpaceKind, spaceLabel?: string): Promise
     if (space === "team") {
       markBoardShared(metaToOpen.id, metaToOpen.title, 0, true);
     }
-    notify.success("Đã tạo tệp mới", {
-      description: created.item.name,
-      id: "create-board",
-    });
+    notify.success(`Đã tạo ${created.item.name}`, { id: "create-board" });
     emit("open-board", metaToOpen, metaToOpen.id);
   } catch (err: unknown) {
     notify.error("Không thể tạo tệp mới", {
@@ -184,17 +183,13 @@ async function handleRenameBoard(item: WorkspaceBoardItem, nextTitle: string): P
     notify.error("Không thể đổi tên tệp", { description: result.message });
     return;
   }
-  notify.success("Đã đổi tên tệp", {
-    description: result.item.name,
-    id: "rename-board",
-  });
+  notify.success("Đã đổi tên tệp", { id: "rename-board" });
 }
 
 async function handleJoinSubmit(payload: {
   code: string;
   displayName: string;
   spaceName?: string;
-  colorLabel: string;
 }): Promise<void> {
   if (joiningRoom.value) return;
   joiningRoom.value = true;
@@ -206,14 +201,16 @@ async function handleJoinSubmit(payload: {
       return;
     }
     modalJoinOpen.value = false;
-    notify.success("Đã tham gia phòng cộng tác", {
-      description: result.item.name,
-      id: "join-room",
-    });
+    notify.success(`Đã vào phòng ${result.item.name}`, { id: "join-room" });
     emit("open-board", result.item.meta, result.item.tabs[0]?.id ?? result.item.meta.id);
   } finally {
     joiningRoom.value = false;
   }
+}
+
+function warningBoardTitle(boardId: string): string {
+  const matched = items.value.find((item) => item.id === boardId);
+  return matched?.name ?? boardId;
 }
 
 function applyAccessState(state: RoomShareState): void {
@@ -321,10 +318,7 @@ async function handleCreateAccessRoom(): Promise<void> {
       ?.writeText(joinCode)
       .then(() => true)
       .catch(() => false);
-    notify.success("Đã mở phòng chia sẻ", {
-      description: copied
-        ? "Liên kết mời đã được sao chép vào bộ nhớ tạm."
-        : "Sao chép liên kết mời để gửi cho thành viên.",
+    notify.success(copied ? "Đã mở phòng và sao chép liên kết" : "Đã mở phòng chia sẻ", {
       id: "room-invite",
     });
   } catch (err: unknown) {
@@ -344,9 +338,7 @@ function handleMoveToSolo(): void {
   if (!target) return;
   markBoardUnshared(target.id);
   closeAccessModal();
-  notify.info("Đã chuyển về không gian cá nhân", {
-    description: target.name,
-  });
+  notify.info("Đã chuyển về không gian cá nhân");
 }
 
 async function handleRoleChange(peerId: string, role: BoardAccessRole): Promise<void> {
@@ -359,11 +351,7 @@ async function handleRoleChange(peerId: string, role: BoardAccessRole): Promise<
     if (activeAccessItem.value?.id === target.id) {
       applyAccessState(nextState);
     }
-    notify.success("Đã cập nhật quyền thành viên", {
-      description:
-        role === "can_edit"
-          ? "Thành viên hiện có thể chỉnh sửa bảng."
-          : "Thành viên đã chuyển sang chế độ chỉ xem.",
+    notify.success(role === "can_edit" ? "Đã cấp quyền chỉnh sửa" : "Đã chuyển sang chỉ xem", {
       id: "peer-role",
     });
   } catch (err: unknown) {
@@ -389,10 +377,7 @@ async function confirmDeleteBoard(): Promise<void> {
   try {
     await deleteBoardItem(target.id);
     pendingDelete.value = null;
-    notify.success("Đã xóa tệp", {
-      description: target.name,
-      id: "delete-board",
-    });
+    notify.success(`Đã xóa ${target.name}`, { id: "delete-board" });
   } catch (err: unknown) {
     notify.error("Không thể xóa tệp", {
       description: err instanceof Error ? err.message : "Vui lòng thử lại sau.",
@@ -412,12 +397,8 @@ async function handleCloseRoom(): Promise<void> {
       await props.adapter.closeRoom(target.id);
     }
     markBoardUnshared(target.id);
-    const label = target.name;
     closeAccessModal();
-    notify.success("Đã dừng chia sẻ phòng", {
-      description: `${label} đã chuyển về chế độ riêng tư.`,
-      id: "close-room",
-    });
+    notify.success("Đã dừng chia sẻ phòng", { id: "close-room" });
   } catch (err: unknown) {
     accessError.value =
       typeof err === "string"
@@ -438,9 +419,10 @@ function handleKeydown(event: KeyboardEvent): void {
   }
   if (event.key === "Escape") {
     if (event.defaultPrevented) return;
-    if (pendingDelete.value) pendingDelete.value = null;
-    else if (modalAccessOpen.value) closeAccessModal();
-    else if (modalJoinOpen.value) modalJoinOpen.value = false;
+    if (pendingDelete.value) {
+      if (!deletingBoard.value) pendingDelete.value = null;
+    } else if (modalAccessOpen.value) closeAccessModal();
+    else if (modalJoinOpen.value && !joiningRoom.value) modalJoinOpen.value = false;
   }
 }
 
@@ -502,10 +484,53 @@ function handleStorageSync(event: StorageEvent): void {
   }
 }
 
+const storageWarnings = ref<StorageWarning[]>([]);
+let unsubscribeWarnings: Unsubscribe | null = null;
+
+async function refreshStorageWarnings(): Promise<void> {
+  if (!props.adapter.getStorageWarnings || isUnmounted) return;
+  try {
+    storageWarnings.value = await props.adapter.getStorageWarnings();
+  } catch {
+    // Không chặn tải danh sách bảng nếu không đọc được cảnh báo lưu trữ.
+  }
+}
+
+async function handleDismissWarning(warning: StorageWarning): Promise<void> {
+  storageWarnings.value = storageWarnings.value.filter(
+    (w) => !(w.boardId === warning.boardId && w.kind === warning.kind)
+  );
+  if (props.adapter.dismissStorageWarning) {
+    try {
+      await props.adapter.dismissStorageWarning(warning.boardId, warning.kind);
+    } catch {
+      // Đã ẩn tạm trên UI.
+    }
+  }
+}
+
 onMounted(() => {
   window.addEventListener("keydown", handleKeydown);
   window.addEventListener("storage", handleStorageSync);
-  void loadBoards();
+  void loadBoards().finally(() => {
+    void refreshStorageWarnings();
+  });
+  if (props.adapter.subscribeStorageWarnings) {
+    void props.adapter
+      .subscribeStorageWarnings((warnings) => {
+        storageWarnings.value = warnings;
+      })
+      .then((unsub) => {
+        if (isUnmounted) {
+          unsub();
+          return;
+        }
+        unsubscribeWarnings = unsub;
+      })
+      .catch(() => {
+        // Không chặn HomeView nếu không đăng ký được listener.
+      });
+  }
 });
 
 onBeforeUnmount(() => {
@@ -514,6 +539,8 @@ onBeforeUnmount(() => {
   window.removeEventListener("storage", handleStorageSync);
   unsubscribeAccessRoom?.();
   unsubscribeAccessRoom = null;
+  unsubscribeWarnings?.();
+  unsubscribeWarnings = null;
   for (const unsub of roomSubscriptions.values()) {
     unsub();
   }
@@ -545,6 +572,27 @@ onBeforeUnmount(() => {
       />
 
       <div class="content">
+        <div v-if="storageWarnings.length > 0" class="warning-stack" role="status">
+          <div
+            v-for="warning in storageWarnings"
+            :key="`${warning.boardId}:${warning.kind}`"
+            class="warning-banner"
+          >
+            <AlertTriangle class="warning-icon" />
+            <div class="warning-body">
+              <strong>{{ warningBoardTitle(warning.boardId) }}:</strong> {{ warning.message }}
+              <span v-if="warning.detail" class="warning-detail"> ({{ warning.detail }})</span>
+            </div>
+            <button
+              type="button"
+              class="warning-close"
+              aria-label="Đóng cảnh báo"
+              @click="handleDismissWarning(warning)"
+            >
+              <X class="warning-close-icon" />
+            </button>
+          </div>
+        </div>
         <BoardListSection
           :loading="loading"
           :error="error"
@@ -561,39 +609,12 @@ onBeforeUnmount(() => {
       </div>
     </main>
 
-    <div v-if="pendingDelete" class="confirm-backdrop" @click.self="pendingDelete = null">
-      <div
-        class="confirm-card"
-        role="alertdialog"
-        aria-modal="true"
-        aria-labelledby="delete-board-title"
-      >
-        <h2 id="delete-board-title" class="confirm-title">Xóa board?</h2>
-        <p class="confirm-desc">
-          Bạn có chắc muốn xóa
-          <strong>{{ pendingDelete.name.replace(/\.fsd$/i, "") }}</strong> không? Thao tác này không
-          thể hoàn tác.
-        </p>
-        <div class="confirm-actions">
-          <button
-            type="button"
-            class="confirm-cancel"
-            :disabled="deletingBoard"
-            @click="pendingDelete = null"
-          >
-            Hủy
-          </button>
-          <button
-            type="button"
-            class="confirm-danger"
-            :disabled="deletingBoard"
-            @click="confirmDeleteBoard"
-          >
-            {{ deletingBoard ? "Đang xóa..." : "Xóa" }}
-          </button>
-        </div>
-      </div>
-    </div>
+    <ConfirmDeleteModal
+      :item="pendingDelete"
+      :deleting="deletingBoard"
+      @cancel="pendingDelete = null"
+      @confirm="confirmDeleteBoard"
+    />
 
     <JoinRoomModal
       :open="modalJoinOpen"
@@ -651,72 +672,63 @@ onBeforeUnmount(() => {
   gap: 18px;
 }
 
-.confirm-backdrop {
-  position: fixed;
-  inset: 0;
-  z-index: 60;
+.warning-stack {
   display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(9, 9, 11, 0.28);
-  padding: 16px;
-}
-
-.confirm-card {
-  width: 380px;
-  max-width: 100%;
-  border: 1px solid var(--border-default);
-  border-radius: 14px;
-  background: var(--bg-elevated);
-  color: var(--text-primary);
-  box-shadow: 0 24px 60px rgba(9, 9, 11, 0.22);
-  padding: 20px 22px;
-}
-
-.confirm-title {
-  margin: 0;
-  font-size: 16px;
-  font-weight: 700;
-}
-
-.confirm-desc {
-  margin: 8px 0 18px;
-  font-size: 13.5px;
-  color: var(--text-secondary);
-  line-height: 1.5;
-}
-
-.confirm-actions {
-  display: flex;
-  justify-content: flex-end;
+  flex-direction: column;
   gap: 8px;
 }
 
-.confirm-cancel,
-.confirm-danger {
-  height: 36px;
-  padding: 0 16px;
-  border-radius: 8px;
+.warning-banner {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+  background: var(--warning-soft);
+  color: var(--warning-text);
+  border-radius: 10px;
+  padding: 10px 12px;
   font-size: 13px;
-  font-weight: 600;
+  line-height: 1.45;
+}
+
+.warning-icon {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+.warning-body {
+  flex: 1;
+  min-width: 0;
+}
+
+.warning-detail {
+  color: var(--warning-text);
+  opacity: 0.9;
+  font-size: 12px;
+}
+
+.warning-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
+  border: none;
+  background: transparent;
+  color: var(--warning-text);
   cursor: pointer;
+  border-radius: 6px;
 }
 
-.confirm-cancel {
-  border: 1px solid var(--border-default);
-  background: var(--bg-app);
-  color: var(--text-primary);
+.warning-close:hover {
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
 }
 
-.confirm-danger {
-  border: 0;
-  background: var(--danger);
-  color: #fff;
-}
-
-.confirm-cancel:disabled,
-.confirm-danger:disabled {
-  opacity: 0.6;
-  cursor: not-allowed;
+.warning-close-icon {
+  width: 15px;
+  height: 15px;
 }
 </style>

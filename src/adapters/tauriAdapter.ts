@@ -4,8 +4,12 @@ import type {
   BoardDelta,
   BoardMeta,
   BoardSnapshot,
+  ConflictResolutionEntry,
   EphemeralPayload,
+  NodeConflict,
   OpenFsdResult,
+  StorageWarning,
+  StorageWarningKind,
 } from "@drawteam/contract";
 import type {
   BackendAdapter,
@@ -14,8 +18,12 @@ import type {
   FileDropEvent,
   FileMenuAction,
   FsdSyncEvent,
+  MergeConflictsResolvedEvent,
   RoomShareState,
   RoomTabMeta,
+  SnapshotSummary,
+  UndoRedoResult,
+  UndoRedoState,
   Unsubscribe,
 } from "./backendAdapter";
 
@@ -222,5 +230,90 @@ export class TauriAdapter implements BackendAdapter {
     role: BoardAccessRole
   ): Promise<RoomShareState> {
     return getTauriInvoke()<RoomShareState>("set_p2p_peer_role", { boardId, peerId, role });
+  }
+
+  async subscribeMergeConflicts(
+    boardId: string,
+    listener: (conflicts: NodeConflict[]) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<NodeConflict[]>(`fsd://board/${boardId}/conflicts`, listener);
+  }
+
+  async subscribeMergeConflictsResolved(
+    boardId: string,
+    listener: (event: MergeConflictsResolvedEvent) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<MergeConflictsResolvedEvent>(
+      `fsd://board/${boardId}/conflicts-resolved`,
+      listener
+    );
+  }
+
+  async subscribeStorageWarnings(
+    listener: (warnings: StorageWarning[]) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<StorageWarning[]>("fsd://storage-warnings", listener);
+  }
+
+  async subscribeSnapshots(
+    boardId: string,
+    listener: (items: SnapshotSummary[]) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<SnapshotSummary[]>(`fsd://board/${boardId}/snapshots`, listener);
+  }
+
+  async getMergeConflicts(boardId: string): Promise<NodeConflict[]> {
+    return getTauriInvoke()<NodeConflict[]>("get_merge_conflicts", { boardId });
+  }
+
+  async resolveMergeConflicts(
+    boardId: string,
+    choices: ConflictResolutionEntry[]
+  ): Promise<number> {
+    return getTauriInvoke()<number>("resolve_merge_conflicts", { boardId, choices });
+  }
+
+  async getStorageWarnings(): Promise<StorageWarning[]> {
+    return getTauriInvoke()<StorageWarning[]>("get_storage_warnings");
+  }
+
+  async dismissStorageWarning(boardId: string, kind: StorageWarningKind): Promise<boolean> {
+    return getTauriInvoke()<boolean>("dismiss_storage_warning", { boardId, kind });
+  }
+
+  async listSnapshots(boardId: string): Promise<SnapshotSummary[]> {
+    return getTauriInvoke()<SnapshotSummary[]>("list_snapshots", { boardId });
+  }
+
+  async createSnapshot(
+    boardId: string,
+    label?: string | null,
+    isAuto = false
+  ): Promise<SnapshotSummary | null> {
+    return getTauriInvoke()<SnapshotSummary | null>("create_snapshot", {
+      boardId,
+      label: label?.trim() || null,
+      isAuto,
+    });
+  }
+
+  async restoreSnapshot(boardId: string, snapshotId: string): Promise<BoardSnapshot> {
+    return getTauriInvoke()<BoardSnapshot>("restore_snapshot", { boardId, snapshotId });
+  }
+
+  async deleteSnapshot(boardId: string, snapshotId: string): Promise<void> {
+    await getTauriInvoke()<void>("delete_snapshot", { boardId, snapshotId });
+  }
+
+  async getUndoRedoState(boardId: string): Promise<UndoRedoState> {
+    return getTauriInvoke()<UndoRedoState>("get_undo_redo_state", { boardId });
+  }
+
+  async undoBoard(boardId: string): Promise<UndoRedoResult> {
+    return getTauriInvoke()<UndoRedoResult>("undo_board", { boardId });
+  }
+
+  async redoBoard(boardId: string): Promise<UndoRedoResult> {
+    return getTauriInvoke()<UndoRedoResult>("redo_board", { boardId });
   }
 }

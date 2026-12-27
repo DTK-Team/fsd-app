@@ -1,21 +1,26 @@
 <script setup lang="ts">
 import { Toaster } from "vue-sonner";
 import { AlertCircle, AlertTriangle, Check, Info, Loader2, X } from "lucide-vue-next";
-import { useTheme } from "../../composables/useTheme";
 
-const { theme } = useTheme();
+withDefaults(
+  defineProps<{
+    offsetBottom?: number;
+  }>(),
+  {
+    offsetBottom: 24,
+  }
+);
 </script>
 
 <template>
   <Toaster
     class="fsd-toaster"
-    :theme="theme"
-    position="bottom-right"
-    :visible-toasts="4"
+    theme="dark"
+    position="bottom-center"
+    :visible-toasts="3"
     :gap="8"
-    :offset="{ bottom: 44, right: 16 }"
+    :offset="{ bottom: offsetBottom }"
     :mobile-offset="{ bottom: 16, right: 12, left: 12 }"
-    close-button
     close-button-position="top-right"
     container-aria-label="Thông báo ứng dụng"
     :toast-options="{
@@ -24,22 +29,22 @@ const { theme } = useTheme();
   >
     <template #success-icon>
       <span class="fsd-toast-badge fsd-toast-badge--success" aria-hidden="true">
-        <Check class="h-3.5 w-3.5" :stroke-width="2.4" />
+        <Check class="h-3 w-3" :stroke-width="3" />
       </span>
     </template>
     <template #info-icon>
       <span class="fsd-toast-badge fsd-toast-badge--info" aria-hidden="true">
-        <Info class="h-3.5 w-3.5" :stroke-width="2.2" />
+        <Info class="h-3 w-3" :stroke-width="2.6" />
       </span>
     </template>
     <template #warning-icon>
       <span class="fsd-toast-badge fsd-toast-badge--warning" aria-hidden="true">
-        <AlertTriangle class="h-3.5 w-3.5" :stroke-width="2.2" />
+        <AlertTriangle class="h-3 w-3" :stroke-width="2.6" />
       </span>
     </template>
     <template #error-icon>
       <span class="fsd-toast-badge fsd-toast-badge--error" aria-hidden="true">
-        <AlertCircle class="h-3.5 w-3.5" :stroke-width="2.2" />
+        <AlertCircle class="h-3 w-3" :stroke-width="2.6" />
       </span>
     </template>
     <template #loading-icon>
@@ -48,7 +53,7 @@ const { theme } = useTheme();
       </span>
     </template>
     <template #close-icon>
-      <X class="h-3.5 w-3.5" :stroke-width="2" />
+      <X class="h-3 w-3" :stroke-width="2.2" />
     </template>
   </Toaster>
 </template>

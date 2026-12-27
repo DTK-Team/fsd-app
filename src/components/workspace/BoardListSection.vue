@@ -8,7 +8,7 @@ import type {
 } from "../../composables/useBoards";
 import { formatRelativeTime } from "../../lib/format";
 
-const PEER_COLORS = ["#18181b", "#059669", "#7c3aed", "#d97706", "#2563eb", "#db2777"] as const;
+const PEER_COLORS = ["#18181b", "#047857", "#7c3aed", "#b45309", "#2563eb", "#db2777"] as const;
 
 const props = defineProps<{
   loading: boolean;
@@ -122,7 +122,16 @@ function commitRename(item: WorkspaceBoardItem): void {
   emit("rename-board", item, nextTitle);
 }
 
+function onItemKeydown(event: KeyboardEvent, item: WorkspaceBoardItem): void {
+  if (event.target !== event.currentTarget) return;
+  if (event.key === "Enter" || event.key === " ") {
+    event.preventDefault();
+    emit("open-board", item);
+  }
+}
+
 function onRenameKeydown(event: KeyboardEvent, item: WorkspaceBoardItem): void {
+  event.stopPropagation();
   if (event.isComposing || isComposing.value) return;
   if (event.key === "Enter") {
     event.preventDefault();
@@ -153,7 +162,7 @@ function tableColCount(): number {
   <div
     v-else-if="error"
     role="alert"
-    class="flex items-center justify-between gap-3 rounded-xl border border-[var(--danger)] bg-[var(--danger-soft)] px-4 py-3 text-sm text-[var(--danger)]"
+    class="flex items-center justify-between gap-3 rounded-xl border border-[var(--danger)] bg-[var(--danger-soft)] px-4 py-3 text-sm text-[var(--danger-text)]"
   >
     <span>{{ error }}</span>
     <button
@@ -220,8 +229,7 @@ function tableColCount(): number {
             tabindex="0"
             class="cursor-pointer transition hover:bg-[var(--bg-surface)]/65 focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none"
             @click="emit('open-board', item)"
-            @keydown.enter="emit('open-board', item)"
-            @keydown.space.prevent="emit('open-board', item)"
+            @keydown="onItemKeydown($event, item)"
           >
             <!-- Tên file (.fsd) + nút mũi tên nhỏ mở danh sách sheet khi > 1 sheet -->
             <td class="px-5 py-3.5">
@@ -323,7 +331,7 @@ function tableColCount(): number {
                 </span>
                 <span
                   v-if="item.peersOnline > 0"
-                  class="inline-flex items-center gap-1.5 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--success)]"
+                  class="inline-flex items-center gap-1.5 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--success-text)]"
                 >
                   <span class="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
                   Online
@@ -406,8 +414,7 @@ function tableColCount(): number {
       tabindex="0"
       class="group flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-app)] transition hover:border-[var(--border-strong)] hover:shadow-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
       @click="emit('open-board', item)"
-      @keydown.enter="emit('open-board', item)"
-      @keydown.space.prevent="emit('open-board', item)"
+      @keydown="onItemKeydown($event, item)"
     >
       <!-- Minimal wireframe preview top -->
       <div
@@ -523,7 +530,7 @@ function tableColCount(): number {
             </span>
             <span
               v-if="item.peersOnline > 0"
-              class="inline-flex items-center gap-1 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--success)]"
+              class="inline-flex items-center gap-1 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--success-text)]"
             >
               <span class="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
               Online

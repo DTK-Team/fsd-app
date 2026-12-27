@@ -6,20 +6,49 @@ import {
   type BoardDelta,
   type BoardMeta,
   type BoardSnapshot,
+  type ConflictResolutionEntry,
   type EphemeralPayload,
+  type NodeConflict,
   type OpenFsdResult,
   type ShapeNode,
   type ShapeTransform,
+  type StorageWarning,
+  type StorageWarningKind,
 } from "@drawteam/contract";
 import type {
   BackendAdapter,
   BoardDeltaListener,
   EphemeralListener,
   RoomShareState,
+  SnapshotSummary,
+  UndoRedoResult,
+  UndoRedoState,
   Unsubscribe,
 } from "./backendAdapter";
 
 const DEFAULT_BOARD_ID = "board-starter";
+const MAX_MOCK_UNDO_STEPS = 100;
+
+function cloneNodes(nodes: readonly ShapeNode[]): ShapeNode[] {
+  return nodes.map((node) => ({ ...node, style: { ...node.style } }));
+}
+
+function diffNodes(prev: readonly ShapeNode[], next: readonly ShapeNode[]): BoardDelta {
+  const prevMap = new Map(prev.map((n) => [n.id, n]));
+  const nextIds = new Set(next.map((n) => n.id));
+  const added: ShapeNode[] = [];
+  const updated: ShapeNode[] = [];
+  const removedIds: string[] = [];
+  for (const node of next) {
+    const old = prevMap.get(node.id);
+    if (!old) added.push(node);
+    else if (JSON.stringify(old) !== JSON.stringify(node)) updated.push(node);
+  }
+  for (const old of prev) {
+    if (!nextIds.has(old.id)) removedIds.push(old.id);
+  }
+  return { added, updated, removedIds };
+}
 
 function createStarterSnapshot(): BoardSnapshot {
   const now = new Date().toISOString();
@@ -101,6 +130,9 @@ export class MockAdapter implements BackendAdapter {
   private readonly ephemeralListeners = new Set<EphemeralListener>();
   private readonly roomStates = new Map<string, RoomShareState>();
   private readonly roomListeners = new Map<string, Set<(state: RoomShareState) => void>>();
+  private readonly snapshotPayloads = new Map<string, { nodes: ShapeNode[]; isAuto: boolean }>();
+  private readonly undoStacks = new Map<string, ShapeNode[][]>();
+  private readonly redoStacks = new Map<string, ShapeNode[][]>();
 
   constructor(initial?: BoardSnapshot | BoardSnapshot[]) {
     if (Array.isArray(initial)) {
@@ -170,14 +202,32 @@ export class MockAdapter implements BackendAdapter {
     return nextMeta;
   }
 
+  private pushUndoState(boardId: string, prevNodes: readonly ShapeNode[]): void {
+    const stack = this.undoStacks.get(boardId) ?? [];
+    stack.push(cloneNodes(prevNodes));
+    if (stack.length > MAX_MOCK_UNDO_STEPS) {
+      stack.shift();
+    }
+    this.undoStacks.set(boardId, stack);
+    this.redoStacks.delete(boardId);
+  }
+
   async deleteBoard(boardId: string): Promise<void> {
     this.snapshots.delete(boardId);
     this.roomStates.delete(boardId);
+    this.undoStacks.delete(boardId);
+    this.redoStacks.delete(boardId);
   }
 
   async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
     const current = await this.openBoard(boardId);
     const nextNodes = applyCommand(current.nodes, command);
+    const delta = diffNodes(current.nodes, nextNodes);
+    const hasChanges =
+      delta.added.length > 0 || delta.updated.length > 0 || delta.removedIds.length > 0;
+    if (hasChanges) {
+      this.pushUndoState(boardId, current.nodes);
+    }
     const updated: BoardSnapshot = {
       ...current,
       meta: {
@@ -187,13 +237,10 @@ export class MockAdapter implements BackendAdapter {
       nodes: nextNodes,
     };
     this.snapshots.set(boardId, updated);
-    const delta: BoardDelta = {
-      added: command.type === "CreateShape" ? [command.node] : [],
-      updated: command.type === "CreateShape" || command.type === "DeleteShapes" ? [] : nextNodes,
-      removedIds: command.type === "DeleteShapes" ? command.ids : [],
-    };
-    for (const listener of this.deltaListeners) {
-      listener(delta);
+    if (hasChanges) {
+      for (const listener of this.deltaListeners) {
+        listener(delta);
+      }
     }
     return updated;
   }
@@ -416,5 +463,206 @@ export class MockAdapter implements BackendAdapter {
     this.roomStates.set(boardId, updated);
     this.emitRoomState(boardId, updated);
     return updated;
+  }
+
+  async subscribeMergeConflicts(): Promise<Unsubscribe> {
+    return () => {};
+  }
+
+  async subscribeStorageWarnings(): Promise<Unsubscribe> {
+    return () => {};
+  }
+
+  async getMergeConflicts(): Promise<NodeConflict[]> {
+    return [];
+  }
+
+  async resolveMergeConflicts(
+    _boardId: string,
+    _choices: ConflictResolutionEntry[]
+  ): Promise<number> {
+    return 0;
+  }
+
+  async getStorageWarnings(): Promise<StorageWarning[]> {
+    return [];
+  }
+
+  async dismissStorageWarning(_boardId: string, _kind: StorageWarningKind): Promise<boolean> {
+    return true;
+  }
+
+  async listSnapshots(boardId: string): Promise<SnapshotSummary[]> {
+    const board = this.snapshots.get(boardId);
+    if (!board) return [];
+    return board.snapshots
+      .map((entry) => {
+        const payload = this.snapshotPayloads.get(`${boardId}::${entry.id}`);
+        return {
+          id: entry.id,
+          createdAt: entry.createdAt,
+          label: entry.label ?? null,
+          nodeCount: payload?.nodes.length ?? 0,
+          isAuto: payload?.isAuto ?? !entry.label,
+          hasPayload: Boolean(payload),
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt) || b.id.localeCompare(a.id));
+  }
+
+  async createSnapshot(
+    boardId: string,
+    label?: string | null,
+    isAuto = false
+  ): Promise<SnapshotSummary | null> {
+    const board = this.snapshots.get(boardId);
+    if (!board) return null;
+    const cleanLabel = label?.trim() || null;
+    if (cleanLabel && cleanLabel.length > 60) {
+      throw new Error("Tên bản snapshot không được vượt quá 60 ký tự.");
+    }
+    if (isAuto && board.snapshots.length > 0) {
+      const latest = board.snapshots[board.snapshots.length - 1];
+      const prev = this.snapshotPayloads.get(`${boardId}::${latest.id}`);
+      if (prev && JSON.stringify(prev.nodes) === JSON.stringify(board.nodes)) {
+        return null;
+      }
+    }
+    const id = `snap-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+    const createdAt = new Date().toISOString();
+    const clonedNodes = board.nodes.map((node) => ({ ...node, style: { ...node.style } }));
+    this.snapshotPayloads.set(`${boardId}::${id}`, { nodes: clonedNodes, isAuto });
+    const nextSnaps = [...board.snapshots, { id, createdAt, label: cleanLabel }];
+    this.snapshots.set(boardId, { ...board, snapshots: nextSnaps });
+    return {
+      id,
+      createdAt,
+      label: cleanLabel,
+      nodeCount: clonedNodes.length,
+      isAuto,
+      hasPayload: true,
+    };
+  }
+
+  async restoreSnapshot(boardId: string, snapshotId: string): Promise<BoardSnapshot> {
+    const board = this.snapshots.get(boardId);
+    if (!board) throw new Error("Không tìm thấy board.");
+    const payload = this.snapshotPayloads.get(`${boardId}::${snapshotId}`);
+    if (!payload) throw new Error("Bản snapshot này chưa có dữ liệu cục bộ để khôi phục.");
+
+    const delta = diffNodes(board.nodes, payload.nodes);
+    const hasChanges =
+      delta.added.length > 0 || delta.updated.length > 0 || delta.removedIds.length > 0;
+
+    let nextSnaps = board.snapshots;
+    if (hasChanges) {
+      this.pushUndoState(boardId, board.nodes);
+      const backupId = `snap-${Date.now()}-bak`;
+      this.snapshotPayloads.set(`${boardId}::${backupId}`, {
+        nodes: cloneNodes(board.nodes),
+        isAuto: true,
+      });
+      nextSnaps = [
+        ...nextSnaps,
+        { id: backupId, createdAt: new Date().toISOString(), label: "Trước khi khôi phục" },
+      ];
+    }
+
+    const updatedBoard: BoardSnapshot = {
+      ...board,
+      meta: { ...board.meta, updatedAt: new Date().toISOString() },
+      nodes: cloneNodes(payload.nodes),
+      snapshots: nextSnaps,
+    };
+    this.snapshots.set(boardId, updatedBoard);
+    if (hasChanges) {
+      for (const listener of this.deltaListeners) {
+        listener(delta);
+      }
+    }
+    return updatedBoard;
+  }
+
+  async deleteSnapshot(boardId: string, snapshotId: string): Promise<void> {
+    const board = this.snapshots.get(boardId);
+    if (!board) return;
+    this.snapshotPayloads.delete(`${boardId}::${snapshotId}`);
+    this.snapshots.set(boardId, {
+      ...board,
+      snapshots: board.snapshots.filter((s) => s.id !== snapshotId),
+    });
+  }
+
+  async getUndoRedoState(boardId: string): Promise<UndoRedoState> {
+    return {
+      canUndo: (this.undoStacks.get(boardId)?.length ?? 0) > 0,
+      canRedo: (this.redoStacks.get(boardId)?.length ?? 0) > 0,
+    };
+  }
+
+  async undoBoard(boardId: string): Promise<UndoRedoResult> {
+    const board = await this.openBoard(boardId);
+    const undoStack = this.undoStacks.get(boardId) ?? [];
+    const prevNodes = undoStack.pop();
+    if (!prevNodes) {
+      return {
+        snapshot: board,
+        applied: false,
+        canUndo: false,
+        canRedo: (this.redoStacks.get(boardId)?.length ?? 0) > 0,
+      };
+    }
+    const redoStack = this.redoStacks.get(boardId) ?? [];
+    redoStack.push(cloneNodes(board.nodes));
+    this.redoStacks.set(boardId, redoStack);
+    const delta = diffNodes(board.nodes, prevNodes);
+    const updatedBoard: BoardSnapshot = {
+      ...board,
+      meta: { ...board.meta, updatedAt: new Date().toISOString() },
+      nodes: cloneNodes(prevNodes),
+    };
+    this.snapshots.set(boardId, updatedBoard);
+    for (const listener of this.deltaListeners) {
+      listener(delta);
+    }
+    return {
+      snapshot: updatedBoard,
+      applied: true,
+      canUndo: undoStack.length > 0,
+      canRedo: redoStack.length > 0,
+    };
+  }
+
+  async redoBoard(boardId: string): Promise<UndoRedoResult> {
+    const board = await this.openBoard(boardId);
+    const redoStack = this.redoStacks.get(boardId) ?? [];
+    const nextNodes = redoStack.pop();
+    if (!nextNodes) {
+      return {
+        snapshot: board,
+        applied: false,
+        canUndo: (this.undoStacks.get(boardId)?.length ?? 0) > 0,
+        canRedo: false,
+      };
+    }
+    const undoStack = this.undoStacks.get(boardId) ?? [];
+    undoStack.push(cloneNodes(board.nodes));
+    this.undoStacks.set(boardId, undoStack);
+    const delta = diffNodes(board.nodes, nextNodes);
+    const updatedBoard: BoardSnapshot = {
+      ...board,
+      meta: { ...board.meta, updatedAt: new Date().toISOString() },
+      nodes: cloneNodes(nextNodes),
+    };
+    this.snapshots.set(boardId, updatedBoard);
+    for (const listener of this.deltaListeners) {
+      listener(delta);
+    }
+    return {
+      snapshot: updatedBoard,
+      applied: true,
+      canUndo: undoStack.length > 0,
+      canRedo: redoStack.length > 0,
+    };
   }
 }

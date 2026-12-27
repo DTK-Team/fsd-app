@@ -1,11 +1,11 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
         Arc,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use futures_lite::StreamExt;
@@ -16,9 +16,11 @@ use iroh_blobs::{
 use iroh_gossip::{Event, Gossip, GossipReceiver, GossipSender, TopicId};
 use loro::{ExportMode, LoroDoc, LoroValue, VersionVector};
 use rand::{RngExt, rngs::ThreadRng};
+use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use tokio::{
-    sync::{RwLock, mpsc}, task::JoinHandle,
+    sync::{RwLock, mpsc},
+    task::JoinHandle,
 };
 
 use crate::utils::fsd_archive::ExtractedFsdPackage;
@@ -32,14 +34,22 @@ use std::str::FromStr;
 
 use crate::{
     core::{
-        RoomInvite, RoomRole,
+        ConflictResolutionEntry, NodeConflict, RoomInvite, RoomRole,
+        merge_conflict::{
+            ConflictAnalysis, ConflictResolutionStamp, analyze_incoming_conflicts,
+            apply_conflict_resolutions, make_conflict_id, parse_resolution_stamp,
+            read_resolution_stamps, write_conflict_resolution_stamps,
+        },
         protocol::{
             MSG_DELTA, MSG_SYNC_REQ, MSG_SYNC_RES, Packet, decode_packet, encode_cursor,
             encode_presence, encode_raw,
         },
         types::{ComponentInput, CoreEvent, CursorUpdate, PeerPresence},
     },
-    utils::save_doc_to_disk,
+    utils::{
+        LoadSource, append_wal_frame_sync, load_loro_doc_with_recovery, remove_doc_sidecars,
+        save_doc_to_disk, should_compact_wal, sync_dir, wal_path_for, write_bytes_atomic_durable,
+    },
 };
 
 pub struct RoomSession {
@@ -48,6 +58,8 @@ pub struct RoomSession {
     pub receiver_task: JoinHandle<()>,
     pub snapshot_path: PathBuf,
     pub save_scheduled: Arc<AtomicBool>,
+    pub wal_frames: Arc<AtomicUsize>,
+    pub pending_conflicts: Arc<RwLock<Vec<NodeConflict>>>,
     pub my_presence: Arc<RwLock<PeerPresence>>,
 }
 
@@ -243,25 +255,82 @@ impl FSDCore {
             .filter(|peer| *peer != my_endpoint_id)
             .collect();
 
-        // 1. Tạo đường dẫn core_path/room/<topic_id>.fsd và cờ auto-save
+        // 1. Tạo đường dẫn core_path/rooms/<topic_id>.fsd và cờ auto-save/WAL
         let snapshot_path = self.core_path.join("rooms").join(format!("{topic_id}.fsd"));
         let save_scheduled = Arc::new(AtomicBool::new(false));
+        let wal_frames = Arc::new(AtomicUsize::new(0));
+        let pending_conflicts = Arc::new(RwLock::new(Vec::new()));
 
-        // 2. Load dữ liệu từ snapshot_bytes (nếu truyền vào) hoặc đọc thẳng từ file .fsd cũ
-        let doc = LoroDoc::new();
-        if let Some(bytes) = snapshot_bytes {
+        // 2. Load dữ liệu từ snapshot_bytes (nếu truyền vào) hoặc chạy chuỗi khôi phục (primary -> .bak + WAL)
+        let doc = if let Some(bytes) = snapshot_bytes {
+            let doc = LoroDoc::new();
             doc.import(&bytes)?;
-        } else if snapshot_path.exists() {
-            let bytes = tokio::fs::read(&snapshot_path).await?;
-            doc.import(&bytes)?;
-        }
+            Self::persist_pending_conflicts_sync(&snapshot_path, &[]);
+            doc
+        } else {
+            let path_for_load = snapshot_path.clone();
+            let recovered =
+                tokio::task::spawn_blocking(move || load_loro_doc_with_recovery(&path_for_load))
+                    .await
+                    .map_err(|err| anyhow::anyhow!("recovery join error: {err}"))??;
 
-        let topic = self.gossip.subscribe(topic_id, bootstrap_peers).await?;
+            if recovered.needs_compaction {
+                if let Err(err) = save_doc_to_disk(&recovered.doc, &snapshot_path).await {
+                    log_error(&format!(
+                        "[RECOVERY] Compact sau khôi phục ({topic_id:?}) thất bại: {err}"
+                    ));
+                }
+            }
+
+            if recovered.source == LoadSource::Backup
+                || recovered.wal_frames_replayed > 0
+                || recovered.wal_truncated
+                || !recovered.quarantined_paths.is_empty()
+            {
+                let source_label = match recovered.source {
+                    LoadSource::Primary => "primary",
+                    LoadSource::Backup => "backup",
+                    LoadSource::Empty => "empty",
+                }
+                .to_string();
+                let quarantined_files = recovered
+                    .quarantined_paths
+                    .iter()
+                    .map(|p| p.to_string_lossy().into_owned())
+                    .collect();
+                let _ = event_tx.send(CoreEvent::RoomRecovered {
+                    topic_id,
+                    source: source_label,
+                    wal_frames_replayed: recovered.wal_frames_replayed,
+                    wal_truncated: recovered.wal_truncated,
+                    quarantined_files,
+                });
+            }
+
+            let persisted_conflicts = Self::load_pending_conflicts_from_disk(&snapshot_path);
+            if !persisted_conflicts.is_empty() {
+                if Self::get_peer_role_from_doc(&recovered.doc, &my_endpoint_id.to_string())
+                    .can_edit()
+                {
+                    *pending_conflicts.write().await = persisted_conflicts.clone();
+                    let _ = event_tx.send(CoreEvent::ConflictsDetected {
+                        topic_id,
+                        conflicts: persisted_conflicts,
+                    });
+                } else {
+                    Self::persist_pending_conflicts_sync(&snapshot_path, &[]);
+                }
+            }
+
+            recovered.doc
+        };
+
+        let topic = self.gossip.subscribe(topic_id, bootstrap_peers.clone()).await?;
         let (sender, receiver) = topic.split();
 
         let my_presence = Arc::new(RwLock::new(my_presence));
 
-        // 3. Truyền snapshot_path & save_scheduled vào task nhận gói tin
+        // 3. Truyền snapshot_path, save_scheduled, wal_frames & pending_conflicts vào task nhận gói tin
         let receiver_task = Self::spawn_receiver_task(
             topic_id,
             doc.clone(),
@@ -273,7 +342,10 @@ impl FSDCore {
             event_tx,
             snapshot_path.clone(),
             save_scheduled.clone(),
+            wal_frames.clone(),
+            pending_conflicts.clone(),
             trusted_bootstrap_peers,
+            bootstrap_peers,
         );
 
         // 4. Lưu đầy đủ vào RoomSession
@@ -283,6 +355,8 @@ impl FSDCore {
             receiver_task,
             snapshot_path,
             save_scheduled,
+            wal_frames,
+            pending_conflicts,
             my_presence,
         };
         self.active_rooms.write().await.insert(topic_id, session);
@@ -430,6 +504,7 @@ impl FSDCore {
         for (topic_id, session) in sessions {
             session.receiver_task.abort();
             session.save_scheduled.store(false, Ordering::SeqCst);
+            session.wal_frames.store(0, Ordering::SeqCst);
             if let Err(err) = save_doc_to_disk(&session.doc, &session.snapshot_path).await {
                 log_error(&format!("[SHUTDOWN] Lưu snapshot ({topic_id:?}) thất bại: {err}"));
             }
@@ -448,8 +523,9 @@ impl FSDCore {
         // 1. Hủy task nhận gói tin từ mạng
         session.receiver_task.abort();
 
-        // 2. Chặn lịch auto-save đang chờ (nếu có) và ép lưu ngay xuống ổ cứng
+        // 2. Chặn lịch auto-save đang chờ (nếu có) và ép lưu ngay xuống ổ cứng (kèm xóa WAL)
         session.save_scheduled.store(false, Ordering::SeqCst);
+        session.wal_frames.store(0, Ordering::SeqCst);
 
         if let Err(e) = save_doc_to_disk(&session.doc, &session.snapshot_path).await {
             log_error(&format!(
@@ -463,23 +539,22 @@ impl FSDCore {
         }
     }
 
-    /// Đóng phòng và xóa luôn snapshot `<topic_id>.fsd` (dùng khi dừng chia sẻ hoặc xóa board)
+    /// Đóng phòng và xóa luôn snapshot `<topic_id>.fsd` cùng sidecar `.bak`/`.wal`/`.tmp`
     pub async fn delete_room(&self, topic_id: &TopicId) {
         let snapshot_path = match self.active_rooms.write().await.remove(topic_id) {
             Some(session) => {
                 session.receiver_task.abort();
                 session.save_scheduled.store(false, Ordering::SeqCst);
+                session.wal_frames.store(0, Ordering::SeqCst);
                 session.snapshot_path
             }
             None => self.core_path.join("rooms").join(format!("{topic_id}.fsd")),
         };
 
-        let tmp_path = snapshot_path.with_extension("loro.tmp");
-        let _ = tokio::fs::remove_file(&snapshot_path).await;
-        let _ = tokio::fs::remove_file(&tmp_path).await;
+        remove_doc_sidecars(&snapshot_path);
     }
 
-    /// Xóa các file snapshot `<topic_id>.fsd` (và `.loro.tmp`) không còn thuộc phòng đang lưu hoặc đang mở
+    /// Xóa các file snapshot `<topic_id>.fsd` (và sidecar `.bak`/`.wal`/`.corrupt-*`/`.tmp`) mồ côi
     pub async fn prune_orphan_room_snapshots(&self, keep_topic_hexes: &HashSet<String>) -> usize {
         let mut keep: HashSet<String> = keep_topic_hexes
             .iter()
@@ -506,11 +581,22 @@ impl FSDCore {
             let Some(file_name) = path.file_name().and_then(|n| n.to_str()) else {
                 continue;
             };
-            let Some(raw_hex) = file_name.strip_suffix(".fsd").or_else(|| {
-                file_name
-                    .strip_suffix(".loro.tmp")
-                    .and_then(|stem| stem.split('.').next())
-            }) else {
+            let Some(raw_hex) = file_name
+                .strip_suffix(".fsd")
+                .or_else(|| file_name.strip_suffix(".fsd.bak"))
+                .or_else(|| file_name.strip_suffix(".fsd.wal"))
+                .or_else(|| file_name.strip_suffix(".fsd.conflicts.json"))
+                .or_else(|| {
+                    file_name
+                        .split_once(".fsd.corrupt-")
+                        .map(|(hex, _)| hex)
+                })
+                .or_else(|| {
+                    file_name
+                        .strip_suffix(".loro.tmp")
+                        .and_then(|stem| stem.split('.').next())
+                })
+            else {
                 continue;
             };
             if raw_hex.len() != 64 || !raw_hex.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -527,7 +613,7 @@ impl FSDCore {
 
     /// Tạo mới 1 sheet rỗng (nếu chưa có) và đồng bộ qua mạng
     pub async fn add_sheet(&self, topic_id: &TopicId, sheet_id: &str) -> anyhow::Result<()> {
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -544,18 +630,27 @@ impl FSDCore {
 
             doc.commit();
 
-            Self::schedule_auto_save(
-                *topic_id,
+            let delta = doc.export(ExportMode::updates(&before_vv))?;
+            (
+                session.sender.clone(),
+                delta,
                 doc.clone(),
                 session.snapshot_path.clone(),
+                session.wal_frames.clone(),
                 session.save_scheduled.clone(),
-            );
-
-            let delta = doc.export(ExportMode::updates(&before_vv))?;
-            (session.sender.clone(), delta)
+            )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast_neighbors(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -587,7 +682,7 @@ impl FSDCore {
         }
 
         // Chỉ giữ lock đủ để ghi vào LoroDoc, commit và xuất delta
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -615,20 +710,29 @@ impl FSDCore {
             // Chốt toàn bộ lô này thành đúng 1 bước trong OpLog & UndoManager
             doc.commit();
 
-            Self::schedule_auto_save(
-                *topic_id,
-                doc.clone(),
-                session.snapshot_path.clone(),
-                session.save_scheduled.clone(),
-            );
-
             // Cắt đúng phần vừa thêm mới
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
         };
 
-        // Nhả lock xong mới broadcast ra mạng
+        // Nhả lock xong mới ghi WAL bền vững rồi broadcast ra mạng
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast_neighbors(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -645,7 +749,7 @@ impl FSDCore {
         comp_id: &str,
         new_index: usize,
     ) -> anyhow::Result<()> {
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -704,19 +808,28 @@ impl FSDCore {
             // 4. Chốt gói và xuất delta
             doc.commit();
 
-            Self::schedule_auto_save(
-                *topic_id,
+            let delta = doc.export(ExportMode::updates(&before_vv))?;
+            (
+                session.sender.clone(),
+                delta,
                 doc.clone(),
                 session.snapshot_path.clone(),
+                session.wal_frames.clone(),
                 session.save_scheduled.clone(),
-            );
-
-            let delta = doc.export(ExportMode::updates(&before_vv))?;
-            (session.sender.clone(), delta)
+            )
         };
 
-        // 5. Nhả lock rồi mới broadcast ra mạng
+        // 5. Nhả lock rồi ghi WAL bền vững & broadcast ra mạng
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast_neighbors(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -869,7 +982,7 @@ impl FSDCore {
         tabs: Vec<RoomTabState>,
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -921,19 +1034,26 @@ impl FSDCore {
             }
             doc.commit();
 
-            Self::schedule_auto_save(
-                *topic_id,
-                doc.clone(),
-                session.snapshot_path.clone(),
-                session.save_scheduled.clone(),
-            );
             (
                 session.sender.clone(),
                 doc.export(ExportMode::updates(&before_vv))?,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
             )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -950,7 +1070,7 @@ impl FSDCore {
         removed_ids: Vec<String>,
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -966,18 +1086,26 @@ impl FSDCore {
             doc.commit();
 
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            if !delta.is_empty() {
-                Self::schedule_auto_save(
-                    *topic_id,
-                    doc.clone(),
-                    session.snapshot_path.clone(),
-                    session.save_scheduled.clone(),
-                );
-            }
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -995,7 +1123,7 @@ impl FSDCore {
         removed_ids: Vec<String>,
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -1011,18 +1139,26 @@ impl FSDCore {
             doc.commit();
 
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            if !delta.is_empty() {
-                Self::schedule_auto_save(
-                    *topic_id,
-                    doc.clone(),
-                    session.snapshot_path.clone(),
-                    session.save_scheduled.clone(),
-                );
-            }
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -1038,7 +1174,7 @@ impl FSDCore {
         order: u32,
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -1054,18 +1190,26 @@ impl FSDCore {
             doc.commit();
 
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            if !delta.is_empty() {
-                Self::schedule_auto_save(
-                    *topic_id,
-                    doc.clone(),
-                    session.snapshot_path.clone(),
-                    session.save_scheduled.clone(),
-                );
-            }
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -1083,7 +1227,7 @@ impl FSDCore {
         seed_nodes: Vec<JsonValue>,
     ) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -1102,18 +1246,26 @@ impl FSDCore {
             doc.commit();
 
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            if !delta.is_empty() {
-                Self::schedule_auto_save(
-                    *topic_id,
-                    doc.clone(),
-                    session.snapshot_path.clone(),
-                    session.save_scheduled.clone(),
-                );
-            }
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -1124,7 +1276,7 @@ impl FSDCore {
     /// Xóa một tab phụ khỏi LoroMap("tabs")
     pub async fn delete_tab(&self, topic_id: &TopicId, tab_id: &str) -> anyhow::Result<()> {
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -1140,18 +1292,26 @@ impl FSDCore {
             doc.commit();
 
             let delta = doc.export(ExportMode::updates(&before_vv))?;
-            if !delta.is_empty() {
-                Self::schedule_auto_save(
-                    *topic_id,
-                    doc.clone(),
-                    session.snapshot_path.clone(),
-                    session.save_scheduled.clone(),
-                );
-            }
-            (session.sender.clone(), delta)
+            (
+                session.sender.clone(),
+                delta,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -1166,7 +1326,7 @@ impl FSDCore {
             return Ok(());
         }
         let my_id = self.endpoint.id().to_string();
-        let (sender, delta_bytes) = {
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
@@ -1182,19 +1342,108 @@ impl FSDCore {
             meta_map.insert("title", trimmed)?;
             doc.commit();
 
-            Self::schedule_auto_save(
-                *topic_id,
-                doc.clone(),
-                session.snapshot_path.clone(),
-                session.save_scheduled.clone(),
-            );
             (
                 session.sender.clone(),
                 doc.export(ExportMode::updates(&before_vv))?,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
             )
         };
 
         if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
+            sender
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+        Ok(())
+    }
+
+    /// Đồng bộ thêm/cập nhật hoặc xóa các mốc snapshot (kèm payload nodes đầy đủ) vào LoroDoc CRDT của phòng P2P.
+    pub async fn upsert_room_snapshots(
+        &self,
+        topic_id: &TopicId,
+        upserted: Vec<RoomSnapshotRecord>,
+        removed_ids: Vec<String>,
+    ) -> anyhow::Result<()> {
+        let my_id = self.endpoint.id().to_string();
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let doc = &session.doc;
+            let my_role = Self::get_peer_role_from_doc(doc, &my_id);
+            if !my_role.can_edit() {
+                anyhow::bail!("permission denied: read-only peer cannot mutate room snapshots");
+            }
+
+            let before_vv = doc.oplog_vv();
+            let payloads_map = doc.get_map(SNAPSHOT_PAYLOADS_MAP);
+            let legacy_snaps_map = doc.get_map("snapshots");
+            let meta_map = doc.get_map("meta");
+            let already_migrated = meta_map
+                .get(SNAPSHOTS_MIGRATED_META_KEY)
+                .and_then(|v| v.as_value().and_then(|lv| lv.as_bool().copied()))
+                .unwrap_or(false);
+            if !already_migrated {
+                meta_map.insert(SNAPSHOTS_MIGRATED_META_KEY, true)?;
+            }
+
+            for snap in upserted {
+                if snap.id.trim().is_empty() {
+                    continue;
+                }
+                let encoded = serde_json::to_string(&snap)?;
+                payloads_map.insert(&snap.id, encoded)?;
+                if snap.tab_id.is_none() {
+                    let meta_entry = serde_json::json!({
+                        "id": snap.id,
+                        "createdAt": snap.created_at,
+                        "label": snap.label,
+                    });
+                    legacy_snaps_map.insert(&snap.id, json_to_loro(meta_entry))?;
+                }
+            }
+            for rem_id in removed_ids {
+                if rem_id.trim().is_empty() {
+                    continue;
+                }
+                let _ = payloads_map.delete(&rem_id);
+                let _ = legacy_snaps_map.delete(&rem_id);
+            }
+            doc.commit();
+
+            (
+                session.sender.clone(),
+                doc.export(ExportMode::updates(&before_vv))?,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
+        };
+
+        if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
             sender
                 .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
                 .await?;
@@ -1405,21 +1654,31 @@ impl FSDCore {
         endpoint: Endpoint,
         my_presence: Arc<RwLock<PeerPresence>>,
         event_tx: mpsc::UnboundedSender<CoreEvent>,
-        snapshot_path: PathBuf,          // <-- thêm dòng này
-        save_scheduled: Arc<AtomicBool>, // <-- thêm dòng này
+        snapshot_path: PathBuf,
+        save_scheduled: Arc<AtomicBool>,
+        wal_frames: Arc<AtomicUsize>,
+        pending_conflicts: Arc<RwLock<Vec<NodeConflict>>>,
         trusted_bootstrap_peers: HashSet<EndpointId>,
+        bootstrap_peers: Vec<EndpointId>,
     ) -> JoinHandle<()> {
         tokio::spawn(async move {
-            let my_id = endpoint.id().to_string();
+            let my_endpoint_id = endpoint.id();
+            let my_id = my_endpoint_id.to_string();
             let mut last_sync_req: Option<std::time::Instant> = None;
             let sync_cooldown = Duration::from_secs(2);
             let mut last_presence_on_sync: Option<std::time::Instant> = None;
             let presence_sync_cooldown = Duration::from_secs(15);
+            let mut last_rejoin: Option<std::time::Instant> = None;
+            let rejoin_cooldown = Duration::from_secs(9);
             let mut sync_interval = tokio::time::interval(Duration::from_secs(3));
             sync_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
             // Bỏ qua tick đầu tiên ngay lúc vừa subscribe để tránh spam trước khi NeighborUp
             sync_interval.tick().await;
             let mut known_neighbors: HashSet<EndpointId> = HashSet::new();
+            let mut reconnect_peers: HashSet<EndpointId> = bootstrap_peers
+                .into_iter()
+                .filter(|peer| *peer != my_endpoint_id)
+                .collect();
 
             loop {
                 let event = tokio::select! {
@@ -1430,10 +1689,24 @@ impl FSDCore {
                         ev
                     }
                     _ = sync_interval.tick() => {
+                        if known_neighbors.is_empty() {
+                            // Chủ động dial lại peer đã biết sau NeighborDown / rớt relay
+                            if !reconnect_peers.is_empty()
+                                && last_rejoin.is_none_or(|t| t.elapsed() >= rejoin_cooldown)
+                            {
+                                let peers: Vec<EndpointId> =
+                                    reconnect_peers.iter().copied().collect();
+                                if let Err(err) = sender.join_peers(peers).await {
+                                    log_warn(&format!(
+                                        "[P2P] Rejoin peers thất bại (topic={topic_id:?}): {err}"
+                                    ));
+                                }
+                                last_rejoin = Some(std::time::Instant::now());
+                            }
+                            continue;
+                        }
                         // Đồng bộ anti-entropy định kỳ khi có neighbor kết nối để tự hồi phục sau restart/mất gói/3-peer relay
-                        if !known_neighbors.is_empty()
-                            && last_sync_req.is_none_or(|t| t.elapsed() >= sync_cooldown)
-                        {
+                        if last_sync_req.is_none_or(|t| t.elapsed() >= sync_cooldown) {
                             let vv_bytes = doc.oplog_vv().encode();
                             if let Err(err) = sender
                                 .broadcast_neighbors(encode_raw(MSG_SYNC_REQ, &vv_bytes))
@@ -1453,6 +1726,9 @@ impl FSDCore {
                 match event {
                     Ok(Event::NeighborUp(peer_id)) => {
                         known_neighbors.insert(peer_id);
+                        if peer_id != my_endpoint_id {
+                            reconnect_peers.insert(peer_id);
+                        }
                         log_info(&format!(
                             "[P2P] NeighborUp peer={peer_id} topic={topic_id:?} (neighbors={})",
                             known_neighbors.len()
@@ -1561,6 +1837,9 @@ impl FSDCore {
 
                                 let old_role = Self::get_peer_role_from_doc(&doc, &my_id);
                                 let before = doc.oplog_frontiers();
+                                let stamps_before = read_resolution_stamps(&doc);
+                                let analysis =
+                                    Self::analyze_conflicts_against_doc(&doc, &bytes);
 
                                 if let Err(e) = doc.import(&bytes) {
                                     log_error(&format!(
@@ -1573,7 +1852,7 @@ impl FSDCore {
                                 } else {
                                     let after = doc.oplog_frontiers();
 
-                                    // Chỉ xử lý kéo ảnh, auto-save, check role và báo UI khi doc thực sự có thay đổi mới
+                                    // Chỉ xử lý kéo ảnh, WAL/compaction, check role và báo UI khi doc thực sự có thay đổi mới
                                     if after != before {
                                         log_info(&format!(
                                             "[SYNC RES] Đã hợp nhất {} byte từ {} (topic={topic_id:?})",
@@ -1594,14 +1873,29 @@ impl FSDCore {
                                             );
                                         }
 
-                                        Self::schedule_auto_save(
+                                        Self::persist_wal_or_compact(
                                             topic_id,
-                                            doc.clone(),
-                                            snapshot_path.clone(),
-                                            save_scheduled.clone(),
-                                        );
+                                            &doc,
+                                            &bytes,
+                                            &snapshot_path,
+                                            &wal_frames,
+                                            &save_scheduled,
+                                        )
+                                        .await;
 
                                         let new_role = Self::get_peer_role_from_doc(&doc, &my_id);
+                                        Self::reconcile_conflicts_after_import(
+                                            topic_id,
+                                            &doc,
+                                            new_role,
+                                            &stamps_before,
+                                            analysis,
+                                            &pending_conflicts,
+                                            &snapshot_path,
+                                            &event_tx,
+                                        )
+                                        .await;
+
                                         if new_role != old_role {
                                             let _ = event_tx.send(CoreEvent::RoleChanged {
                                                 topic_id,
@@ -1669,6 +1963,9 @@ impl FSDCore {
 
                                 let old_role = Self::get_peer_role_from_doc(&doc, &my_id);
                                 let before = doc.oplog_frontiers();
+                                let stamps_before = read_resolution_stamps(&doc);
+                                let analysis =
+                                    Self::analyze_conflicts_against_doc(&doc, &bytes);
 
                                 if let Err(e) = doc.import(&bytes) {
                                     log_error(&format!(
@@ -1697,14 +1994,29 @@ impl FSDCore {
                                             );
                                         }
 
-                                        Self::schedule_auto_save(
+                                        Self::persist_wal_or_compact(
                                             topic_id,
-                                            doc.clone(),
-                                            snapshot_path.clone(),
-                                            save_scheduled.clone(),
-                                        );
+                                            &doc,
+                                            &bytes,
+                                            &snapshot_path,
+                                            &wal_frames,
+                                            &save_scheduled,
+                                        )
+                                        .await;
 
                                         let new_role = Self::get_peer_role_from_doc(&doc, &my_id);
+                                        Self::reconcile_conflicts_after_import(
+                                            topic_id,
+                                            &doc,
+                                            new_role,
+                                            &stamps_before,
+                                            analysis,
+                                            &pending_conflicts,
+                                            &snapshot_path,
+                                            &event_tx,
+                                        )
+                                        .await;
+
                                         if new_role != old_role {
                                             let _ = event_tx.send(CoreEvent::RoleChanged {
                                                 topic_id,
@@ -1739,16 +2051,24 @@ impl FSDCore {
                                     _ => doc.export(ExportMode::snapshot()),
                                 };
 
-                                if let Ok(bytes) = diff
-                                    && !bytes.is_empty()
-                                    && let Err(err) = sender
-                                        .broadcast_neighbors(encode_raw(MSG_SYNC_RES, &bytes))
-                                        .await
-                                {
-                                    log_error(&format!(
-                                        "[SYNC RES] Gửi thất bại ({} byte, topic={topic_id:?}): {err}",
-                                        bytes.len()
-                                    ));
+                                match diff {
+                                    Ok(bytes) if !bytes.is_empty() => {
+                                        if let Err(err) = sender
+                                            .broadcast_neighbors(encode_raw(MSG_SYNC_RES, &bytes))
+                                            .await
+                                        {
+                                            log_error(&format!(
+                                                "[SYNC RES] Gửi thất bại ({} byte, topic={topic_id:?}): {err}",
+                                                bytes.len()
+                                            ));
+                                        }
+                                    }
+                                    Ok(_) => {}
+                                    Err(err) => {
+                                        log_error(&format!(
+                                            "[SYNC RES] Xuất diff thất bại (topic={topic_id:?}): {err}"
+                                        ));
+                                    }
                                 }
                             }
 
@@ -1789,15 +2109,492 @@ impl FSDCore {
         })
     }
 
-    /// Lên lịch tự động lưu sau 3 giây.
-    /// Nếu đã có đồng hồ đang đếm thì bỏ qua, không spawn thêm task mới.
+    /// Ghi delta xuống `.wal` (`write + sync_all`) ngay trên mỗi commit (spec 2A).
+    /// Tự động compact sang snapshot chính khi vượt ngưỡng 512 KiB hoặc 200 frame.
+    async fn persist_wal_or_compact(
+        topic_id: TopicId,
+        doc: &LoroDoc,
+        delta_bytes: &[u8],
+        snapshot_path: &Path,
+        wal_frames: &Arc<AtomicUsize>,
+        save_scheduled: &Arc<AtomicBool>,
+    ) {
+        if delta_bytes.is_empty() {
+            return;
+        }
+        let wal_path = wal_path_for(snapshot_path);
+        let payload = delta_bytes.to_vec();
+        let wal_for_write = wal_path.clone();
+        let append_res = tokio::task::spawn_blocking(move || {
+            append_wal_frame_sync(&wal_for_write, &payload)
+        })
+        .await;
+
+        match append_res {
+            Ok(Ok(_)) => {
+                let count = wal_frames.fetch_add(1, Ordering::SeqCst) + 1;
+                if should_compact_wal(&wal_path, count) {
+                    save_scheduled.store(false, Ordering::SeqCst);
+                    if let Err(err) = save_doc_to_disk(doc, snapshot_path).await {
+                        log_error(&format!(
+                            "[WAL COMPACT] Compact snapshot ({topic_id:?}) thất bại: {err}"
+                        ));
+                    } else {
+                        wal_frames.store(0, Ordering::SeqCst);
+                    }
+                } else {
+                    Self::schedule_auto_save(
+                        topic_id,
+                        doc.clone(),
+                        snapshot_path.to_path_buf(),
+                        save_scheduled.clone(),
+                        wal_frames.clone(),
+                    );
+                }
+            }
+            Ok(Err(err)) => {
+                log_error(&format!(
+                    "[WAL] Ghi frame thất bại ({topic_id:?}): {err}; chuyển sang snapshot đầy đủ"
+                ));
+                save_scheduled.store(false, Ordering::SeqCst);
+                if let Err(save_err) = save_doc_to_disk(doc, snapshot_path).await {
+                    log_error(&format!(
+                        "[WAL FALLBACK] Lưu snapshot ({topic_id:?}) thất bại: {save_err}"
+                    ));
+                } else {
+                    wal_frames.store(0, Ordering::SeqCst);
+                }
+            }
+            Err(err) => {
+                log_error(&format!("[WAL] Join error ({topic_id:?}): {err}"));
+            }
+        }
+    }
+
+    /// Tách 3-way conflict cho root `nodes`, toàn bộ tab phụ và `_conflict_resolutions` trước khi import.
+    fn analyze_conflicts_against_doc(doc: &LoroDoc, remote_bytes: &[u8]) -> ConflictAnalysis {
+        if doc.get_map("nodes").is_empty() && doc.get_map("tabs").is_empty() {
+            return ConflictAnalysis::default();
+        }
+        match analyze_incoming_conflicts(doc, remote_bytes) {
+            Ok(analysis) => analysis,
+            Err(err) => {
+                log_warn(&format!("[CONFLICT] Bỏ qua phân tích conflict: {err}"));
+                ConflictAnalysis::default()
+            }
+        }
+    }
+
+    /// Đường dẫn file sidecar lưu `pending_conflicts` cạnh snapshot phòng: `<topic_id>.fsd.conflicts.json`.
+    fn conflicts_path_for(snapshot_path: &Path) -> PathBuf {
+        let stem = snapshot_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .unwrap_or("room.fsd");
+        snapshot_path.with_file_name(format!("{stem}.conflicts.json"))
+    }
+
+    fn load_pending_conflicts_from_disk(snapshot_path: &Path) -> Vec<NodeConflict> {
+        let path = Self::conflicts_path_for(snapshot_path);
+        let Ok(bytes) = std::fs::read(&path) else {
+            return Vec::new();
+        };
+        match serde_json::from_slice::<Vec<NodeConflict>>(&bytes) {
+            Ok(conflicts) => conflicts,
+            Err(err) => {
+                log_warn(&format!(
+                    "[CONFLICT] Không đọc được sidecar xung đột {path:?}: {err}"
+                ));
+                Vec::new()
+            }
+        }
+    }
+
+    fn persist_pending_conflicts_sync(snapshot_path: &Path, conflicts: &[NodeConflict]) {
+        let path = Self::conflicts_path_for(snapshot_path);
+        if conflicts.is_empty() {
+            if let Err(err) = std::fs::remove_file(&path)
+                && err.kind() != std::io::ErrorKind::NotFound
+            {
+                log_warn(&format!(
+                    "[CONFLICT] Không xóa được sidecar xung đột {path:?}: {err}"
+                ));
+            }
+            return;
+        }
+        match serde_json::to_vec(conflicts) {
+            Ok(bytes) => {
+                if let Err(err) = write_bytes_atomic_durable(&path, &bytes, false) {
+                    log_warn(&format!(
+                        "[CONFLICT] Không lưu được sidecar xung đột {path:?}: {err}"
+                    ));
+                }
+            }
+            Err(err) => {
+                log_warn(&format!(
+                    "[CONFLICT] Không serialize được danh sách xung đột {path:?}: {err}"
+                ));
+            }
+        }
+    }
+
+    /// Gộp conflict mới vào danh sách đang chờ (khử trùng theo `id`), lưu bền xuống đĩa và trả về danh sách đầy đủ.
+    async fn record_pending_conflicts(
+        pending_conflicts: &RwLock<Vec<NodeConflict>>,
+        snapshot_path: &Path,
+        incoming: Vec<NodeConflict>,
+    ) -> Vec<NodeConflict> {
+        let mut guard = pending_conflicts.write().await;
+        for conflict in incoming {
+            if let Some(existing) = guard.iter_mut().find(|c| c.id == conflict.id) {
+                *existing = conflict;
+            } else {
+                guard.push(conflict);
+            }
+        }
+        let snapshot = guard.clone();
+        Self::persist_pending_conflicts_sync(snapshot_path, &snapshot);
+        snapshot
+    }
+
+    /// Đồng bộ hóa `pending_conflicts` sau khi import gói `MSG_SYNC_RES` / `MSG_DELTA`:
+    /// - Peer `ReadOnly` không bao giờ bật modal conflict (tự xóa nếu vừa bị hạ quyền).
+    /// - Nếu gói tin chứa `_conflict_resolutions` stamp mới -> tự đóng modal các mục đã giải quyết
+    ///   (kể cả `AutoMergeAll`) và phát `CoreEvent::ConflictsResolved`.
+    /// - Nếu 2 máy bấm giải quyết đúng cùng lúc -> không mở lại modal ping-pong, hội tụ theo Loro CRDT.
+    #[allow(clippy::too_many_arguments)]
+    async fn reconcile_conflicts_after_import(
+        topic_id: TopicId,
+        doc: &LoroDoc,
+        new_role: RoomRole,
+        stamps_before: &BTreeMap<String, String>,
+        analysis: ConflictAnalysis,
+        pending_conflicts: &RwLock<Vec<NodeConflict>>,
+        snapshot_path: &Path,
+        event_tx: &mpsc::UnboundedSender<CoreEvent>,
+    ) {
+        if !new_role.can_edit() {
+            let mut guard = pending_conflicts.write().await;
+            if !guard.is_empty() {
+                guard.clear();
+                Self::persist_pending_conflicts_sync(snapshot_path, &guard);
+                drop(guard);
+                let _ = event_tx.send(CoreEvent::ConflictsDetected {
+                    topic_id,
+                    conflicts: Vec::new(),
+                });
+            }
+            return;
+        }
+
+        let stamps_after = read_resolution_stamps(doc);
+        let mut newly_stamped_ids = HashSet::new();
+        for (id, raw_after) in &stamps_after {
+            if stamps_before.get(id) != Some(raw_after) {
+                newly_stamped_ids.insert(id.clone());
+            }
+        }
+
+        let concurrent = !analysis.concurrent_resolved_ids.is_empty();
+        let mut clear_ids = newly_stamped_ids;
+        for id in &analysis.concurrent_resolved_ids {
+            clear_ids.insert(id.clone());
+        }
+
+        let (cleared_count, remaining_after_prune) = if !clear_ids.is_empty() {
+            let mut guard = pending_conflicts.write().await;
+            let before_len = guard.len();
+            guard.retain(|c| {
+                !clear_ids.contains(&c.id)
+                    && !clear_ids.contains(&make_conflict_id(
+                        c.tab_id.as_deref(),
+                        &c.node_id,
+                        "*",
+                    ))
+            });
+            let cleared = before_len.saturating_sub(guard.len());
+            if cleared > 0 {
+                Self::persist_pending_conflicts_sync(snapshot_path, &guard);
+            }
+            (cleared, guard.clone())
+        } else {
+            (0, pending_conflicts.read().await.clone())
+        };
+
+        let mut incoming_conflicts = analysis.conflicts;
+        if !clear_ids.is_empty() {
+            incoming_conflicts.retain(|c| {
+                !clear_ids.contains(&c.id)
+                    && !clear_ids.contains(&make_conflict_id(
+                        c.tab_id.as_deref(),
+                        &c.node_id,
+                        "*",
+                    ))
+            });
+        }
+
+        if cleared_count > 0 || concurrent {
+            let mut winner_id: Option<String> = None;
+            let mut winner_name: Option<String> = None;
+            let mut mixed_winners = false;
+            for id in &clear_ids {
+                if let Some(raw) = stamps_after.get(id) {
+                    if let Some(parsed) = parse_resolution_stamp(raw) {
+                        match &winner_id {
+                            None => {
+                                winner_id = Some(parsed.resolved_by);
+                                winner_name = Some(parsed.resolver_name);
+                            }
+                            Some(prev) if prev != &parsed.resolved_by => {
+                                mixed_winners = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            let (resolved_by, resolver_name) = if mixed_winners {
+                (String::new(), String::new())
+            } else {
+                (winner_id.unwrap_or_default(), winner_name.unwrap_or_default())
+            };
+            let resolved_count = if cleared_count > 0 {
+                cleared_count
+            } else {
+                analysis.concurrent_resolved_ids.len()
+            };
+            let _ = event_tx.send(CoreEvent::ConflictsResolved {
+                topic_id,
+                remaining: remaining_after_prune,
+                resolved_count,
+                resolved_by,
+                resolver_name,
+                concurrent,
+            });
+        }
+
+        if !incoming_conflicts.is_empty() {
+            let all_pending = Self::record_pending_conflicts(
+                pending_conflicts,
+                snapshot_path,
+                incoming_conflicts,
+            )
+            .await;
+            if !all_pending.is_empty() {
+                let _ = event_tx.send(CoreEvent::ConflictsDetected {
+                    topic_id,
+                    conflicts: all_pending,
+                });
+            }
+        }
+    }
+
+    /// Hợp nhất thay đổi offline từ `local_doc` (của `AppState`) vào phòng P2P trước khi nhận remote (spec 5A).
+    /// Cấm ghi đè mù; mọi conflict thật được ghi nhận vào `pending_conflicts` để hiển thị Diff View.
+    pub async fn merge_local_doc_into_room(
+        &self,
+        topic_id: &TopicId,
+        local_doc: &LoroDoc,
+    ) -> anyhow::Result<Vec<NodeConflict>> {
+        let my_id = self.endpoint.id().to_string();
+        let is_shallow_local = local_doc.is_shallow();
+        let local_bytes = if is_shallow_local {
+            Vec::new()
+        } else {
+            local_doc.export(ExportMode::Snapshot)?
+        };
+        let (sender, delta_bytes, fresh_conflicts, snapshot_path, wal_frames, save_scheduled, doc) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let my_role = Self::get_peer_role_from_doc(&session.doc, &my_id);
+            if !my_role.can_edit() {
+                return Ok(Vec::new());
+            }
+
+            let room_bytes = session.doc.export(ExportMode::Snapshot)?;
+            let analysis = Self::analyze_conflicts_against_doc(local_doc, &room_bytes);
+            let before_vv = session.doc.oplog_vv();
+            if is_shallow_local {
+                // Shallow-compacted local docs cannot be binary-imported into a full-history room doc;
+                // materialize current node state as standard CRDT ops so all peers stay compatible.
+                let deep = local_doc.get_map("nodes").get_deep_value();
+                if let Ok(JsonValue::Object(local_nodes)) = serde_json::to_value(deep) {
+                    let room_nodes = session.doc.get_map("nodes");
+                    for (node_id, node_val) in local_nodes {
+                        let target = room_nodes.ensure_mergeable_map(&node_id)?;
+                        write_json_diff_to_loro_map(&target, &node_val)?;
+                    }
+                    session.doc.commit();
+                }
+            } else {
+                session.doc.import(&local_bytes)?;
+            }
+            let delta = session.doc.export(ExportMode::updates(&before_vv))?;
+            let fresh = if !analysis.conflicts.is_empty() {
+                Self::record_pending_conflicts(
+                    &session.pending_conflicts,
+                    &session.snapshot_path,
+                    analysis.conflicts,
+                )
+                .await
+            } else {
+                Vec::new()
+            };
+            (
+                session.sender.clone(),
+                delta,
+                fresh,
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+                session.doc.clone(),
+            )
+        };
+
+        if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
+            sender
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+        Ok(fresh_conflicts)
+    }
+
+    /// Lấy danh sách xung đột chưa giải quyết của phòng.
+    pub async fn get_pending_conflicts(&self, topic_id: &TopicId) -> Vec<NodeConflict> {
+        let rooms = self.active_rooms.read().await;
+        let Some(session) = rooms.get(topic_id) else {
+            return Vec::new();
+        };
+        let my_id = self.endpoint.id().to_string();
+        if !Self::get_peer_role_from_doc(&session.doc, &my_id).can_edit() {
+            return Vec::new();
+        }
+        session.pending_conflicts.read().await.clone()
+    }
+
+    /// Áp dụng lựa chọn giải quyết conflict từ Diff View (`KeepLocal` / `KeepRemote` / `AutoMergeAll`),
+    /// đồng thời ghi `_conflict_resolutions` stamp vào `LoroDoc` để tự động đóng modal trên các máy khác.
+    pub async fn resolve_conflicts(
+        &self,
+        topic_id: &TopicId,
+        choices: Vec<ConflictResolutionEntry>,
+    ) -> anyhow::Result<usize> {
+        static RESOLUTION_STAMP_NONCE: AtomicU64 = AtomicU64::new(1);
+
+        let my_id = self.endpoint.id().to_string();
+        let (sender, delta_bytes, applied, doc, snapshot_path, wal_frames, save_scheduled) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let my_role = Self::get_peer_role_from_doc(&session.doc, &my_id);
+            if !my_role.can_edit() {
+                anyhow::bail!("permission denied: read-only peer cannot resolve conflicts");
+            }
+
+            let pending = session.pending_conflicts.read().await.clone();
+            if pending.is_empty() {
+                return Ok(0);
+            }
+
+            let resolved_all = choices
+                .iter()
+                .any(|c| c.choice == fsd_contract::ConflictResolution::AutoMergeAll);
+            let resolved_ids: Vec<String> = if resolved_all {
+                pending.iter().map(|c| c.id.clone()).collect()
+            } else {
+                let choice_ids: HashSet<&str> =
+                    choices.iter().map(|c| c.conflict_id.as_str()).collect();
+                pending
+                    .iter()
+                    .filter(|c| choice_ids.contains(c.id.as_str()))
+                    .map(|c| c.id.clone())
+                    .collect()
+            };
+            if resolved_ids.is_empty() {
+                return Ok(0);
+            }
+
+            let resolver_name = session.my_presence.read().await.display_name.clone();
+            let resolved_at = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis() as u64;
+            let stamp = ConflictResolutionStamp {
+                resolved_by: my_id.clone(),
+                resolver_name,
+                resolved_at,
+                nonce: RESOLUTION_STAMP_NONCE.fetch_add(1, Ordering::SeqCst),
+                mode: if resolved_all {
+                    "auto".to_string()
+                } else {
+                    "manual".to_string()
+                },
+            };
+
+            let before_vv = session.doc.oplog_vv();
+            let applied = apply_conflict_resolutions(&session.doc, &pending, &choices)?;
+            write_conflict_resolution_stamps(&session.doc, &resolved_ids, &stamp)?;
+            let delta = session.doc.export(ExportMode::updates(&before_vv))?;
+
+            let mut guard = session.pending_conflicts.write().await;
+            if resolved_all {
+                guard.clear();
+            } else {
+                let resolved_set: HashSet<&str> =
+                    resolved_ids.iter().map(String::as_str).collect();
+                guard.retain(|c| !resolved_set.contains(c.id.as_str()));
+            }
+            Self::persist_pending_conflicts_sync(&session.snapshot_path, &guard);
+            drop(guard);
+
+            (
+                session.sender.clone(),
+                delta,
+                applied,
+                session.doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
+        };
+
+        if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
+            sender
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+        Ok(applied)
+    }
+
+    /// Lên lịch tự động compact WAL sang snapshot chính sau 3 giây khi chưa chạm ngưỡng.
     fn schedule_auto_save(
         topic_id: TopicId,
         doc: LoroDoc,
         snapshot_path: PathBuf,
         save_scheduled: Arc<AtomicBool>,
+        wal_frames: Arc<AtomicUsize>,
     ) {
-        // Chỉ khi đang false -> chuyển thành true thành công mới được spawn
         if save_scheduled
             .compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst)
             .is_err()
@@ -1807,14 +2604,12 @@ impl FSDCore {
 
         tokio::spawn(async move {
             tokio::time::sleep(Duration::from_secs(3)).await;
-
-            // Hạ cờ về false TRƯỚC khi ghi; nếu đã bị hủy bởi close/delete/flush/shutdown thì bỏ qua
             if !save_scheduled.swap(false, Ordering::SeqCst) {
                 return;
             }
-
             match save_doc_to_disk(&doc, &snapshot_path).await {
                 Ok(_) => {
+                    wal_frames.store(0, Ordering::SeqCst);
                     log_info(&format!(
                         "[AUTO-SAVE] Đã lưu toàn bộ doc ({topic_id:?}) -> {snapshot_path:?}"
                     ));
@@ -1840,6 +2635,9 @@ impl FSDCore {
         let had_existing = board_assets_dir.exists();
         if had_existing {
             std::fs::rename(board_assets_dir, &backup_dir)?;
+            if let Some(parent) = board_assets_dir.parent() {
+                let _ = sync_dir(parent);
+            }
         }
 
         let swap_result = (|| -> anyhow::Result<()> {
@@ -1852,13 +2650,20 @@ impl FSDCore {
                 }
                 std::fs::copy(staged_file, &dst)?;
             }
-        Ok(())
+            let _ = sync_dir(board_assets_dir);
+            if let Some(parent) = board_assets_dir.parent() {
+                let _ = sync_dir(parent);
+            }
+            Ok(())
         })();
 
         if let Err(err) = swap_result {
             let _ = std::fs::remove_dir_all(board_assets_dir);
             if had_existing {
                 let _ = std::fs::rename(&backup_dir, board_assets_dir);
+                if let Some(parent) = board_assets_dir.parent() {
+                    let _ = sync_dir(parent);
+                }
             }
             let _ = std::fs::remove_dir_all(&package.staging_dir);
             return Err(err);
@@ -1866,6 +2671,9 @@ impl FSDCore {
 
         if backup_dir.exists() {
             let _ = std::fs::remove_dir_all(&backup_dir);
+            if let Some(parent) = board_assets_dir.parent() {
+                let _ = sync_dir(parent);
+            }
         }
         let _ = std::fs::remove_dir_all(&package.staging_dir);
         Ok(())
@@ -1949,6 +2757,24 @@ fn write_json_diff_to_loro_map(target: &loro::LoroMap, value: &JsonValue) -> any
     Ok(())
 }
 
+const SNAPSHOT_PAYLOADS_MAP: &str = "snapshot_payloads";
+const SNAPSHOTS_MIGRATED_META_KEY: &str = "snapshotsMigrated";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomSnapshotRecord {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    pub created_at: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub is_auto: bool,
+    #[serde(default)]
+    pub nodes: Vec<JsonValue>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RoomTabState {
     pub id: String,
@@ -1964,6 +2790,8 @@ pub struct RoomDocumentState {
     pub primary_tab_order: Option<u32>,
     pub document: JsonValue,
     pub tabs: Vec<RoomTabState>,
+    pub snapshot_records: Vec<RoomSnapshotRecord>,
+    pub snapshots_synced: bool,
 }
 
 fn sort_nodes_json(nodes: &mut [JsonValue]) {
@@ -2095,6 +2923,17 @@ fn write_tab_delta_to_doc(
 
 fn delete_tab_from_doc(doc: &LoroDoc, tab_id: &str) -> anyhow::Result<()> {
     doc.get_map("tabs").delete(tab_id)?;
+    let orphan_ids: Vec<String> = read_snapshot_records_from_doc(doc)
+        .into_iter()
+        .filter(|rec| rec.tab_id.as_deref() == Some(tab_id))
+        .map(|rec| rec.id)
+        .collect();
+    if !orphan_ids.is_empty() {
+        let payloads_map = doc.get_map(SNAPSHOT_PAYLOADS_MAP);
+        for id in orphan_ids {
+            let _ = payloads_map.delete(&id);
+        }
+    }
     Ok(())
 }
 
@@ -2166,6 +3005,12 @@ fn read_document_state_from_doc(doc: &LoroDoc) -> RoomDocumentState {
         .and_then(|v| v.as_value().and_then(|lv| lv.as_i64()).copied())
         .map(|o| o.max(0) as u32);
     let tabs = read_tabs_from_doc(doc);
+    let snapshots_migrated = meta_map
+        .get(SNAPSHOTS_MIGRATED_META_KEY)
+        .and_then(|v| v.as_value().and_then(|lv| lv.as_bool().copied()))
+        .unwrap_or(false);
+    let snapshot_records = read_snapshot_records_from_doc(doc);
+    let snapshots_synced = snapshots_migrated || !snapshot_records.is_empty();
 
     let nodes_deep = doc.get_map("nodes").get_deep_value();
     let mut nodes: Vec<JsonValue> = Vec::new();
@@ -2188,6 +3033,8 @@ fn read_document_state_from_doc(doc: &LoroDoc) -> RoomDocumentState {
                 primary_tab_order,
                 document: payload.clone(),
                 tabs,
+                snapshot_records,
+                snapshots_synced,
             };
         }
     }
@@ -2213,7 +3060,30 @@ fn read_document_state_from_doc(doc: &LoroDoc) -> RoomDocumentState {
             "snapshots": snapshots,
         }),
         tabs,
+        snapshot_records,
+        snapshots_synced,
     }
+}
+
+fn read_snapshot_records_from_doc(doc: &LoroDoc) -> Vec<RoomSnapshotRecord> {
+    let deep = doc.get_map(SNAPSHOT_PAYLOADS_MAP).get_deep_value();
+    let mut records = Vec::new();
+    if let Ok(JsonValue::Object(map)) = serde_json::to_value(deep) {
+        for (key, val) in map {
+            let parsed = match val {
+                JsonValue::String(raw) => serde_json::from_str::<RoomSnapshotRecord>(&raw).ok(),
+                other => serde_json::from_value::<RoomSnapshotRecord>(other).ok(),
+            };
+            if let Some(mut rec) = parsed {
+                if rec.id.trim().is_empty() {
+                    rec.id = key;
+                }
+                records.push(rec);
+            }
+        }
+    }
+    records.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+    records
 }
 
 #[cfg(test)]
@@ -3157,6 +4027,57 @@ mod crdt_sync_tests {
     }
 
     #[tokio::test]
+    async fn persist_wal_or_compact_schedules_auto_save_and_resets_wal_frames() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("fsd-autosave-wal-{nanos}"));
+        std::fs::create_dir_all(&dir).unwrap();
+        let snapshot_path = dir.join("room.fsd");
+        let wal_path = wal_path_for(&snapshot_path);
+
+        let doc = LoroDoc::new();
+        let before_vv = doc.oplog_vv();
+        doc.get_map("nodes").insert("n1", "hello").unwrap();
+        doc.commit();
+        let delta = doc.export(ExportMode::updates(&before_vv)).unwrap();
+
+        let wal_frames = Arc::new(AtomicUsize::new(0));
+        let save_scheduled = Arc::new(AtomicBool::new(false));
+        let topic_id = TopicId::from_bytes([7u8; 32]);
+
+        FSDCore::persist_wal_or_compact(
+            topic_id,
+            &doc,
+            &delta,
+            &snapshot_path,
+            &wal_frames,
+            &save_scheduled,
+        )
+        .await;
+
+        assert!(wal_path.is_file(), "WAL file must be created immediately");
+        assert_eq!(wal_frames.load(Ordering::SeqCst), 1);
+        assert!(save_scheduled.load(Ordering::SeqCst));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        while tokio::time::Instant::now() < deadline {
+            if snapshot_path.is_file() && !wal_path.exists() && wal_frames.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+
+        assert!(snapshot_path.is_file(), "snapshot must be compacted by auto-save");
+        assert!(!wal_path.exists(), "WAL file must be removed after auto-save compaction");
+        assert_eq!(wal_frames.load(Ordering::SeqCst), 0);
+        assert!(!save_scheduled.load(Ordering::SeqCst));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
     async fn bootstrap_sync_res_rejects_untrusted_peer_when_permissions_empty() {
         let nanos = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -3265,6 +4186,316 @@ mod crdt_sync_tests {
 
         attacker.shutdown().await;
         victim.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn pending_conflicts_persist_across_restart_and_clear_on_resolve() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "fsd-conflict-persist-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let key = FSDCore::load_or_create_secret_key(&base_dir).unwrap();
+        let core = FSDCore::init(Some(key), base_dir.clone()).await.unwrap();
+        let my_id = core.endpoint.id().to_string();
+        let presence = PeerPresence {
+            peer_id: my_id.clone(),
+            display_name: "Host".to_string(),
+            color: "#112233".to_string(),
+            in_editor: true,
+        };
+
+        let (tx1, _rx1) = mpsc::unbounded_channel();
+        let topic_id = core.create_room(presence.clone(), tx1).await.unwrap();
+
+        let conflict = NodeConflict {
+            id: make_conflict_id(None, "node-1", "text"),
+            node_id: "node-1".to_string(),
+            node_name: "Card".to_string(),
+            field: "text".to_string(),
+            kind: fsd_contract::ConflictKind::FieldModified,
+            local_value: Some(serde_json::json!("local")),
+            remote_value: Some(serde_json::json!("remote")),
+            tab_id: None,
+        };
+
+        let snapshot_path = {
+            let rooms = core.active_rooms.read().await;
+            let session = rooms.get(&topic_id).unwrap();
+            let node_map = session
+                .doc
+                .get_map("nodes")
+                .ensure_mergeable_map("node-1")
+                .unwrap();
+            node_map.insert("text", "local").unwrap();
+            session.doc.commit();
+            save_doc_to_disk(&session.doc, &session.snapshot_path)
+                .await
+                .unwrap();
+            FSDCore::record_pending_conflicts(
+                &session.pending_conflicts,
+                &session.snapshot_path,
+                vec![conflict.clone()],
+            )
+            .await;
+            session.snapshot_path.clone()
+        };
+
+        let conflicts_path = FSDCore::conflicts_path_for(&snapshot_path);
+        assert!(
+            conflicts_path.exists(),
+            "conflicts sidecar must be persisted to disk"
+        );
+
+        // Simulate app/machine restart
+        core.shutdown().await;
+        let key2 = FSDCore::load_or_create_secret_key(&base_dir).unwrap();
+        let core2 = FSDCore::init(Some(key2), base_dir.clone()).await.unwrap();
+        let (tx2, mut rx2) = mpsc::unbounded_channel();
+        core2
+            .open_room(topic_id, None, vec![], presence.clone(), tx2)
+            .await
+            .unwrap();
+
+        let restored = core2.get_pending_conflicts(&topic_id).await;
+        assert_eq!(restored, vec![conflict.clone()]);
+
+        let mut saw_event = false;
+        while let Ok(ev) = rx2.try_recv() {
+            if let CoreEvent::ConflictsDetected {
+                topic_id: ev_topic,
+                conflicts,
+            } = ev
+                && ev_topic == topic_id
+            {
+                assert_eq!(conflicts, vec![conflict.clone()]);
+                saw_event = true;
+            }
+        }
+        assert!(
+            saw_event,
+            "reopening room with persisted conflicts must emit CoreEvent::ConflictsDetected"
+        );
+
+        // Resolving clears both in-memory list and disk sidecar
+        core2
+            .resolve_conflicts(
+                &topic_id,
+                vec![ConflictResolutionEntry {
+                    conflict_id: conflict.id.clone(),
+                    choice: fsd_contract::ConflictResolution::KeepLocal,
+                }],
+            )
+            .await
+            .unwrap();
+        assert!(core2.get_pending_conflicts(&topic_id).await.is_empty());
+        assert!(
+            !conflicts_path.exists(),
+            "conflicts sidecar must be removed after resolution"
+        );
+
+        // Orphan sidecar cleanup & remove_doc_sidecars
+        let orphan_hex = "cc".repeat(32);
+        let orphan_conflicts = base_dir
+            .join("rooms")
+            .join(format!("{orphan_hex}.fsd.conflicts.json"));
+        std::fs::write(&orphan_conflicts, b"[]").unwrap();
+        let pruned = core2.prune_orphan_room_snapshots(&HashSet::new()).await;
+        assert!(pruned >= 1);
+        assert!(!orphan_conflicts.exists());
+
+        std::fs::write(&conflicts_path, b"[]").unwrap();
+        remove_doc_sidecars(&snapshot_path);
+        assert!(!conflicts_path.exists());
+
+        // Read-only peer reopening with stale sidecar clears it without emitting conflicts
+        let ro_dir = base_dir.join("readonly");
+        let ro_key = FSDCore::load_or_create_secret_key(&ro_dir).unwrap();
+        let ro_core = FSDCore::init(Some(ro_key), ro_dir.clone()).await.unwrap();
+        let ro_id = ro_core.endpoint.id().to_string();
+        let ro_snapshot_path = ro_dir.join("rooms").join(format!("{topic_id}.fsd"));
+        std::fs::create_dir_all(ro_snapshot_path.parent().unwrap()).unwrap();
+        let ro_doc = LoroDoc::new();
+        ro_doc
+            .get_map("permissions")
+            .insert(&my_id, RoomRole::Owner.as_str())
+            .unwrap();
+        ro_doc
+            .get_map("permissions")
+            .insert(&ro_id, RoomRole::ReadOnly.as_str())
+            .unwrap();
+        ro_doc.commit();
+        save_doc_to_disk(&ro_doc, &ro_snapshot_path).await.unwrap();
+        FSDCore::persist_pending_conflicts_sync(&ro_snapshot_path, std::slice::from_ref(&conflict));
+        let ro_conflicts_path = FSDCore::conflicts_path_for(&ro_snapshot_path);
+        assert!(ro_conflicts_path.exists());
+
+        let (ro_tx, mut ro_rx) = mpsc::unbounded_channel();
+        ro_core
+            .open_room(
+                topic_id,
+                None,
+                vec![],
+                PeerPresence {
+                    peer_id: ro_id,
+                    display_name: "Viewer".to_string(),
+                    color: "#445566".to_string(),
+                    in_editor: true,
+                },
+                ro_tx,
+            )
+            .await
+            .unwrap();
+        assert!(ro_core.get_pending_conflicts(&topic_id).await.is_empty());
+        assert!(!ro_conflicts_path.exists());
+        while let Ok(ev) = ro_rx.try_recv() {
+            assert!(!matches!(ev, CoreEvent::ConflictsDetected { .. }));
+        }
+
+        ro_core.shutdown().await;
+        core2.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn room_snapshots_upsert_delete_persist_and_enforce_permissions() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "fsd-room-snapshots-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let key = FSDCore::load_or_create_secret_key(&base_dir).unwrap();
+        let core = FSDCore::init(Some(key), base_dir.clone()).await.unwrap();
+        let my_id = core.endpoint.id().to_string();
+        let presence = PeerPresence {
+            peer_id: my_id.clone(),
+            display_name: "Host".to_string(),
+            color: "#112233".to_string(),
+            in_editor: true,
+        };
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let topic_id = core.create_room(presence.clone(), tx).await.unwrap();
+
+        let initial = core.get_document_state(&topic_id).await.unwrap();
+        assert!(!initial.snapshots_synced);
+        assert!(initial.snapshot_records.is_empty());
+
+        let primary_snap = RoomSnapshotRecord {
+            id: "snap-1".to_string(),
+            tab_id: None,
+            created_at: "2026-12-27T01:00:00Z".to_string(),
+            label: Some("trước khi merge".to_string()),
+            is_auto: false,
+            nodes: vec![serde_json::json!({ "id": "n1", "type": "rect" })],
+        };
+        let tab_snap = RoomSnapshotRecord {
+            id: "snap-tab-1".to_string(),
+            tab_id: Some("tab-2".to_string()),
+            created_at: "2026-12-27T01:05:00Z".to_string(),
+            label: Some("Trước khi khôi phục".to_string()),
+            is_auto: true,
+            nodes: vec![serde_json::json!({ "id": "n2", "type": "text" })],
+        };
+
+        core.upsert_room_snapshots(
+            &topic_id,
+            vec![primary_snap.clone(), tab_snap.clone()],
+            vec![],
+        )
+        .await
+        .unwrap();
+
+        let after_upsert = core.get_document_state(&topic_id).await.unwrap();
+        assert!(after_upsert.snapshots_synced);
+        assert_eq!(after_upsert.snapshot_records.len(), 2);
+        assert_eq!(after_upsert.snapshot_records[0].id, "snap-1");
+        assert_eq!(after_upsert.snapshot_records[1].id, "snap-tab-1");
+        assert_eq!(after_upsert.snapshot_records[0].nodes.len(), 1);
+        // Primary metadata is mirrored into legacy `snapshots` map for backward compatibility.
+        assert_eq!(
+            after_upsert.document["snapshots"]
+                .as_array()
+                .map(|a| a.len()),
+            Some(1)
+        );
+
+        // Delete primary snapshot and verify persistence across restart
+        core.upsert_room_snapshots(&topic_id, vec![], vec!["snap-1".to_string()])
+            .await
+            .unwrap();
+        core.shutdown().await;
+
+        let key2 = FSDCore::load_or_create_secret_key(&base_dir).unwrap();
+        let core2 = FSDCore::init(Some(key2), base_dir.clone()).await.unwrap();
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        core2
+            .open_room(topic_id, None, vec![], presence.clone(), tx2)
+            .await
+            .unwrap();
+        let reopened = core2.get_document_state(&topic_id).await.unwrap();
+        assert!(reopened.snapshots_synced);
+        assert_eq!(reopened.snapshot_records.len(), 1);
+        assert_eq!(reopened.snapshot_records[0], tab_snap);
+        assert!(reopened.document["snapshots"]
+            .as_array()
+            .is_some_and(|a| a.is_empty()));
+
+        // Deleting secondary tab must also prune orphaned snapshots belonging to that tab
+        core2.delete_tab(&topic_id, "tab-2").await.unwrap();
+        let after_tab_delete = core2.get_document_state(&topic_id).await.unwrap();
+        assert!(
+            after_tab_delete.snapshot_records.is_empty(),
+            "deleting a tab must clean up its snapshot_payloads entries"
+        );
+
+        // Read-only peer must be rejected from mutating snapshots
+        let ro_dir = base_dir.join("readonly");
+        let ro_key = FSDCore::load_or_create_secret_key(&ro_dir).unwrap();
+        let ro_core = FSDCore::init(Some(ro_key), ro_dir.clone()).await.unwrap();
+        let ro_id = ro_core.endpoint.id().to_string();
+        let ro_snapshot_path = ro_dir.join("rooms").join(format!("{topic_id}.fsd"));
+        std::fs::create_dir_all(ro_snapshot_path.parent().unwrap()).unwrap();
+        let ro_doc = LoroDoc::new();
+        ro_doc
+            .get_map("permissions")
+            .insert(&my_id, RoomRole::Owner.as_str())
+            .unwrap();
+        ro_doc
+            .get_map("permissions")
+            .insert(&ro_id, RoomRole::ReadOnly.as_str())
+            .unwrap();
+        ro_doc.commit();
+        save_doc_to_disk(&ro_doc, &ro_snapshot_path).await.unwrap();
+
+        let (ro_tx, _ro_rx) = mpsc::unbounded_channel();
+        ro_core
+            .open_room(
+                topic_id,
+                None,
+                vec![],
+                PeerPresence {
+                    peer_id: ro_id,
+                    display_name: "Viewer".to_string(),
+                    color: "#445566".to_string(),
+                    in_editor: true,
+                },
+                ro_tx,
+            )
+            .await
+            .unwrap();
+        let ro_err = ro_core
+            .upsert_room_snapshots(&topic_id, vec![primary_snap], vec![])
+            .await;
+        assert!(ro_err.is_err(), "read-only peer must not mutate room snapshots");
+
+        ro_core.shutdown().await;
+        core2.shutdown().await;
         let _ = std::fs::remove_dir_all(&base_dir);
     }
 }

@@ -7,7 +7,7 @@ import PeerRoleMenu from "../workspace/PeerRoleMenu.vue";
 
 const DISPLAY_NAME_KEY = "fsd.profile.displayName";
 
-const PEER_COLORS = ["#059669", "#7c3aed", "#d97706", "#2563eb", "#db2777", "#0891b2"] as const;
+const PEER_COLORS = ["#047857", "#7c3aed", "#b45309", "#2563eb", "#db2777", "#0e7490"] as const;
 
 const props = defineProps<{
   open: boolean;
@@ -180,7 +180,7 @@ onBeforeUnmount(() => {
 
             <span
               v-if="isShared"
-              class="inline-flex items-center gap-1.5 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--success)]"
+              class="inline-flex items-center gap-1.5 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2.5 py-0.5 text-xs font-semibold text-[var(--success-text)]"
             >
               <span class="h-1.5 w-1.5 rounded-full bg-[var(--success)]" aria-hidden="true" />
               Trực tuyến
@@ -267,7 +267,7 @@ onBeforeUnmount(() => {
           <p
             v-if="error"
             role="alert"
-            class="rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]"
+            class="rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger-text)]"
           >
             {{ error }}
           </p>
@@ -380,7 +380,7 @@ onBeforeUnmount(() => {
           <p
             v-if="error"
             role="alert"
-            class="rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger)]"
+            class="rounded-lg bg-[var(--danger-soft)] px-3 py-2 text-xs text-[var(--danger-text)]"
           >
             {{ error }}
           </p>
@@ -389,7 +389,7 @@ onBeforeUnmount(() => {
           <button
             type="button"
             :disabled="closing"
-            class="inline-flex h-11 w-full cursor-pointer items-center justify-center rounded-xl border border-[var(--danger)]/70 bg-[var(--danger-soft)]/35 text-[14px] font-semibold text-[var(--danger)] transition hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-60"
+            class="inline-flex h-11 w-full cursor-pointer items-center justify-center rounded-xl border border-[var(--danger)]/70 bg-[var(--danger-soft)]/35 text-[14px] font-semibold text-[var(--danger-text)] transition hover:bg-[var(--danger-soft)] disabled:cursor-not-allowed disabled:opacity-60"
             @click="emit('stop-sharing')"
           >
             {{ closing ? "Đang đóng phòng..." : "Đóng phòng" }}

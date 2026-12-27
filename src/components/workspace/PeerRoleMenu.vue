@@ -2,7 +2,6 @@
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { Check, ChevronDown } from "lucide-vue-next";
 import type { BoardAccessRole } from "@drawteam/contract";
-import { notify } from "../../lib/notify";
 
 const props = defineProps<{
   role: BoardAccessRole;
@@ -12,7 +11,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   (e: "change-role", role: BoardAccessRole): void;
-  (e: "kick"): void;
 }>();
 
 const open = ref(false);
@@ -21,7 +19,7 @@ const menuRef = ref<HTMLElement | null>(null);
 const menuStyle = ref<{ top: string; left: string }>({ top: "0px", left: "0px" });
 
 const MENU_WIDTH = 184;
-const MENU_HEIGHT = 144;
+const MENU_HEIGHT = 92;
 
 function updatePosition() {
   const el = triggerRef.value;
@@ -49,15 +47,6 @@ function selectRole(next: BoardAccessRole) {
   open.value = false;
   if (next === props.role) return;
   emit("change-role", next);
-}
-
-function handleKick() {
-  open.value = false;
-  notify.info("Tính năng sắp ra mắt", {
-    description: "Xóa thành viên khỏi phòng sẽ được hỗ trợ trong bản cập nhật tới.",
-    id: "kick-soon",
-  });
-  emit("kick");
 }
 
 function handlePointerDown(e: MouseEvent) {
@@ -163,18 +152,6 @@ onBeforeUnmount(() => {
           aria-hidden="true"
         />
         <span>Cấp quyền sửa (Edit)</span>
-      </button>
-
-      <div class="my-1.5 border-t border-[var(--border-default)]" />
-
-      <button
-        type="button"
-        role="menuitem"
-        class="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-2 text-left text-xs font-medium text-[var(--danger)] transition hover:bg-[var(--danger-soft)]"
-        @click="handleKick"
-      >
-        <span class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span>Mời ra khỏi phòng</span>
       </button>
     </div>
   </Teleport>

@@ -183,7 +183,7 @@ function onWheel(e: WheelEvent) {
               class="absolute -top-1 -left-1 inline-flex h-4 w-4 items-center justify-center rounded-md border text-[9px] leading-none font-semibold"
               :class="
                 activeId === block.id
-                  ? 'border-[var(--accent-primary)] bg-[var(--accent-primary)] text-white'
+                  ? 'border-[var(--accent-solid)] bg-[var(--accent-solid)] text-white'
                   : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
               "
             >

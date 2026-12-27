@@ -70,14 +70,14 @@ const {
     <p
       v-if="errorMessage"
       role="alert"
-      class="mx-3 mt-2.5 rounded-md border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11px] text-[var(--danger)]"
+      class="mx-3 mt-2.5 rounded-md border border-[var(--danger)]/30 bg-[var(--danger-soft)] px-2.5 py-1.5 text-[11px] text-[var(--danger-text)]"
     >
       {{ errorMessage }}
     </p>
 
     <div
       v-if="!canEdit"
-      class="mx-3 mt-2.5 flex items-center gap-1.5 rounded-md border border-[var(--warning)]/30 bg-[var(--warning-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--warning)]"
+      class="mx-3 mt-2.5 flex items-center gap-1.5 rounded-md border border-[var(--warning)]/30 bg-[var(--warning-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--warning-text)]"
     >
       <Eye class="h-3.5 w-3.5 shrink-0" />
       <span>Chế độ Chỉ xem (Can view)</span>
