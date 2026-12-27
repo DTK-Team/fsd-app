@@ -3,13 +3,20 @@ import { computed } from "vue";
 import type { ShapeKind, ShapeStyle } from "@drawteam/contract";
 import { blockSize, buildBlockNodes } from "../../lib/canvas/blocks/build";
 import type { BlockPart, BlockPreset } from "../../lib/canvas/blocks/parts";
-import { capPaths, isConnector, readConnector } from "../../lib/canvas/connector";
+import {
+  isConnector,
+  placedCaps,
+  readConnector,
+  resolveGeometry,
+  routePath,
+} from "../../lib/canvas/connector";
 import { DEFAULT_TEXT, KIND_STYLE } from "../../lib/canvas/defaults";
 import { ELLIPSE_RADIUS, MAX_LINE_THICKNESS, NODE_COLORS } from "../../lib/canvas/tokens";
 
 const props = defineProps<{
   block: BlockPreset;
   /** Ô nhỏ trên thanh khối nhanh. */ compact?: boolean;
+  /** Vẽ đúng khối thật, không thay bằng hình minh họa của frame/navbar. */ exact?: boolean;
 }>();
 
 // Khung nhỏ nhất: element bé (icon, nhãn) không bị phóng quá to.
@@ -33,17 +40,26 @@ const themed = (color: string | null | undefined) =>
 
 // Frame và navbar lớn cỡ trang nên có hình vẽ riêng cho dễ nhìn.
 const customKind = computed<ShapeKind | null>(() => {
+  if (props.exact) return null;
   const { parts } = props.block;
   const kind = parts[0].kind;
   return parts.length === 1 && (kind === "frame" || kind === "navbar") ? kind : null;
 });
 
 const viewBox = computed(() => {
-  const size = blockSize(props.block);
+  // Đường cong, vòng, gấp có thể vượt ra ngoài đoạn nối hai đầu.
+  const reach = connectors.value.flatMap((item) => item.reach);
+  const box = blockSize(props.block);
+  const left = Math.min(0, ...reach.map((point) => point.x));
+  const top = Math.min(0, ...reach.map((point) => point.y));
+  const size = {
+    width: Math.max(box.width, ...reach.map((point) => point.x)) - left,
+    height: Math.max(box.height, ...reach.map((point) => point.y)) - top,
+  };
   const min = props.compact ? MIN_VIEW_COMPACT : MIN_VIEW;
   const width = Math.max(size.width + VIEW_MARGIN * 2, min.width);
   const height = Math.max(size.height + VIEW_MARGIN * 2, min.height);
-  return `${(size.width - width) / 2} ${(size.height - height) / 2} ${width} ${height}`;
+  return `${left + (size.width - width) / 2} ${top + (size.height - height) / 2} ${width} ${height}`;
 });
 
 function textLines(part: BlockPart, style: ShapeStyle) {
@@ -79,11 +95,17 @@ const connectors = computed(() => {
     .map((node) => {
       const connector = readConnector(node);
       const angle = (node.rotation * Math.PI) / 180;
+      const geometry = resolveGeometry(node, new Map());
+      const path = routePath(geometry, connector.route);
       return {
         transform: `translate(${node.x} ${node.y}) rotate(${node.rotation})`,
-        length: node.width,
+        data: path.data,
+        reach: path.points.map(({ x, y }) => ({
+          x: node.x + x * Math.cos(angle) - y * Math.sin(angle),
+          y: node.y + x * Math.sin(angle) + y * Math.cos(angle),
+        })),
         dash: node.style.strokeStyle === "dashed" ? "4 2" : undefined,
-        caps: capPaths(connector, node.width),
+        caps: placedCaps(connector, path),
         label: connector.label,
         labelX: node.x + (Math.cos(angle) * node.width) / 2,
         labelY: node.y + (Math.sin(angle) * node.width) / 2 - CONNECTOR_LABEL_SIZE,
@@ -143,12 +165,20 @@ const shapes = computed(() =>
     <g v-for="(item, index) in connectors" :key="`link-${index}`" stroke="var(--primary)">
       <g :transform="item.transform">
         <path
-          :d="`M0 0H${item.length}`"
+          :d="item.data"
+          fill="none"
           :stroke-dasharray="item.dash"
           vector-effect="non-scaling-stroke"
         />
-        <path :d="item.caps.closed" fill="var(--bg-app)" vector-effect="non-scaling-stroke" />
-        <path :d="item.caps.open" fill="none" vector-effect="non-scaling-stroke" />
+        <g
+          v-for="(cap, side) in item.caps"
+          :key="side"
+          :transform="`translate(${cap.x} ${cap.y}) rotate(${cap.angle})`"
+        >
+          <path :d="cap.closed" fill="var(--bg-app)" vector-effect="non-scaling-stroke" />
+          <path :d="cap.open" fill="none" vector-effect="non-scaling-stroke" />
+          <path :d="cap.solid" fill="var(--primary)" vector-effect="non-scaling-stroke" />
+        </g>
       </g>
       <text
         :x="item.labelX"

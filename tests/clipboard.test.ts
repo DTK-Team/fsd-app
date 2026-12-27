@@ -1,0 +1,57 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { shallowRef } from "vue";
+import type { BoardCommand, ShapeNode } from "@drawteam/contract";
+import { useClipboard } from "../src/composables/useClipboard";
+import { createNode } from "../src/lib/canvas/defaults";
+import { buildHierarchy, unitOf } from "../src/lib/canvas/hierarchy";
+
+function setup() {
+  const make = (id: string, kind: "frame" | "rect", x: number, zIndex: number): ShapeNode => ({
+    ...createNode(kind, { x, y: 0 }, []),
+    id,
+    x,
+    y: 0,
+    width: kind === "frame" ? 400 : 100,
+    height: kind === "frame" ? 300 : 50,
+    zIndex,
+    groupId: null,
+  });
+  const a = make("a", "frame", 0, 0);
+  const b = make("b", "frame", 1000, 1);
+  const rect = { ...make("r", "rect", 40, 2), y: 60, groupId: "r@in:a" };
+  const nodes = shallowRef(new Map([a, b, rect].map((node) => [node.id, node])));
+  const ids = shallowRef<string[]>([]);
+  const board = {
+    nodes,
+    dispatch: async (command: BoardCommand) => {
+      if (command.type !== "CreateShape") return;
+      nodes.value = new Map(nodes.value).set(command.node.id, command.node);
+    },
+  };
+  const selection = { ids, select: (next: string[]) => (ids.value = next) };
+  const clipboard = useClipboard(board as never, selection as never, () => true);
+  const pasted = () => nodes.value.get(ids.value[0])!;
+  const parentOf = (node: ShapeNode) =>
+    unitOf(node, buildHierarchy(nodes.value.values()))?.parent?.ref;
+  return { ids, clipboard, pasted, parentOf };
+}
+
+test("dán khi đang chọn frame khác: khối chuyển sang frame đó, giữ vị trí tương đối", async () => {
+  const { ids, clipboard, pasted, parentOf } = setup();
+  ids.value = ["r"];
+  clipboard.copy();
+  ids.value = ["b"];
+  await clipboard.paste();
+  assert.equal(parentOf(pasted()), "b");
+  assert.deepEqual([pasted().x, pasted().y], [1040, 60]);
+});
+
+test("dán khi không chọn frame: vẫn lệch cạnh bản gốc trong frame cũ", async () => {
+  const { ids, clipboard, pasted, parentOf } = setup();
+  ids.value = ["r"];
+  clipboard.copy();
+  await clipboard.paste();
+  assert.equal(parentOf(pasted()), "a");
+  assert.ok(pasted().x > 40 && pasted().x < 400);
+});

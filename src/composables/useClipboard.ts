@@ -2,6 +2,8 @@ import { computed, shallowRef } from "vue";
 import type { ShapeNode } from "@drawteam/contract";
 import { PASTE_OFFSET } from "../lib/canvas/tokens";
 import { remapConnector } from "../lib/canvas/connector";
+import { findContainedNodes, unionBounds } from "../lib/canvas/frame";
+import { buildHierarchy, unitOf, type Unit } from "../lib/canvas/hierarchy";
 import {
   freedomOf,
   groupOf,
@@ -17,6 +19,10 @@ import type { Selection } from "./useSelection";
 // Clipboard nội bộ (không dùng clipboard OS ở v1).
 const clipboard = shallowRef<ShapeNode[]>([]);
 let pasteCount = 0;
+/** Frame chứa khối lúc chép, để dán sang frame khác vẫn đúng vị trí tương đối. */
+let sourceFrame: { ref: string; left: number; top: number } | null = null;
+/** Frame nhận lần dán gần nhất: đổi frame thì đếm lại độ lệch từ đầu. */
+let lastTarget: string | null = null;
 const hasClipboard = computed(() => clipboard.value.length > 0);
 
 export function useClipboard(board: Board, selection: Selection, ensureCanEdit: () => boolean) {
@@ -40,7 +46,58 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
     });
   }
 
-  async function cloneNodes(source: ShapeNode[], offset: number) {
+  /** Frame đang được chọn để dán vào; null nếu đang chọn thứ khác hoặc chính khối vừa chép. */
+  function targetFrame(): Unit | null {
+    const hierarchy = buildHierarchy(board.nodes.value.values());
+    const units = new Set(
+      selection.ids.value.map((id) => {
+        const node = board.nodes.value.get(id);
+        return node && unitOf(node, hierarchy);
+      })
+    );
+    const [unit] = units;
+    if (units.size !== 1 || !unit?.isFrame) return null;
+    const copied = new Set(clipboard.value.map((node) => node.id));
+    return unit.nodes.some((node) => copied.has(node.id)) ? null : unit;
+  }
+
+  function frameOf(nodes: ShapeNode[]) {
+    const hierarchy = buildHierarchy(board.nodes.value.values());
+    const copied = new Set(nodes.map((node) => node.id));
+    const first = board.nodes.value.get(nodes[0].id);
+    for (let at = first && unitOf(first, hierarchy)?.parent; at; at = at.parent) {
+      if (at.isFrame && !at.nodes.some((node) => copied.has(node.id))) {
+        return { ref: at.ref, left: at.bounds.left, top: at.bounds.top };
+      }
+    }
+    return null;
+  }
+
+  /** Quãng dời để bản sao rơi vào trong `frame`. */
+  function shiftInto(frame: Unit) {
+    if (lastTarget !== frame.ref) pasteCount = 1;
+    lastTarget = frame.ref;
+    const box = unionBounds(clipboard.value);
+    const { left, top, right, bottom } = frame.bounds;
+    // Dán lại chính frame nguồn thì lệch ngay từ lần đầu, kẻo đè khít lên bản gốc.
+    const step = PASTE_OFFSET * (sourceFrame?.ref === frame.ref ? pasteCount : pasteCount - 1);
+    const wantedX = sourceFrame
+      ? box.left - sourceFrame.left + left
+      : (left + right - box.width) / 2;
+    const wantedY = sourceFrame ? box.top - sourceFrame.top + top : (top + bottom - box.height) / 2;
+    // Khối con bị cắt theo frame nên giữ bản sao nằm trong khung; to hơn khung thì canh mép trái/trên.
+    const clamp = (value: number, min: number, max: number) => Math.max(min, Math.min(value, max));
+    return {
+      dx: Math.round(clamp(wantedX + step, left, right - box.width) - box.left),
+      dy: Math.round(clamp(wantedY + step, top, bottom - box.height) - box.top),
+    };
+  }
+
+  async function cloneNodes(
+    source: ShapeNode[],
+    { dx, dy }: { dx: number; dy: number },
+    into?: string
+  ) {
     // Can view: chặn mọi ghi dữ liệu ngay tại nguồn, không phụ thuộc nơi gọi.
     if (!ensureCanEdit()) return;
     if (source.length === 0) return;
@@ -53,11 +110,19 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
       if (group && !refs.has(group)) refs.set(group, makeId());
     }
     const existing = new Set([...board.nodes.value.values()].map(refOf));
+    const frames = source.filter((node) => node.kind === "frame");
+    const isInsideCopiedFrame = (node: ShapeNode) =>
+      parentRefOf(node) === undefined &&
+      frames.some((frame) => findContainedNodes(frame, [node]).length > 0);
     /** Bản sao nằm trong bản sao của khối cha; cha không được chép theo thì giữ cha cũ nếu còn. */
     function copyMembership(node: ShapeNode): string | null {
       const group = groupOf(node);
       const ref = refs.get(group ?? node.id) ?? makeId();
-      const parent = parentRefOf(node);
+      let parent = parentRefOf(node);
+      // Khối ngoài cùng của phần được dán chuyển sang frame nhận; khối con của bản sao thì giữ nguyên.
+      if (into !== undefined && !(parent && refs.has(parent)) && !isInsideCopiedFrame(node)) {
+        return group ? withGroup(node, ref, into) : membershipOf(ref, into);
+      }
       const isKept = parent !== undefined && (parent === "" || existing.has(parent));
       const nextParent = (parent && refs.get(parent)) ?? (isKept ? parent : undefined);
       if (group) return withGroup(node, ref, nextParent);
@@ -68,8 +133,8 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
       ...node,
       style: { ...node.style },
       id: refs.get(node.id) ?? makeId(),
-      x: node.x + offset,
-      y: node.y + offset,
+      x: node.x + dx,
+      y: node.y + dy,
       zIndex: nextZ++,
       groupId: copyMembership(node),
       locked: false,
@@ -85,16 +150,21 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
     if (nodes.length === 0) return;
     clipboard.value = nodes;
     pasteCount = 0;
+    lastTarget = null;
+    sourceFrame = frameOf(nodes);
   };
 
   const paste = async () => {
     // Không tăng pasteCount khi không có gì để dán hoặc chỉ được xem, kẻo lần dán thật bị lệch toạ độ.
     if (clipboard.value.length === 0 || !ensureCanEdit()) return;
     pasteCount += 1;
-    await cloneNodes(clipboard.value, PASTE_OFFSET * pasteCount);
+    const frame = targetFrame();
+    if (frame) return cloneNodes(clipboard.value, shiftInto(frame), frame.ref);
+    const offset = PASTE_OFFSET * pasteCount;
+    await cloneNodes(clipboard.value, { dx: offset, dy: offset });
   };
 
-  const duplicate = () => cloneNodes(selectedNodes(), PASTE_OFFSET);
+  const duplicate = () => cloneNodes(selectedNodes(), { dx: PASTE_OFFSET, dy: PASTE_OFFSET });
 
   return { copy, paste, duplicate, hasClipboard };
 }

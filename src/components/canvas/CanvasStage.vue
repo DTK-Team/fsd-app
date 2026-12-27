@@ -10,7 +10,7 @@ import { useTextEditor } from "../../composables/useTextEditor";
 import { useSelection } from "../../composables/useSelection";
 import { useViewport } from "../../composables/useViewport";
 import { useTheme } from "../../composables/useTheme";
-import { useConnectors } from "../../composables/useConnectors";
+import { useConnectors, type HandleKey } from "../../composables/useConnectors";
 import { useClipboard } from "../../composables/useClipboard";
 import { useKeyPan } from "../../composables/useKeyPan";
 import { useLayers } from "../../composables/useLayers";
@@ -26,6 +26,8 @@ import { blockSize, buildBlockNodes } from "../../lib/canvas/blocks/build";
 import {
   endPoints,
   findTargetAt,
+  nearestPort,
+  portsOf,
   indexByRef,
   isConnector,
   readConnector,
@@ -33,7 +35,6 @@ import {
   resolveGeometry,
   writeConnector,
   targetBounds,
-  type ConnectorSide,
   type Point,
 } from "../../lib/canvas/connector";
 import { findContainedNodes, nodeBounds, type Bounds } from "../../lib/canvas/frame";
@@ -443,14 +444,29 @@ function selectedPair(): [string, string] | null {
   return refs.size === 2 ? [from, to] : null;
 }
 
+/** Component duy nhất đang chọn, để bấm vòng tự nối trong thư viện là gắn luôn. */
+function selectedOne(): [string, string] | null {
+  const nodes = selection.ids.value.map((id) => board.nodes.value.get(id));
+  if (nodes.some((node) => !node || isConnector(node))) return null;
+  const refs = new Set(nodes.map((node) => refOf(node!)));
+  const [ref] = refs;
+  return refs.size === 1 ? [ref, ref] : null;
+}
+
 /** Dây vừa tạo: thả trúng khối thì dính vào khối, bấm khi đang chọn hai khối thì nối hai khối đó. */
 function connectOnCreate(nodes: ShapeNode[], dropped: boolean): ShapeNode[] {
   if (nodes.length !== 1 || !isConnector(nodes[0])) return nodes;
   const node = nodes[0];
   const { from, to, ...rest } = readConnector(node);
   const all = [...board.nodes.value.values()];
-  let refs = dropped ? null : selectedPair();
-  if (dropped) {
+  const isLoop = rest.route === "loop";
+  let refs = dropped ? null : isLoop ? selectedOne() : selectedPair();
+  if (dropped && isLoop) {
+    const { x, y, width, rotation } = node;
+    const points = endPoints({ x, y, length: width, rotation });
+    const ref = findTargetAt(points.from, all) ?? findTargetAt(points.to, all) ?? "";
+    refs = [ref, ref];
+  } else if (dropped) {
     const { x, y, width, rotation } = node;
     const points = endPoints({ x, y, length: width, rotation });
     const fromRef = findTargetAt(points.from, all);
@@ -459,10 +475,14 @@ function connectOnCreate(nodes: ShapeNode[], dropped: boolean): ShapeNode[] {
     refs = isInside ? ["", ""] : [fromRef ?? "", findTargetAt(points.to, all, fromRef) ?? ""];
   }
   if (!refs) return nodes;
+  // Vẽ hoặc thả đầu dây sát viền thì bắt luôn vào điểm gần nhất.
+  const ends = endPoints({ x: node.x, y: node.y, length: node.width, rotation: node.rotation });
+  const portAt = (ref: string, point: Point) =>
+    dropped && ref && !isLoop ? nearestPort(ref, point, all) : undefined;
   const text = writeConnector({
     ...rest,
-    from: { ...from, ref: refs[0] || null },
-    to: { ...to, ref: refs[1] || null },
+    from: { ...from, ref: refs[0] || null, port: portAt(refs[0], ends.from) },
+    to: { ...to, ref: refs[1] || null, port: portAt(refs[1], ends.to) },
   });
   const geometry = resolveGeometry({ ...node, text }, indexByRef(all));
   return [
@@ -477,7 +497,7 @@ function connectOnCreate(nodes: ShapeNode[], dropped: boolean): ShapeNode[] {
   ];
 }
 
-function onEndpointMove(id: string, side: ConnectorSide) {
+function onEndpointMove(id: string, side: HandleKey) {
   const point = getStage()?.getRelativePointerPosition();
   if (point) connectors.dragEndpoint(id, side, point);
 }
@@ -549,6 +569,18 @@ const previewShape = computed(() => {
   return { is: "v-rect", config: { ...style, x, y, width, height } };
 });
 /** Khối sẽ dính vào đầu đường đang vẽ. */
+/** Điểm bắt dây đang hiện: khi kéo đầu dây, hoặc khi đang vẽ dây mới. */
+const snapPorts = computed(() => {
+  if (connectors.snapPorts.value.length > 0) return connectors.snapPorts.value;
+  const draft = drawTool.draft.value;
+  if (!draft || !isLineTool(draft.tool)) return [];
+  const nodes = [...board.nodes.value.values()];
+  const ref = findTargetAt(draft.end, nodes);
+  if (!ref) return [];
+  const port = nearestPort(ref, draft.end, nodes);
+  return portsOf(ref, nodes).map((point, i) => ({ ...point, active: i === port }));
+});
+
 const drawSnapBounds = computed(() => {
   const draft = drawTool.draft.value;
   if (!draft || !isLineTool(draft.tool)) return null;
@@ -804,12 +836,14 @@ defineExpose({
         :can-edit="canEdit && isSelecting"
         :handles="textEditor.editing.value || !isSelecting ? [] : connectors.handles.value"
         :snap-bounds="connectors.snapBounds.value ?? drawSnapBounds"
+        :snap-ports="snapPorts"
         :marquee="marqueeTool.marquee.value"
         :resolve-node="nodeById"
         :get-scale="() => getStage()?.scaleX() ?? 1"
         @transformend="transform.onTransformEnd"
         @endpoint-move="onEndpointMove"
         @endpoint-drop="connectors.dropEndpoint"
+        @via-remove="connectors.removeVia"
       />
       <v-layer :config="{ listening: false }">
         <component :is="previewShape.is" v-if="previewShape" :config="previewShape.config" />

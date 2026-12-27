@@ -1,7 +1,13 @@
 <script setup lang="ts">
 import { computed } from "vue";
 import type { ShapeNode } from "@drawteam/contract";
-import { capPaths, readConnector, type ConnectorGeometry } from "../../lib/canvas/connector";
+import {
+  placedCaps,
+  readConnector,
+  routePath,
+  type ConnectorGeometry,
+  type PlacedPoint,
+} from "../../lib/canvas/connector";
 import { measureTextBounds } from "../../lib/canvas/measureText";
 import { TEXT_FIELD_NAME } from "../../lib/canvas/textEdit";
 import { NODE_COLORS } from "../../lib/canvas/tokens";
@@ -38,10 +44,12 @@ const groupConfig = computed(() => ({
     props.draggable && !props.node.locked && !connector.value.from.ref && !connector.value.to.ref,
 }));
 
+const path = computed(() => routePath(props.geometry, connector.value.route));
+
 const lineConfig = computed(() => {
   const { strokeStyle } = props.node.style;
   return {
-    points: [0, 0, props.geometry.length, 0],
+    data: path.value.data,
     stroke: color.value,
     strokeWidth: lineWidth.value,
     hitStrokeWidth: HIT_WIDTH,
@@ -50,30 +58,42 @@ const lineConfig = computed(() => {
   };
 });
 
-const caps = computed(() => {
-  const { open, closed } = capPaths(connector.value, props.geometry.length);
-  const base = {
-    stroke: color.value,
-    strokeWidth: lineWidth.value,
-    listening: false,
-    perfectDrawEnabled: false,
-  };
-  return [
-    { ...base, data: closed, fill: NODE_COLORS.background },
-    { ...base, data: open },
-  ].filter((cap) => cap.data);
-});
+const caps = computed(() =>
+  placedCaps(connector.value, path.value).flatMap(({ x, y, angle, open, closed, solid }) => {
+    const base = {
+      x,
+      y,
+      rotation: angle,
+      stroke: color.value,
+      strokeWidth: lineWidth.value,
+      listening: false,
+      perfectDrawEnabled: false,
+    };
+    return [
+      { ...base, data: closed, fill: NODE_COLORS.background },
+      { ...base, data: open },
+      { ...base, data: solid, fill: color.value },
+    ].filter((cap) => cap.data);
+  })
+);
 
 /** Nhãn luôn nằm ngang và lệch sang một bên dây để không đè lên nét. */
 const labels = computed(() => {
   const { from, to, label } = connector.value;
-  const { length, rotation } = props.geometry;
-  const angle = (rotation * Math.PI) / 180;
-  const cos = Math.cos(angle);
-  const sin = Math.sin(angle);
-  // Pháp tuyến hướng lên trên màn hình (dây dọc thì hướng sang phải).
-  const flip = cos > 0.001 || (Math.abs(cos) <= 0.001 && sin < 0) ? -1 : 1;
-  const place = (text: string, fieldIndex: number, distance: number | null, up: boolean) => {
+  const { rotation } = props.geometry;
+  // Nhãn giữa đặt ở trung điểm (nằm trên cả ba kiểu dây), nhãn hai đầu đặt theo đoạn dây ở đầu đó.
+  const place = (
+    text: string,
+    fieldIndex: number,
+    anchor: PlacedPoint,
+    distance: number,
+    up: boolean
+  ) => {
+    const angle = ((rotation + anchor.angle) * Math.PI) / 180;
+    const cos = Math.cos(angle);
+    const sin = Math.sin(angle);
+    // Pháp tuyến hướng lên trên màn hình (dây dọc thì hướng sang phải).
+    const flip = cos > 0.001 || (Math.abs(cos) <= 0.001 && sin < 0) ? -1 : 1;
     const measured = measureTextBounds({
       text,
       width: MEASURE_WIDTH,
@@ -88,16 +108,17 @@ const labels = computed(() => {
     // Khoảng chiếm chỗ của nhãn theo hướng vuông góc và dọc theo dây.
     const across = (Math.abs(sin) * width + Math.abs(cos) * LABEL_FONT_SIZE) / 2 + LABEL_GAP;
     const along = (Math.abs(cos) * width + Math.abs(sin) * LABEL_FONT_SIZE) / 2;
-    const fromStart = fieldIndex === 1;
-    const x =
-      distance === null ? length / 2 : fromStart ? distance + along : length - distance - along;
+    // Lùi từ đầu dây vào trong: đầu "from" đi xuôi, đầu "to" đi ngược.
+    const shift = fieldIndex === 0 ? 0 : (fieldIndex === 1 ? 1 : -1) * (distance + along);
+    const side = across * (up ? flip : -flip);
+    const local = (anchor.angle * Math.PI) / 180;
     return {
       name: TEXT_FIELD_NAME,
       fieldIndex,
       visible: props.editingField !== fieldIndex,
       text,
-      x,
-      y: across * (up ? flip : -flip),
+      x: anchor.x + Math.cos(local) * shift - Math.sin(local) * side,
+      y: anchor.y + Math.sin(local) * shift + Math.cos(local) * side,
       width,
       height: LABEL_FONT_SIZE,
       offsetX: width / 2,
@@ -114,16 +135,16 @@ const labels = computed(() => {
     };
   };
   return [
-    place(label, 0, null, true),
-    place(from.label, 1, END_LABEL_DISTANCE, false),
-    place(to.label, 2, END_LABEL_DISTANCE, false),
+    place(label, 0, path.value.middle, 0, true),
+    place(from.label, 1, path.value.from, END_LABEL_DISTANCE, false),
+    place(to.label, 2, path.value.to, END_LABEL_DISTANCE, false),
   ];
 });
 </script>
 
 <template>
   <v-group :config="groupConfig">
-    <v-line :config="lineConfig" />
+    <v-path :config="lineConfig" />
     <v-path v-for="(cap, index) in caps" :key="`cap-${index}`" :config="cap" />
     <v-text v-for="item in labels" :key="item.fieldIndex" :config="item" />
   </v-group>
