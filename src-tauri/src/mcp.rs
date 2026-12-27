@@ -3,12 +3,17 @@ use fsd_contract::{
     ShapeNode, ShapePropsPatch, ShapeStylePatch,
 };
 use serde_json::{json, Value};
+use tauri::Emitter;
 use tokio::io::{AsyncBufRead, AsyncBufReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::commands::fsd::{persist_args_now, validate_board_id, AppState, SnapshotSummary};
-use crate::commands::p2p::P2pRoomState;
+use crate::commands::p2p::{
+    broadcast_ai_cursor, broadcast_board_delta_and_ack, broadcast_snapshot_changes,
+    sanitize_ai_cursor_name, P2pRoomState,
+};
 
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+pub const AI_CURSOR_PEER_ID: &str = "mcp-ai";
 const JSONRPC_VERSION: &str = "2.0";
 const ERR_PARSE: i32 = -32700;
 const ERR_INVALID_REQUEST: i32 = -32600;
@@ -24,6 +29,7 @@ pub struct McpServer {
     app_state: AppState,
     room_state: P2pRoomState,
     scoped_board_id: Option<String>,
+    app_handle: Option<tauri::AppHandle>,
 }
 
 impl McpServer {
@@ -43,7 +49,15 @@ impl McpServer {
             app_state,
             room_state,
             scoped_board_id,
+            app_handle: None,
         })
+    }
+
+    /// Attaches the live Tauri `AppHandle` so writes emit live canvas deltas,
+    /// broadcast to P2P rooms, and show the AI cursor locally and on teammates' screens.
+    pub fn with_app_handle(mut self, app_handle: tauri::AppHandle) -> Self {
+        self.app_handle = Some(app_handle);
+        self
     }
 
     /// Runs the newline-delimited JSON-RPC 2.0 MCP loop over stdin/stdout.
@@ -175,6 +189,7 @@ impl McpServer {
             "restore_snapshot" => self.tool_restore_snapshot(args).await,
             "undo_board" => self.tool_undo_or_redo(args, false).await,
             "redo_board" => self.tool_undo_or_redo(args, true).await,
+            "move_cursor" => self.tool_move_cursor(args).await,
             _ => Err(format!("Unknown MCP tool: {name}")),
         }
     }
@@ -273,13 +288,95 @@ impl McpServer {
         serde_json::to_value(state).map_err(|err| err.to_string())
     }
 
+    async fn emit_and_broadcast_ai_cursor(
+        &self,
+        board_id: &str,
+        x: f64,
+        y: f64,
+        sheet_id: Option<String>,
+        peer_name: Option<String>,
+    ) {
+        let label = sanitize_ai_cursor_name(peer_name.as_deref());
+        let clean_sheet = sheet_id
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty());
+        if let Some(app) = &self.app_handle {
+            let payload = json!({
+                "peerId": AI_CURSOR_PEER_ID,
+                "peerName": label,
+                "cursor": { "x": x, "y": y },
+                "selectedIds": [],
+                "draggingGhost": null,
+                "sheetId": clean_sheet,
+            });
+            let _ = app.emit(&format!("fsd://board/{board_id}/ephemeral"), &payload);
+        }
+        broadcast_ai_cursor(
+            self.room_state.clone(),
+            board_id,
+            x,
+            y,
+            clean_sheet,
+            Some(label),
+        )
+        .await;
+    }
+
+    async fn publish_live_delta(&self, board_id: &str, delta: &BoardDelta) {
+        let has_changes =
+            !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
+        if !has_changes {
+            return;
+        }
+        if let Some(app) = &self.app_handle {
+            let _ = app.emit(&format!("fsd://board/{board_id}/delta"), delta);
+            self.app_state
+                .schedule_sync_linked_fsd(board_id.to_string(), Some(app.clone()));
+        }
+        broadcast_board_delta_and_ack(
+            self.room_state.clone(),
+            Some(self.app_state.clone()),
+            board_id.to_string(),
+            delta.clone(),
+        )
+        .await;
+    }
+
     async fn apply_board_command(
         &self,
         board_id: &str,
         command: BoardCommand,
+        sheet_id: Option<String>,
+        peer_name: Option<String>,
     ) -> Result<Value, String> {
         self.ensure_writable_board(board_id).await?;
         validate_board_command(&command)?;
+
+        let pre_cursor = match &command {
+            BoardCommand::CreateShape { node } => Some(node_center(node)),
+            BoardCommand::CommitTransform { transforms } => transforms
+                .first()
+                .map(|t| (t.x + t.width / 2.0, t.y + t.height / 2.0)),
+            BoardCommand::DeleteShapes { ids } => self
+                .app_state
+                .open_board_async(board_id)
+                .await
+                .ok()
+                .and_then(|snap| first_matching_center(&snap.nodes, ids)),
+            _ => None,
+        };
+        if let Some((x, y)) = pre_cursor {
+            self.emit_and_broadcast_ai_cursor(
+                board_id,
+                x,
+                y,
+                sheet_id.clone(),
+                peer_name.clone(),
+            )
+            .await;
+        }
+
+        let post_cursor_hint = command_post_cursor_hint(&command);
         let (snapshot, delta, persist_args) = self
             .app_state
             .dispatch_command_with_delta_async(board_id, command)
@@ -287,6 +384,17 @@ impl McpServer {
         if let Some((board_dir, meta, document, doc)) = persist_args {
             persist_args_now(board_dir, meta, document, doc).await?;
         }
+
+        if pre_cursor.is_none() {
+            if let Some((x, y)) =
+                resolve_post_cursor(&snapshot.nodes, &delta, post_cursor_hint.as_ref())
+            {
+                self.emit_and_broadcast_ai_cursor(board_id, x, y, sheet_id, peer_name)
+                    .await;
+            }
+        }
+        self.publish_live_delta(board_id, &delta).await;
+
         let undo_redo = self.app_state.get_undo_redo_state_async(board_id).await?;
         Ok(json!({
             "snapshot": snapshot,
@@ -303,7 +411,9 @@ impl McpServer {
             .ok_or_else(|| "Missing required field 'command'".to_string())?;
         let command: BoardCommand = serde_json::from_value(command_value)
             .map_err(|err| format!("Invalid BoardCommand: {err}"))?;
-        self.apply_board_command(&board_id, command).await
+        let (sheet_id, peer_name) = optional_cursor_meta(&args);
+        self.apply_board_command(&board_id, command, sheet_id, peer_name)
+            .await
     }
 
     async fn tool_create_shape(&self, args: Value) -> Result<Value, String> {
@@ -314,8 +424,14 @@ impl McpServer {
             .ok_or_else(|| "Missing required field 'node'".to_string())?;
         let node: ShapeNode = serde_json::from_value(node_value)
             .map_err(|err| format!("Invalid ShapeNode: {err}"))?;
-        self.apply_board_command(&board_id, BoardCommand::CreateShape { node })
-            .await
+        let (sheet_id, peer_name) = optional_cursor_meta(&args);
+        self.apply_board_command(
+            &board_id,
+            BoardCommand::CreateShape { node },
+            sheet_id,
+            peer_name,
+        )
+        .await
     }
 
     async fn tool_update_shape(&self, args: Value) -> Result<Value, String> {
@@ -327,8 +443,14 @@ impl McpServer {
             .ok_or_else(|| "Missing required field 'patch'".to_string())?;
         let patch: ShapePropsPatch = serde_json::from_value(patch_value)
             .map_err(|err| format!("Invalid ShapePropsPatch: {err}"))?;
-        self.apply_board_command(&board_id, BoardCommand::UpdateProps { id, patch })
-            .await
+        let (sheet_id, peer_name) = optional_cursor_meta(&args);
+        self.apply_board_command(
+            &board_id,
+            BoardCommand::UpdateProps { id, patch },
+            sheet_id,
+            peer_name,
+        )
+        .await
     }
 
     async fn tool_delete_shapes(&self, args: Value) -> Result<Value, String> {
@@ -339,8 +461,14 @@ impl McpServer {
             .ok_or_else(|| "Missing required field 'ids'".to_string())?;
         let ids: Vec<String> = serde_json::from_value(ids_value)
             .map_err(|err| format!("Invalid 'ids' array: {err}"))?;
-        self.apply_board_command(&board_id, BoardCommand::DeleteShapes { ids })
-            .await
+        let (sheet_id, peer_name) = optional_cursor_meta(&args);
+        self.apply_board_command(
+            &board_id,
+            BoardCommand::DeleteShapes { ids },
+            sheet_id,
+            peer_name,
+        )
+        .await
     }
 
     async fn tool_create_snapshot(&self, args: Value) -> Result<Value, String> {
@@ -350,12 +478,29 @@ impl McpServer {
             .get("label")
             .and_then(Value::as_str)
             .map(ToOwned::to_owned);
-        let (summary, _room_record, _pruned_ids, persist_args) = self
+        let (summary, room_record, pruned_ids, persist_args) = self
             .app_state
             .create_snapshot_async(&board_id, label, false)
             .await?;
         if let Some((board_dir, meta, document, doc)) = persist_args {
             persist_args_now(board_dir, meta, document, doc).await?;
+            if let Some(app) = &self.app_handle {
+                self.app_state
+                    .schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
+            }
+        }
+        let upserted: Vec<_> = room_record.into_iter().collect();
+        if !upserted.is_empty() || !pruned_ids.is_empty() {
+            let committed = broadcast_snapshot_changes(
+                self.room_state.clone(),
+                board_id.clone(),
+                upserted,
+                pruned_ids,
+            )
+            .await;
+            if !committed {
+                self.app_state.mark_board_dirty_offline(&board_id, true).await;
+            }
         }
         Ok(json!({ "snapshot": summary }))
     }
@@ -364,12 +509,45 @@ impl McpServer {
         let board_id = required_string(&args, "boardId")?;
         self.ensure_writable_board(&board_id).await?;
         let snapshot_id = required_string(&args, "snapshotId")?;
-        let (snapshot, delta, _backup, persist_args) = self
+        let (sheet_id, peer_name) = optional_cursor_meta(&args);
+        let (snapshot, delta, backup_room_record, persist_args) = self
             .app_state
             .restore_snapshot_async(&board_id, &snapshot_id)
             .await?;
         if let Some((board_dir, meta, document, doc)) = persist_args {
             persist_args_now(board_dir, meta, document, doc).await?;
+            let backup_committed = if let Some(backup) = backup_room_record {
+                broadcast_snapshot_changes(
+                    self.room_state.clone(),
+                    board_id.clone(),
+                    vec![backup],
+                    Vec::new(),
+                )
+                .await
+            } else {
+                true
+            };
+            if !backup_committed {
+                self.app_state.mark_board_dirty_offline(&board_id, true).await;
+            }
+            if let Some((x, y)) = delta_cursor_center(&delta) {
+                self.emit_and_broadcast_ai_cursor(&board_id, x, y, sheet_id, peer_name)
+                    .await;
+            }
+            if let Some(app) = &self.app_handle {
+                let _ = app.emit(&format!("fsd://board/{board_id}/delta"), &delta);
+                self.app_state
+                    .schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
+            }
+            if backup_committed {
+                broadcast_board_delta_and_ack(
+                    self.room_state.clone(),
+                    Some(self.app_state.clone()),
+                    board_id,
+                    delta.clone(),
+                )
+                .await;
+            }
         }
         Ok(json!({
             "snapshot": snapshot,
@@ -380,6 +558,7 @@ impl McpServer {
     async fn tool_undo_or_redo(&self, args: Value, is_redo: bool) -> Result<Value, String> {
         let board_id = required_string(&args, "boardId")?;
         self.ensure_writable_board(&board_id).await?;
+        let (sheet_id, peer_name) = optional_cursor_meta(&args);
         let (result, delta, persist_args): (_, BoardDelta, _) = if is_redo {
             self.app_state.redo_board_async(&board_id).await?
         } else {
@@ -387,12 +566,142 @@ impl McpServer {
         };
         if let Some((board_dir, meta, document, doc)) = persist_args {
             persist_args_now(board_dir, meta, document, doc).await?;
+            if let Some((x, y)) = delta_cursor_center(&delta) {
+                self.emit_and_broadcast_ai_cursor(&board_id, x, y, sheet_id, peer_name)
+                    .await;
+            }
+            self.publish_live_delta(&board_id, &delta).await;
         }
         Ok(json!({
             "result": result,
             "delta": delta,
         }))
     }
+
+    async fn tool_move_cursor(&self, args: Value) -> Result<Value, String> {
+        let board_id = required_string(&args, "boardId")?;
+        self.ensure_writable_board(&board_id).await?;
+        let x = required_finite_f64(&args, "x")?;
+        let y = required_finite_f64(&args, "y")?;
+        let (sheet_id, peer_name) = optional_cursor_meta(&args);
+        let label = sanitize_ai_cursor_name(peer_name.as_deref());
+        self.emit_and_broadcast_ai_cursor(&board_id, x, y, sheet_id.clone(), Some(label.clone()))
+            .await;
+        Ok(json!({
+            "boardId": board_id,
+            "peerId": AI_CURSOR_PEER_ID,
+            "peerName": label,
+            "x": x,
+            "y": y,
+            "sheetId": sheet_id,
+            "liveEmitted": self.app_handle.is_some(),
+        }))
+    }
+}
+
+enum PostCursorHint {
+    Ids(Vec<String>),
+    Group(String),
+}
+
+fn command_post_cursor_hint(command: &BoardCommand) -> Option<PostCursorHint> {
+    match command {
+        BoardCommand::UpdateProps { id, .. } | BoardCommand::ReorderLayer { id, .. } => {
+            Some(PostCursorHint::Ids(vec![id.clone()]))
+        }
+        BoardCommand::Group { ids, .. } => Some(PostCursorHint::Ids(ids.clone())),
+        BoardCommand::Ungroup { group_id } => Some(PostCursorHint::Group(group_id.clone())),
+        _ => None,
+    }
+}
+
+fn node_center(node: &ShapeNode) -> (f64, f64) {
+    (node.x + node.width / 2.0, node.y + node.height / 2.0)
+}
+
+fn first_matching_center(nodes: &[ShapeNode], ids: &[String]) -> Option<(f64, f64)> {
+    nodes
+        .iter()
+        .find(|n| ids.iter().any(|id| id == &n.id))
+        .map(node_center)
+}
+
+fn average_center(points: &[(f64, f64)]) -> Option<(f64, f64)> {
+    if points.is_empty() {
+        return None;
+    }
+    let (sx, sy) = points
+        .iter()
+        .fold((0.0, 0.0), |(ax, ay), (x, y)| (ax + x, ay + y));
+    let count = points.len() as f64;
+    Some((sx / count, sy / count))
+}
+
+fn delta_cursor_center(delta: &BoardDelta) -> Option<(f64, f64)> {
+    delta
+        .added
+        .first()
+        .or_else(|| delta.updated.first())
+        .map(node_center)
+}
+
+fn resolve_post_cursor(
+    nodes: &[ShapeNode],
+    delta: &BoardDelta,
+    hint: Option<&PostCursorHint>,
+) -> Option<(f64, f64)> {
+    if let Some(hint) = hint {
+        match hint {
+            PostCursorHint::Ids(ids) => {
+                let pts: Vec<(f64, f64)> = nodes
+                    .iter()
+                    .filter(|n| ids.iter().any(|id| id == &n.id))
+                    .map(node_center)
+                    .collect();
+                if let Some(center) = average_center(&pts) {
+                    return Some(center);
+                }
+            }
+            PostCursorHint::Group(group_id) => {
+                let pts: Vec<(f64, f64)> = nodes
+                    .iter()
+                    .filter(|n| n.group_id.as_deref() == Some(group_id.as_str()))
+                    .map(node_center)
+                    .collect();
+                if let Some(center) = average_center(&pts) {
+                    return Some(center);
+                }
+            }
+        }
+    }
+    delta_cursor_center(delta)
+}
+
+fn optional_cursor_meta(args: &Value) -> (Option<String>, Option<String>) {
+    let sheet_id = args
+        .get("sheetId")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    let peer_name = args
+        .get("peerName")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToOwned::to_owned);
+    (sheet_id, peer_name)
+}
+
+fn required_finite_f64(args: &Value, key: &str) -> Result<f64, String> {
+    let value = args
+        .get(key)
+        .and_then(Value::as_f64)
+        .ok_or_else(|| format!("Missing required finite number '{key}'"))?;
+    if !value.is_finite() {
+        return Err(format!("Field '{key}' must be a finite number"));
+    }
+    Ok(value)
 }
 
 fn validate_style_patch(style: &ShapeStylePatch) -> Result<(), String> {
@@ -707,6 +1016,23 @@ fn tool_definitions() -> Value {
                 "additionalProperties": false
             },
             "annotations": { "readOnlyHint": false }
+        },
+        {
+            "name": "move_cursor",
+            "description": "Move the live AI cursor on a board and broadcast it to P2P teammates (requires Can edit and running desktop app for live UI display).",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "boardId": board_id_prop,
+                    "x": { "type": "number" },
+                    "y": { "type": "number" },
+                    "sheetId": { "type": "string" },
+                    "peerName": { "type": "string" }
+                },
+                "required": ["boardId", "x", "y"],
+                "additionalProperties": false
+            },
+            "annotations": { "readOnlyHint": false }
         }
     ])
 }
@@ -871,6 +1197,7 @@ mod tests {
             "restore_snapshot",
             "undo_board",
             "redo_board",
+            "move_cursor",
         ] {
             assert!(names.contains(&expected), "missing tool: {expected}");
         }
@@ -1225,6 +1552,78 @@ mod tests {
         let second: Value = serde_json::from_str(lines[1]).unwrap();
         assert_eq!(second["id"], 2);
         assert_eq!(second["result"]["structuredContent"]["boards"][0]["id"], "b1");
+
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[tokio::test]
+    async fn mcp_move_cursor_rbac_validation_and_target_math() {
+        let root = temp_root("fsd-mcp-cursor");
+        seed_board(
+            &root,
+            "board-ro",
+            "Read Only",
+            vec![make_node("n1", ShapeKind::Rect, 100.0, 200.0, None)],
+        );
+        seed_board(&root, "board-rw", "Editable", Vec::new());
+
+        let app_state = AppState::new(root.clone());
+        let room_state = P2pRoomState::with_data_root(&root);
+        {
+            let mut rooms = room_state.rooms_by_board.write().await;
+            rooms.insert("board-ro".to_string(), room_entry(BoardAccessRole::CanView, None));
+            rooms.insert("board-rw".to_string(), room_entry(BoardAccessRole::CanEdit, None));
+        }
+
+        let server = McpServer::new(app_state, room_state, None).unwrap();
+
+        // CanView cannot spoof AI cursor movement.
+        assert!(server
+            .call_tool(
+                "move_cursor",
+                json!({ "boardId": "board-ro", "x": 10.0, "y": 20.0 })
+            )
+            .await
+            .is_err());
+
+        // Non-finite or missing coordinates are rejected.
+        assert!(server
+            .call_tool(
+                "move_cursor",
+                json!({ "boardId": "board-rw", "x": "bad", "y": 20.0 })
+            )
+            .await
+            .is_err());
+
+        // CanEdit succeeds and sanitizes peerName.
+        let moved = server
+            .call_tool(
+                "move_cursor",
+                json!({
+                    "boardId": "board-rw",
+                    "x": 320.0,
+                    "y": 180.0,
+                    "sheetId": "main",
+                    "peerName": "  Claude  "
+                }),
+            )
+            .await
+            .unwrap();
+        assert_eq!(moved["peerId"], AI_CURSOR_PEER_ID);
+        assert_eq!(moved["peerName"], "Claude");
+        assert_eq!(moved["x"], 320.0);
+        assert_eq!(moved["y"], 180.0);
+        assert_eq!(moved["sheetId"], "main");
+
+        // Target math points at node center (100 + 120/2, 200 + 44/2) = (160, 222).
+        let node = make_node("n1", ShapeKind::Button, 100.0, 200.0, None);
+        assert_eq!(node_center(&node), (160.0, 222.0));
+        let delta = BoardDelta {
+            added: vec![node],
+            updated: Vec::new(),
+            removed_ids: Vec::new(),
+        };
+        assert_eq!(delta_cursor_center(&delta), Some((160.0, 222.0)));
 
         let _ = fs::remove_dir_all(&root);
     }

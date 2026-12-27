@@ -4,13 +4,17 @@ import {
   AlertTriangle,
   ChevronRight,
   Clock,
+  Eye,
+  GitMerge,
   Loader2,
   Plus,
   RotateCcw,
+  ShieldOff,
   Trash2,
   X,
 } from "lucide-vue-next";
 import type { SnapshotSummary } from "../../adapters/backendAdapter";
+import type { InspectorReadOnlyReason } from "./PropertiesPanel.vue";
 
 type FilterTab = "all" | "manual" | "auto";
 
@@ -29,6 +33,7 @@ const props = withDefaults(
   defineProps<{
     snapshots: readonly SnapshotSummary[];
     canEdit: boolean;
+    readOnlyReason?: InspectorReadOnlyReason;
     compact?: boolean;
     isShared?: boolean;
     loading?: boolean;
@@ -38,6 +43,7 @@ const props = withDefaults(
     error?: string | null;
   }>(),
   {
+    readOnlyReason: "view",
     compact: false,
     isShared: false,
     loading: false,
@@ -47,6 +53,40 @@ const props = withDefaults(
     error: null,
   }
 );
+
+const readOnlyNotice = computed(() => {
+  if (props.readOnlyReason === "kicked") {
+    return {
+      title: "Đã bị thu hồi quyền",
+      description: props.compact
+        ? "Không thể lưu mốc mới trong phòng này."
+        : "Không thể lưu hoặc khôi phục mốc.",
+      icon: ShieldOff,
+      badgeClass: "bg-[var(--danger-soft)] text-[var(--danger-text)]",
+      role: "alert" as const,
+    };
+  }
+  if (props.readOnlyReason === "conflict") {
+    return {
+      title: "Tạm khóa do xung đột",
+      description: props.compact
+        ? "Xử lý xong xung đột để lưu mốc."
+        : "Xử lý xong xung đột để lưu hoặc khôi phục mốc.",
+      icon: GitMerge,
+      badgeClass: "bg-[var(--warning-soft)] text-[var(--warning-text)]",
+      role: "status" as const,
+    };
+  }
+  return {
+    title: "Chế độ chỉ xem",
+    description: props.compact
+      ? "Không thể lưu mốc phiên bản mới."
+      : "Không thể lưu hoặc khôi phục mốc.",
+    icon: Eye,
+    badgeClass: "bg-[var(--warning-soft)] text-[var(--warning-text)]",
+    role: "status" as const,
+  };
+});
 
 const emit = defineEmits<{
   (e: "create", label: string | null): void;
@@ -260,9 +300,23 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
 
     <div
       v-if="!canEdit"
-      class="rounded-md bg-[var(--warning-soft)] px-2.5 py-1.5 text-[11px] leading-snug text-[var(--warning-text)]"
+      :role="readOnlyNotice.role"
+      class="flex items-start gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2.5"
     >
-      Quyền <strong>Chỉ xem</strong> — không thể lưu mốc.
+      <span
+        class="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+        :class="readOnlyNotice.badgeClass"
+      >
+        <component :is="readOnlyNotice.icon" class="h-3.5 w-3.5" aria-hidden="true" />
+      </span>
+      <div class="min-w-0">
+        <p class="text-[12px] font-semibold leading-tight text-[var(--text-primary)]">
+          {{ readOnlyNotice.title }}
+        </p>
+        <p class="mt-0.5 text-[11px] leading-[1.35] text-[var(--text-secondary)]">
+          {{ readOnlyNotice.description }}
+        </p>
+      </div>
     </div>
 
     <form v-else class="space-y-1.5" @submit.prevent="handleCreate">
@@ -524,9 +578,23 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
 
       <div
         v-if="!canEdit"
-        class="rounded-md bg-[var(--warning-soft)] px-2.5 py-1.5 text-[11.5px] leading-snug text-[var(--warning-text)]"
+        :role="readOnlyNotice.role"
+        class="flex items-start gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2.5"
       >
-        Quyền <strong>Chỉ xem</strong> — không thể lưu hoặc khôi phục mốc.
+        <span
+          class="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+          :class="readOnlyNotice.badgeClass"
+        >
+          <component :is="readOnlyNotice.icon" class="h-3.5 w-3.5" aria-hidden="true" />
+        </span>
+        <div class="min-w-0">
+          <p class="text-[12px] font-semibold leading-tight text-[var(--text-primary)]">
+            {{ readOnlyNotice.title }}
+          </p>
+          <p class="mt-0.5 text-[11px] leading-[1.35] text-[var(--text-secondary)]">
+            {{ readOnlyNotice.description }}
+          </p>
+        </div>
       </div>
 
       <form v-else class="space-y-1.5" @submit.prevent="handleCreate">

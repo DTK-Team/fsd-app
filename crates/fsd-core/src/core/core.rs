@@ -485,6 +485,11 @@ impl FSDCore {
             let Some(session) = rooms.get(topic_id) else {
                 return Ok(());
             };
+            if Self::get_peer_role_from_doc(&session.doc, &self.endpoint.id().to_string())
+                .is_kicked()
+            {
+                return Ok(());
+            }
             let mut guard = session.my_presence.write().await;
             guard.in_editor = in_editor;
             if let Some(name) = display_name {
@@ -862,11 +867,41 @@ impl FSDCore {
         y: f64,
         sheet_id: Option<String>,
     ) -> anyhow::Result<()> {
+        self.broadcast_cursor(topic_id, x, y, sheet_id, false, None)
+            .await
+    }
+
+    pub async fn update_cursor_for_ai(
+        &self,
+        topic_id: &TopicId,
+        x: f64,
+        y: f64,
+        sheet_id: Option<String>,
+        peer_name: Option<String>,
+    ) -> anyhow::Result<()> {
+        self.broadcast_cursor(topic_id, x, y, sheet_id, true, peer_name)
+            .await
+    }
+
+    async fn broadcast_cursor(
+        &self,
+        topic_id: &TopicId,
+        x: f64,
+        y: f64,
+        sheet_id: Option<String>,
+        is_ai: bool,
+        peer_name: Option<String>,
+    ) -> anyhow::Result<()> {
         let sender = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
                 .get(topic_id)
                 .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            if Self::get_peer_role_from_doc(&session.doc, &self.endpoint.id().to_string())
+                .is_kicked()
+            {
+                return Ok(());
+            }
             session.sender.clone()
         };
 
@@ -875,6 +910,10 @@ impl FSDCore {
             x,
             y,
             sheet_id: sheet_id
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty()),
+            is_ai: is_ai.then_some(true),
+            peer_name: peer_name
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
         })?;
@@ -1930,6 +1969,9 @@ impl FSDCore {
                             }
                             continue;
                         }
+                        if Self::get_peer_role_from_doc(&doc, &my_id).is_kicked() {
+                            continue;
+                        }
                         // Đồng bộ anti-entropy định kỳ khi có neighbor kết nối để tự hồi phục sau restart/mất gói/3-peer relay
                         if last_sync_req.is_none_or(|t| t.elapsed() >= sync_cooldown) {
                             let vv_bytes = doc.oplog_vv().encode();
@@ -1950,6 +1992,9 @@ impl FSDCore {
 
                 match event {
                     Ok(Event::NeighborUp(peer_id)) => {
+                        if Self::get_peer_role_from_doc(&doc, &my_id).is_kicked() {
+                            continue;
+                        }
                         known_neighbors.insert(peer_id);
                         if peer_id != my_endpoint_id {
                             reconnect_peers.insert(peer_id);
@@ -1962,6 +2007,9 @@ impl FSDCore {
 
                         tokio::time::sleep(std::time::Duration::from_millis(200)).await;
 
+                        if Self::get_peer_role_from_doc(&doc, &my_id).is_kicked() {
+                            continue;
+                        }
                         let current_presence = my_presence.read().await.clone();
                         if let Ok(pkt) = encode_presence(&current_presence) {
                             let _ = sender.broadcast(pkt).await;
@@ -1984,6 +2032,9 @@ impl FSDCore {
                     }
 
                     Ok(Event::Lagged) => {
+                        if Self::get_peer_role_from_doc(&doc, &my_id).is_kicked() {
+                            continue;
+                        }
                         log_warn(&format!(
                             "[P2P] Gossip Event::Lagged topic={topic_id:?} -> xin đồng bộ lại"
                         ));
@@ -1997,6 +2048,9 @@ impl FSDCore {
                     }
 
                     Ok(Event::Received(msg)) => {
+                        if Self::get_peer_role_from_doc(&doc, &my_id).is_kicked() {
+                            continue;
+                        }
                         let sender_id = msg.delivered_from.to_string();
                         if Self::get_peer_role_from_doc(&doc, &sender_id).is_kicked() {
                             log_warn(&format!(
@@ -2138,10 +2192,12 @@ impl FSDCore {
                                                 new_role,
                                             });
                                         }
-                                        let _ = event_tx.send(CoreEvent::DeltaApplied {
-                                            topic_id,
-                                            from: msg.delivered_from,
-                                        });
+                                        if !new_role.is_kicked() {
+                                            let _ = event_tx.send(CoreEvent::DeltaApplied {
+                                                topic_id,
+                                                from: msg.delivered_from,
+                                            });
+                                        }
                                     }
                                 }
                             }
@@ -2258,10 +2314,12 @@ impl FSDCore {
                                                 new_role,
                                             });
                                         }
-                                        let _ = event_tx.send(CoreEvent::DeltaApplied {
-                                            topic_id,
-                                            from: msg.delivered_from,
-                                        });
+                                        if !new_role.is_kicked() {
+                                            let _ = event_tx.send(CoreEvent::DeltaApplied {
+                                                topic_id,
+                                                from: msg.delivered_from,
+                                            });
+                                        }
                                     }
                                 }
                             }

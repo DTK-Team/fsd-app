@@ -121,7 +121,9 @@ export function parseJoinCode(rawCode: string, isMockMode: boolean): ParsedJoinC
   }
 }
 
-function formatPeerRole(role: "can_edit" | "can_view" | "kicked"): "Can edit" | "Can view" | "Kicked" {
+function formatPeerRole(
+  role: "can_edit" | "can_view" | "kicked"
+): "Can edit" | "Can view" | "Kicked" {
   if (role === "kicked") return "Kicked";
   return role === "can_edit" ? "Can edit" : "Can view";
 }
@@ -205,6 +207,7 @@ export function useBoards(adapter: BackendAdapter) {
   const filteredItems = computed<WorkspaceBoardItem[]>(() => {
     const q = searchQuery.value.trim().toLowerCase();
     return items.value.filter((item) => {
+      if (item.space === "team" && item.role === "Kicked") return false;
       const matchSpace = activeFilter.value === "all" || item.space === activeFilter.value;
       const matchQuery =
         !q || item.name.toLowerCase().includes(q) || item.spaceLabel.toLowerCase().includes(q);

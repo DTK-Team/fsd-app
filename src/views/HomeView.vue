@@ -89,7 +89,9 @@ const ownerInitials = computed(() => {
 });
 
 const soloItems = computed(() => items.value.filter((i) => i.space === "solo"));
-const teamItems = computed(() => items.value.filter((i) => i.space === "team"));
+const teamItems = computed(() =>
+  items.value.filter((i) => i.space === "team" && i.role !== "Kicked")
+);
 
 const soloCount = computed(() => soloItems.value.length);
 const soloSheetsCount = computed(() =>
@@ -467,7 +469,9 @@ let isUnmounted = false;
 function syncTeamRoomSubscriptions(): void {
   if (!props.adapter.subscribeRoomState || isUnmounted) return;
   const teamIds = new Set(
-    items.value.filter((item) => item.space === "team").map((item) => item.id)
+    items.value
+      .filter((item) => item.space === "team" && item.role !== "Kicked")
+      .map((item) => item.id)
   );
 
   for (const [boardId, unsub] of roomSubscriptions) {
@@ -486,7 +490,9 @@ function syncTeamRoomSubscriptions(): void {
       })
       .then((unsub) => {
         pendingSubBoardIds.delete(boardId);
-        const stillTeam = items.value.some((item) => item.id === boardId && item.space === "team");
+        const stillTeam = items.value.some(
+          (item) => item.id === boardId && item.space === "team" && item.role !== "Kicked"
+        );
         if (isUnmounted || !stillTeam) {
           unsub();
           return;
@@ -502,7 +508,7 @@ function syncTeamRoomSubscriptions(): void {
 watch(
   () =>
     items.value
-      .filter((item) => item.space === "team")
+      .filter((item) => item.space === "team" && item.role !== "Kicked")
       .map((item) => item.id)
       .sort()
       .join("\0"),
@@ -588,6 +594,7 @@ onBeforeUnmount(() => {
     <main class="workspace-main">
       <WorkspaceHeader
         ref="headerRef"
+        class="shrink-0"
         :search-query="searchQuery"
         :creating-board="creatingBoard"
         :active-filter="activeFilter"
@@ -696,21 +703,28 @@ onBeforeUnmount(() => {
 .workspace-main {
   flex: 1;
   min-width: 0;
-  overflow: auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
 }
 
 .content {
+  flex: 1;
+  min-height: 0;
   width: 100%;
-  padding: 16px 40px 36px;
+  padding: 16px 40px 24px;
   display: flex;
   flex-direction: column;
   gap: 18px;
+  overflow: hidden;
 }
 
 .warning-stack {
   display: flex;
   flex-direction: column;
   gap: 8px;
+  flex-shrink: 0;
 }
 
 .warning-banner {

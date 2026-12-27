@@ -6,6 +6,7 @@ import HomeView from "./views/HomeView.vue";
 import EditorView from "./views/EditorView.vue";
 import WebMenuBar from "./components/layout/WebMenuBar.vue";
 import ShortcutsModal from "./components/dialogs/ShortcutsModal.vue";
+import McpSettingsModal from "./components/dialogs/McpSettingsModal.vue";
 import AppToaster from "./components/ui/AppToaster.vue";
 import { PersistedMockAdapter } from "./lib/canvas/persistedMockAdapter";
 import { TauriAdapter } from "./adapters/tauriAdapter";
@@ -92,11 +93,23 @@ function clearSharedSpace(boardId: string): void {
 const activeBoard = ref<BoardMeta | null>(null);
 const activeInitialTabId = ref<string | null>(null);
 const shortcutsOpen = ref(false);
+const mcpOpen = ref(false);
+const mcpBridgeActive = ref(false);
 const editorRef = ref<InstanceType<typeof EditorView> | null>(null);
 const archiveInputRef = ref<HTMLInputElement | null>(null);
 const isDraggingFsd = ref(false);
 let unsubscribeMenu: Unsubscribe | null = null;
 let unsubscribeFileDrop: Unsubscribe | null = null;
+
+async function refreshMcpBridgeState(): Promise<void> {
+  if (!hasTauriRuntime || !adapter.getMcpServerInfo) return;
+  try {
+    const info = await adapter.getMcpServerInfo();
+    mcpBridgeActive.value = info.bridgeActive;
+  } catch {
+    mcpBridgeActive.value = false;
+  }
+}
 
 function openBoardWithTab(board: BoardMeta, tabId?: string): void {
   activeInitialTabId.value = tabId ?? null;
@@ -200,6 +213,8 @@ function handleMenuAction(action: FileMenuAction): void {
   else if (action === "close") {
     activeInitialTabId.value = null;
     activeBoard.value = null;
+  } else if (action === "mcp") {
+    mcpOpen.value = true;
   } else if (action === "shortcuts") {
     shortcutsOpen.value = true;
   } else if (action === "toggle_theme") {
@@ -261,6 +276,7 @@ onMounted(async () => {
       return null;
     });
   }
+  void refreshMcpBridgeState();
 });
 
 onBeforeUnmount(() => {
@@ -279,6 +295,7 @@ onBeforeUnmount(() => {
       :has-active-board="Boolean(activeBoard)"
       :is-desktop="hasTauriRuntime"
       :board-title="activeBoard?.title"
+      :mcp-active="mcpBridgeActive"
       @action="handleMenuAction"
     />
     <input
@@ -323,5 +340,14 @@ onBeforeUnmount(() => {
     </div>
   </div>
   <ShortcutsModal :open="shortcutsOpen" @close="shortcutsOpen = false" />
+  <McpSettingsModal
+    :open="mcpOpen"
+    :adapter="adapter"
+    :active-board="activeBoard"
+    @close="
+      mcpOpen = false;
+      void refreshMcpBridgeState();
+    "
+  />
   <AppToaster :offset-bottom="activeBoard ? 112 : 24" />
 </template>

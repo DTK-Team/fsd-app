@@ -14,4 +14,4 @@ pub use merge_conflict::{
     extract_three_way_nodes, flatten_node_fields, json_values_equal, make_conflict_id,
     parse_resolution_stamp, read_resolution_stamps, write_conflict_resolution_stamps,
 };
-pub use types::{ComponentInput, CoreEvent, PeerPresence, RoomInvite, RoomRole};
+pub use types::{ComponentInput, CoreEvent, CursorUpdate, PeerPresence, RoomInvite, RoomRole};

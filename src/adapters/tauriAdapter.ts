@@ -18,6 +18,7 @@ import type {
   FileDropEvent,
   FileMenuAction,
   FsdSyncEvent,
+  McpServerInfo,
   MergeConflictsResolvedEvent,
   RoomShareState,
   RoomTabMeta,
@@ -319,5 +320,9 @@ export class TauriAdapter implements BackendAdapter {
 
   async redoBoard(boardId: string): Promise<UndoRedoResult> {
     return getTauriInvoke()<UndoRedoResult>("redo_board", { boardId });
+  }
+
+  async getMcpServerInfo(): Promise<McpServerInfo> {
+    return getTauriInvoke()<McpServerInfo>("get_mcp_server_info");
   }
 }

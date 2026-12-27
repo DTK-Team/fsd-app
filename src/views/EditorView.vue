@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { AlertTriangle, ArrowLeft, UserX, X } from "lucide-vue-next";
+import { AlertTriangle, ArrowLeft, FileText, ShieldOff, WifiOff, X } from "lucide-vue-next";
 import type {
   BoardAccessRole,
   BoardMeta,
@@ -90,6 +90,7 @@ function peerInitials(displayName: string, peerId: string): string {
 const roomIsShared = ref(false);
 const roomJoinCode = ref("");
 const roomLocalRole = ref<BoardAccessRole>("can_edit");
+const isKicked = computed(() => roomIsShared.value && roomLocalRole.value === "kicked");
 const roomLocalIsOwner = ref(false);
 const roomPeers = ref<RoomPeerPresence[]>([]);
 const roomConnectedPeerCount = ref(0);
@@ -135,7 +136,7 @@ interface VisibleRemoteCursor {
 }
 
 const visibleRemoteCursors = computed<VisibleRemoteCursor[]>(() => {
-  if (!roomIsShared.value) return [];
+  if (!roomIsShared.value || isKicked.value) return [];
   const result: VisibleRemoteCursor[] = [];
   for (const payload of Object.values(remoteCursors.value)) {
     if (!payload.cursor || payload.peerId === "local") continue;
@@ -245,7 +246,7 @@ function scheduleCursorExpiry(peerId: string): void {
 }
 
 const collaborators = computed<CollaboratorAvatar[]>(() => {
-  if (!roomIsShared.value) return [];
+  if (!roomIsShared.value || isKicked.value) return [];
   const seen = new Set<string>();
   const list: CollaboratorAvatar[] = [];
   const add = (id: string, displayName: string) => {
@@ -577,9 +578,35 @@ function applyRoomState(state: {
 }): void {
   const shared =
     state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
+  const kicked = shared && state.role === "kicked";
   roomIsShared.value = shared;
-  roomJoinCode.value = shared ? state.joinCode : "";
   roomLocalRole.value = state.role;
+  if (kicked) {
+    roomJoinCode.value = "";
+    roomLocalIsOwner.value = false;
+    roomPeers.value = [];
+    roomConnectedPeerCount.value = 0;
+    canEdit.value = false;
+    remoteCursors.value = {};
+    clearCursorExpiryTimers();
+    unsubscribeEphemeral?.();
+    unsubscribeEphemeral = null;
+    unsubscribeConflicts?.();
+    unsubscribeConflicts = null;
+    unsubscribeConflictsResolved?.();
+    unsubscribeConflictsResolved = null;
+    mergeConflicts.value = [];
+    conflictError.value = null;
+    showShareModal.value = false;
+    selectedIds.value = [];
+    if (offlineGraceTimer) {
+      clearTimeout(offlineGraceTimer);
+      offlineGraceTimer = null;
+    }
+    isOfflineShared.value = false;
+    return;
+  }
+  roomJoinCode.value = shared ? state.joinCode : "";
   roomLocalIsOwner.value = shared ? Boolean(state.isOwner) : true;
   roomPeers.value = shared ? state.peers : [];
   roomConnectedPeerCount.value = shared ? (state.connectedPeerCount ?? 0) : 0;
@@ -615,6 +642,7 @@ function resetRoomState(): void {
 }
 
 function handleShare() {
+  if (isKicked.value) return;
   shareError.value = null;
   showShareModal.value = true;
   void loadRoomPeers(activeBoardId.value);
@@ -769,8 +797,9 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
     }
     unsubscribeRoomState = unsubRoom;
   }
+  if (isKicked.value) return;
   const unsubEphemeral = await props.adapter.subscribeEphemeral(boardId, (payload) => {
-    if (!payload.cursor || activeBoardId.value !== boardId) return;
+    if (isKicked.value || !payload.cursor || activeBoardId.value !== boardId) return;
     if (payload.peerId === "local") return;
     const cursorSheetId = payload.sheetId?.trim() || MAIN_SHEET_ID;
     if (cursorSheetId !== activeSheetId.value) {
@@ -806,7 +835,7 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
     }
     scheduleCursorExpiry(payload.peerId);
   });
-  if (activeBoardId.value !== boardId) {
+  if (activeBoardId.value !== boardId || isKicked.value) {
     unsubEphemeral();
     return;
   }
@@ -814,7 +843,7 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
 }
 
 function sendCursorPosition(x: number, y: number): void {
-  if (!roomIsShared.value || !props.adapter.publishCursor) return;
+  if (!roomIsShared.value || isKicked.value || !props.adapter.publishCursor) return;
   if (Math.abs(x - lastCursorSentX) < 1 && Math.abs(y - lastCursorSentY) < 1) return;
   lastCursorSentAt = performance.now();
   lastCursorSentX = x;
@@ -832,7 +861,7 @@ function sendCursorPosition(x: number, y: number): void {
 }
 
 function handlePointerMove(e: PointerEvent): void {
-  if (!roomIsShared.value || !props.adapter.publishCursor) return;
+  if (!roomIsShared.value || isKicked.value || !props.adapter.publishCursor) return;
   const rect = getViewportRect();
   if (!rect) return;
   const x = e.clientX - rect.left;
@@ -863,11 +892,13 @@ function handlePointerMove(e: PointerEvent): void {
 }
 
 function handleExport() {
+  if (isKicked.value) return;
   // TODO(DRA-19): kết nối hộp thoại xuất PDF / PNG.
   notify.info("Xuất PNG / PDF sắp ra mắt", { id: "export-soon" });
 }
 
 function onKeyDown(e: KeyboardEvent) {
+  if (isKicked.value) return;
   const isMod = e.ctrlKey || e.metaKey;
   if (isMod && e.key.toLowerCase() === "s") {
     e.preventDefault();
@@ -940,6 +971,7 @@ let conflictsBindToken = 0;
 const isRoomDisconnected = computed(
   () =>
     roomIsShared.value &&
+    !isKicked.value &&
     roomConnectedPeerCount.value === 0 &&
     !roomPeers.value.some((p) => p.peerId !== "local" && p.online)
 );
@@ -949,17 +981,17 @@ const OFFLINE_BANNER_GRACE_MS = 4000;
 const notifiedWarningKeys = new Set<string>();
 
 watch(
-  [isRoomDisconnected, roomIsShared],
-  ([disconnected, shared]) => {
-    if (shared) {
+  [isRoomDisconnected, roomIsShared, isKicked],
+  ([disconnected, shared, kicked]) => {
+    if (shared && !kicked) {
       void notify.ensureSystemPermission();
     }
     if (offlineGraceTimer) {
       clearTimeout(offlineGraceTimer);
       offlineGraceTimer = null;
     }
-    if (!shared || !disconnected) {
-      if (isOfflineShared.value && shared) {
+    if (!shared || kicked || !disconnected) {
+      if (isOfflineShared.value && shared && !kicked) {
         notify.success("Đã kết nối lại phòng", {
           id: "p2p-connection",
           system: "unfocused",
@@ -1067,10 +1099,12 @@ watch(
 );
 
 // Khóa thao tác chỉnh sửa trên canvas và sidebar khi modal Diff View đang mở (spec 4A).
-const effectiveCanEdit = computed(() => canEdit.value && mergeConflicts.value.length === 0);
+const effectiveCanEdit = computed(
+  () => !isKicked.value && canEdit.value && mergeConflicts.value.length === 0
+);
 
 const readOnlyReason = computed<"kicked" | "conflict" | "view">(() => {
-  if (roomIsShared.value && roomLocalRole.value === "kicked") return "kicked";
+  if (isKicked.value) return "kicked";
   if (canEdit.value && mergeConflicts.value.length > 0) return "conflict";
   return "view";
 });
@@ -1086,10 +1120,14 @@ async function bindMergeConflicts(boardId: string): Promise<void> {
   unsubscribeConflictsResolved?.();
   unsubscribeConflictsResolved = null;
   conflictError.value = null;
+  if (isKicked.value) {
+    mergeConflicts.value = [];
+    return;
+  }
   if (props.adapter.getMergeConflicts) {
     try {
       const existing = await props.adapter.getMergeConflicts(boardId);
-      if (token === conflictsBindToken) {
+      if (token === conflictsBindToken && !isKicked.value) {
         mergeConflicts.value = existing;
       }
     } catch {
@@ -1098,15 +1136,16 @@ async function bindMergeConflicts(boardId: string): Promise<void> {
   } else {
     mergeConflicts.value = [];
   }
-  if (props.adapter.subscribeMergeConflicts) {
+  if (props.adapter.subscribeMergeConflicts && !isKicked.value) {
     try {
       const unsub = await props.adapter.subscribeMergeConflicts(boardId, (conflicts) => {
+        if (isKicked.value) return;
         mergeConflicts.value = conflicts;
         if (conflicts.length === 0) {
           conflictError.value = null;
         }
       });
-      if (token !== conflictsBindToken) {
+      if (token !== conflictsBindToken || isKicked.value) {
         unsub();
         return;
       }
@@ -1115,11 +1154,12 @@ async function bindMergeConflicts(boardId: string): Promise<void> {
       // Không chặn mở editor nếu không đăng ký được listener conflict.
     }
   }
-  if (props.adapter.subscribeMergeConflictsResolved) {
+  if (props.adapter.subscribeMergeConflictsResolved && !isKicked.value) {
     try {
       const unsubResolved = await props.adapter.subscribeMergeConflictsResolved(
         boardId,
         (event) => {
+          if (isKicked.value) return;
           if (event.concurrent) {
             const title = event.resolvedByIsLocal
               ? "Đã giữ bản hợp nhất của bạn"
@@ -1137,7 +1177,7 @@ async function bindMergeConflicts(boardId: string): Promise<void> {
           }
         }
       );
-      if (token !== conflictsBindToken) {
+      if (token !== conflictsBindToken || isKicked.value) {
         unsubResolved();
         return;
       }
@@ -1461,7 +1501,102 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
 </script>
 
 <template>
-  <div class="flex h-full flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]">
+  <div
+    v-if="isKicked"
+    class="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
+  >
+    <header
+      class="flex h-12 shrink-0 items-center justify-between border-b border-[var(--border-default)] bg-[var(--bg-app)] px-4"
+    >
+      <button
+        type="button"
+        class="inline-flex h-8 cursor-pointer items-center gap-1.5 rounded-lg px-2.5 text-[13px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        @click="emit('go-home')"
+      >
+        <ArrowLeft class="h-4 w-4" aria-hidden="true" />
+        <span>Trang chủ</span>
+      </button>
+      <span
+        class="inline-flex items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--danger)_24%,transparent)] bg-[var(--danger-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--danger-text)]"
+      >
+        <span class="h-1.5 w-1.5 rounded-full bg-[var(--danger)]" aria-hidden="true" />
+        Đã thu hồi quyền
+      </span>
+    </header>
+
+    <main
+      class="flex flex-1 items-center justify-center p-5 sm:p-8"
+      style="
+        background-image: radial-gradient(
+          color-mix(in srgb, var(--canvas-grid) 75%, transparent) 1px,
+          transparent 1px
+        );
+        background-size: 24px 24px;
+      "
+    >
+      <section
+        role="alert"
+        aria-labelledby="access-revoked-title"
+        aria-describedby="access-revoked-desc"
+        class="w-full max-w-[440px] rounded-2xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-6 text-center shadow-[0_18px_40px_-20px_rgba(9,9,11,0.18),0_2px_8px_-2px_rgba(9,9,11,0.06)] sm:p-8"
+      >
+        <div
+          class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-[color-mix(in_srgb,var(--danger)_24%,transparent)] bg-[var(--danger-soft)] text-[var(--danger-text)]"
+        >
+          <ShieldOff class="h-6 w-6" aria-hidden="true" />
+        </div>
+
+        <h1
+          id="access-revoked-title"
+          class="mt-5 text-[19px] font-semibold leading-snug tracking-[-0.015em] text-[var(--text-primary)]"
+        >
+          Bạn không còn quyền truy cập tệp này
+        </h1>
+        <p
+          id="access-revoked-desc"
+          class="mt-2 text-[13.5px] leading-relaxed text-[var(--text-secondary)]"
+        >
+          Chủ phòng đã mời bạn rời khỏi phòng cộng tác. Toàn bộ nội dung bảng vẽ và quá trình đồng
+          bộ dữ liệu đã được ngắt.
+        </p>
+
+        <div
+          class="mt-6 space-y-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-3.5 py-3 text-left"
+        >
+          <div class="flex items-center gap-2.5 text-[12.5px]">
+            <FileText class="h-4 w-4 shrink-0 text-[var(--text-secondary)]" aria-hidden="true" />
+            <span class="min-w-0 flex-1 truncate font-medium text-[var(--text-primary)]">
+              {{ activeBoardTitle }}
+            </span>
+          </div>
+          <div
+            class="flex items-center gap-2.5 border-t border-[var(--border-default)] pt-2.5 text-[12px] text-[var(--danger-text)]"
+          >
+            <WifiOff class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+            <span class="font-medium">Đã ngắt đồng bộ dữ liệu &amp; hiện diện</span>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          class="mt-6 inline-flex h-10 w-full cursor-pointer items-center justify-center gap-2 rounded-xl bg-[var(--primary)] px-4 text-[13.5px] font-semibold text-[var(--primary-fg)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-elevated)]"
+          @click="emit('go-home')"
+        >
+          <ArrowLeft class="h-4 w-4" aria-hidden="true" />
+          <span>Về trang chủ</span>
+        </button>
+
+        <p class="mt-4 text-[12px] leading-snug text-[var(--text-secondary)]">
+          Cần truy cập lại? Hãy liên hệ chủ phòng để nhận mã mời mới.
+        </p>
+      </section>
+    </main>
+  </div>
+
+  <div
+    v-else
+    class="flex h-full flex-col overflow-hidden bg-[var(--bg-app)] text-[var(--text-primary)]"
+  >
     <AppTopbar
       :title="activeBoardTitle"
       :dirty="activeTab?.dirty"
@@ -1521,33 +1656,6 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
         @pointermove="handlePointerMove"
       >
         <div ref="canvasViewportRef" class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
-          <div
-            v-if="roomIsShared && roomLocalRole === 'kicked'"
-            role="alert"
-            class="absolute top-3.5 left-1/2 z-30 flex w-max max-w-[min(560px,calc(100%-24px))] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-elevated)]/95 px-3.5 py-2.5 shadow-[0_12px_32px_-8px_rgba(9,9,11,0.14),0_2px_8px_-2px_rgba(9,9,11,0.06)] backdrop-blur-md"
-          >
-            <span
-              class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--danger-soft)] text-[var(--danger-text)]"
-            >
-              <UserX class="h-4 w-4" aria-hidden="true" />
-            </span>
-            <div class="min-w-0 flex-1 pr-1">
-              <p class="text-[12.5px] font-semibold leading-tight text-[var(--text-primary)]">
-                Quyền truy cập đã bị thu hồi
-              </p>
-              <p class="mt-0.5 text-[11.5px] leading-snug text-[var(--text-secondary)]">
-                Chủ phòng đã mời bạn rời khỏi phòng. Không thể sửa hoặc đồng bộ.
-              </p>
-            </div>
-            <button
-              type="button"
-              class="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--primary)] px-3 text-[12px] font-medium text-[var(--primary-fg)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-elevated)]"
-              @click="emit('go-home')"
-            >
-              <ArrowLeft class="h-3.5 w-3.5" aria-hidden="true" />
-              <span>Về trang chủ</span>
-            </button>
-          </div>
           <CanvasStage
             ref="canvas"
             :key="sheetKey"
@@ -1630,6 +1738,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
             compact
             :snapshots="snapshotsList"
             :can-edit="effectiveCanEdit"
+            :read-only-reason="readOnlyReason"
             :is-shared="roomIsShared"
             :loading="snapshotsLoading"
             :creating="snapshotsCreating"
@@ -1647,6 +1756,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
           <SnapshotsPanel
             :snapshots="snapshotsList"
             :can-edit="effectiveCanEdit"
+            :read-only-reason="readOnlyReason"
             :is-shared="roomIsShared"
             :loading="snapshotsLoading"
             :creating="snapshotsCreating"

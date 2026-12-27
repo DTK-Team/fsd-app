@@ -669,6 +669,12 @@ fn apply_role_changed(entry: &mut P2pRoomEntry, peer_id: &str, access: BoardAcce
     }
     if peer_id == "local" || (!entry.local_peer_id.is_empty() && peer_id == entry.local_peer_id) {
         entry.local_role = access;
+        if access == BoardAccessRole::Kicked {
+            entry.connected_peers.clear();
+            for peer in entry.peers.values_mut() {
+                peer.online = false;
+            }
+        }
         if let Some(local_peer) = entry.peers.get_mut("local") {
             local_peer.role = access;
             if access == BoardAccessRole::Kicked {
@@ -929,7 +935,7 @@ async fn apply_remote_delta_snapshot(
         let guard = room_state.rooms_by_board.read().await;
         guard
             .iter()
-            .filter(|(_, e)| e.topic_hex == topic_hex)
+            .filter(|(_, e)| e.topic_hex == topic_hex && e.local_role != BoardAccessRole::Kicked)
             .map(|(board_id, e)| {
                 (
                     board_id.clone(),
@@ -1075,6 +1081,79 @@ async fn apply_remote_delta_snapshot(
     }
 }
 
+pub const DEFAULT_AI_CURSOR_NAME: &str = "AI (MCP)";
+const MAX_AI_CURSOR_NAME_CHARS: usize = 40;
+
+pub(crate) fn sanitize_ai_cursor_name(raw: Option<&str>) -> String {
+    let trimmed = raw.map(str::trim).unwrap_or("");
+    if trimmed.is_empty() {
+        return DEFAULT_AI_CURSOR_NAME.to_string();
+    }
+    trimmed.chars().take(MAX_AI_CURSOR_NAME_CHARS).collect()
+}
+
+fn build_cursor_ephemeral_payload(
+    cursor: &fsd_core::core::CursorUpdate,
+    owner_name: &str,
+) -> serde_json::Value {
+    let is_ai = cursor.is_ai == Some(true);
+    let peer_id = if is_ai {
+        format!("{}:ai", cursor.peer_id)
+    } else {
+        cursor.peer_id.clone()
+    };
+    let peer_name = if is_ai {
+        let label = sanitize_ai_cursor_name(cursor.peer_name.as_deref());
+        let owner = owner_name.trim();
+        if owner.is_empty() {
+            label
+        } else {
+            format!("{label} · {owner}")
+        }
+    } else {
+        owner_name.to_string()
+    };
+    serde_json::json!({
+        "peerId": peer_id,
+        "peerName": peer_name,
+        "cursor": { "x": cursor.x, "y": cursor.y },
+        "selectedIds": [],
+        "draggingGhost": null,
+        "sheetId": cursor.sheet_id,
+    })
+}
+
+/// Broadcasts an AI cursor position to teammates in the board's P2P room (requires Can edit).
+pub async fn broadcast_ai_cursor(
+    room_state: P2pRoomState,
+    board_id: &str,
+    x: f64,
+    y: f64,
+    sheet_id: Option<String>,
+    peer_name: Option<String>,
+) {
+    if room_state.ensure_can_edit(board_id).await.is_err() {
+        return;
+    }
+    let route = {
+        let guard = room_state.rooms_by_board.read().await;
+        resolve_delta_route(&guard, board_id)
+    };
+    let Some((topic_hex, _)) = route else {
+        return;
+    };
+    let Some(core) = room_state.core.read().await.clone() else {
+        return;
+    };
+    let Ok(topic_id) = FSDCore::parse_topic_id_hex(&topic_hex) else {
+        return;
+    };
+    let label = sanitize_ai_cursor_name(peer_name.as_deref());
+    let _ = core
+        .update_cursor_for_ai(&topic_id, x, y, sheet_id, Some(label))
+        .await;
+}
+
 // Chuyển CoreEvent từ FSDCore sang kênh event Tauri qua topic_hex để tránh kéo iroh_gossip vào src-tauri.
 pub fn spawn_core_event_forwarder(
     app: tauri::AppHandle,
@@ -1122,6 +1201,7 @@ pub fn spawn_core_event_forwarder(
                             .iter()
                             .filter(|(_, e)| {
                                 e.topic_hex == hex
+                                    && e.local_role != BoardAccessRole::Kicked
                                     && (e.local_peer_id.is_empty()
                                         || e.local_peer_id != cursor.peer_id)
                             })
@@ -1136,15 +1216,8 @@ pub fn spawn_core_event_forwarder(
                             })
                             .collect()
                     };
-                    for (board_id, peer_name) in targets {
-                        let payload = serde_json::json!({
-                            "peerId": cursor.peer_id,
-                            "peerName": peer_name,
-                            "cursor": { "x": cursor.x, "y": cursor.y },
-                            "selectedIds": [],
-                            "draggingGhost": null,
-                            "sheetId": cursor.sheet_id,
-                        });
+                    for (board_id, owner_name) in targets {
+                        let payload = build_cursor_ephemeral_payload(cursor, &owner_name);
                         let _ = app.emit(&format!("fsd://board/{board_id}/ephemeral"), &payload);
                     }
                 }
@@ -1178,6 +1251,9 @@ pub fn spawn_core_event_forwarder(
                     };
                     let mut should_persist = false;
                     emit_peer_updates(&app, &room_state, &hex, |entry| {
+                        if entry.local_role == BoardAccessRole::Kicked {
+                            return;
+                        }
                         if !entry.local_peer_id.is_empty() && presence.peer_id == entry.local_peer_id {
                             return;
                         }
@@ -1217,6 +1293,9 @@ pub fn spawn_core_event_forwarder(
                     };
                     let mut should_persist = false;
                     emit_peer_updates(&app, &room_state, &hex, |entry| {
+                        if entry.local_role == BoardAccessRole::Kicked {
+                            return;
+                        }
                         if !entry.local_peer_id.is_empty() && id == entry.local_peer_id {
                             return;
                         }
@@ -1244,7 +1323,10 @@ pub fn spawn_core_event_forwarder(
                             let guard = room_state.rooms_by_board.read().await;
                             guard
                                 .iter()
-                                .filter(|(_, e)| e.topic_hex == hex)
+                                .filter(|(_, e)| {
+                                    e.topic_hex == hex
+                                        && e.local_role != BoardAccessRole::Kicked
+                                })
                                 .map(|(board_id, _)| board_id.clone())
                                 .collect()
                         };
@@ -1335,7 +1417,9 @@ pub fn spawn_core_event_forwarder(
                         let guard = room_state.rooms_by_board.read().await;
                         guard
                             .iter()
-                            .filter(|(_, e)| e.topic_hex == hex)
+                            .filter(|(_, e)| {
+                                e.topic_hex == hex && e.local_role != BoardAccessRole::Kicked
+                            })
                             .map(|(board_id, _)| board_id.clone())
                             .collect()
                     };
@@ -1365,7 +1449,9 @@ pub fn spawn_core_event_forwarder(
                         let guard = room_state.rooms_by_board.read().await;
                         guard
                             .iter()
-                            .filter(|(_, e)| e.topic_hex == hex)
+                            .filter(|(_, e)| {
+                                e.topic_hex == hex && e.local_role != BoardAccessRole::Kicked
+                            })
                             .map(|(board_id, entry)| {
                                 let name = if !resolver_name.trim().is_empty()
                                     && resolver_name != "You"
@@ -2029,6 +2115,7 @@ pub async fn update_p2p_cursor(
         .read()
         .await
         .get(&board_id)
+        .filter(|e| e.local_role != BoardAccessRole::Kicked)
         .map(|e| e.topic_hex.clone())
     else {
         return Ok(());
@@ -2070,6 +2157,7 @@ pub async fn set_p2p_room_active(
         .read()
         .await
         .get(&board_id)
+        .filter(|e| e.local_role != BoardAccessRole::Kicked)
         .map(|e| e.topic_hex.clone())
     else {
         return Ok(());
@@ -2269,6 +2357,18 @@ mod tests {
                 is_owner: false,
             },
         );
+        peers.insert(
+            "owner-1".to_string(),
+            RoomPeerPresence {
+                peer_id: "owner-1".to_string(),
+                display_name: "Owner".to_string(),
+                role: BoardAccessRole::CanEdit,
+                online: true,
+                is_owner: true,
+            },
+        );
+        let mut connected_peers = HashSet::new();
+        connected_peers.insert("owner-1".to_string());
         let mut entry = P2pRoomEntry {
             topic_hex: "00".repeat(32),
             join_code: "fsd-invite:test".to_string(),
@@ -2280,12 +2380,14 @@ mod tests {
             use_remote_title: false,
             tabs: None,
             snapshots_migrated: false,
-            connected_peers: HashSet::new(),
+            connected_peers,
         };
         apply_role_changed(&mut entry, "guest-1", BoardAccessRole::Kicked);
         assert_eq!(entry.local_role, BoardAccessRole::Kicked);
         assert_eq!(entry.peers["guest-1"].role, BoardAccessRole::Kicked);
         assert!(!entry.peers["guest-1"].online);
+        assert!(!entry.peers["owner-1"].online);
+        assert!(entry.connected_peers.is_empty());
 
         let mut rooms = HashMap::new();
         rooms.insert("b1".to_string(), entry);
@@ -2807,5 +2909,42 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn ai_cursor_payload_namespaces_peer_id_and_sanitizes_name() {
+        let regular = fsd_core::core::CursorUpdate {
+            peer_id: "peer-123".to_string(),
+            x: 10.0,
+            y: 20.0,
+            sheet_id: Some("sheet-1".to_string()),
+            is_ai: None,
+            peer_name: None,
+        };
+        let regular_payload = build_cursor_ephemeral_payload(&regular, "An");
+        assert_eq!(regular_payload["peerId"], "peer-123");
+        assert_eq!(regular_payload["peerName"], "An");
+        assert_eq!(regular_payload["sheetId"], "sheet-1");
+
+        let ai = fsd_core::core::CursorUpdate {
+            peer_id: "peer-123".to_string(),
+            x: 150.0,
+            y: 240.0,
+            sheet_id: None,
+            is_ai: Some(true),
+            peer_name: Some("  Claude  ".to_string()),
+        };
+        let ai_payload = build_cursor_ephemeral_payload(&ai, "An");
+        assert_eq!(ai_payload["peerId"], "peer-123:ai");
+        assert_eq!(ai_payload["peerName"], "Claude · An");
+        assert_eq!(ai_payload["cursor"]["x"], 150.0);
+        assert_eq!(ai_payload["cursor"]["y"], 240.0);
+
+        let fallback = fsd_core::core::CursorUpdate {
+            peer_name: Some("   ".to_string()),
+            ..ai
+        };
+        let fallback_payload = build_cursor_ephemeral_payload(&fallback, "");
+        assert_eq!(fallback_payload["peerName"], DEFAULT_AI_CURSOR_NAME);
     }
 }

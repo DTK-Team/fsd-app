@@ -195,398 +195,413 @@ function tableColCount(): number {
   <!-- ==================== LIST VIEW (Frames 20, 21, 22) ==================== -->
   <div
     v-else-if="activeView === 'list'"
-    class="overflow-x-auto rounded-2xl border border-[var(--border-default)] bg-[var(--bg-app)]"
+    class="flex max-h-full min-h-0 flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-app)]"
   >
-    <table class="w-full border-collapse text-left text-[13px]">
-      <thead>
-        <tr class="border-b border-[var(--border-default)] bg-[var(--bg-surface)]/80">
-          <th class="px-5 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]">
-            Tên file (.fsd)
-          </th>
-          <th
-            class="px-4 py-3 text-center text-[11.5px] font-semibold text-[var(--text-secondary)]"
-          >
-            Số Sheet
-          </th>
-          <th
-            v-if="activeFilter === 'all'"
-            class="px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
-          >
-            Folder
-          </th>
-          <th class="px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]">
-            Trạng thái
-          </th>
-          <th
-            v-if="activeFilter === 'team'"
-            class="px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
-          >
-            Quyền
-          </th>
-          <th class="px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]">
-            Cập nhật
-          </th>
-          <th class="w-12 px-4 py-3" aria-label="Thao tác" />
-        </tr>
-      </thead>
-      <tbody class="divide-y divide-[var(--border-default)]/70">
-        <template v-for="item in filteredItems" :key="item.id">
-          <tr
-            tabindex="0"
-            class="cursor-pointer transition hover:bg-[var(--bg-surface)]/65 focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none"
-            @click="emit('open-board', item)"
-            @keydown="onItemKeydown($event, item)"
-          >
-            <!-- Tên file (.fsd) + nút mũi tên nhỏ mở danh sách sheet khi > 1 sheet -->
-            <td class="px-5 py-3.5">
-              <div class="flex items-start gap-3">
+    <div class="min-h-0 flex-1 overflow-auto">
+      <table class="w-full border-separate border-spacing-0 text-left text-[13px]">
+        <thead>
+          <tr>
+            <th
+              class="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
+            >
+              Tên file (.fsd)
+            </th>
+            <th
+              class="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-center text-[11.5px] font-semibold text-[var(--text-secondary)]"
+            >
+              Số Sheet
+            </th>
+            <th
+              v-if="activeFilter === 'all'"
+              class="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
+            >
+              Folder
+            </th>
+            <th
+              class="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
+            >
+              Trạng thái
+            </th>
+            <th
+              v-if="activeFilter === 'team'"
+              class="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
+            >
+              Quyền
+            </th>
+            <th
+              class="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
+            >
+              Cập nhật
+            </th>
+            <th
+              class="sticky top-0 z-10 w-12 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3"
+              aria-label="Thao tác"
+            />
+          </tr>
+        </thead>
+        <tbody
+          class="[&_tr:last-child>td]:border-b-0 [&_tr>td]:border-b [&_tr>td]:border-[var(--border-default)]/70"
+        >
+          <template v-for="item in filteredItems" :key="item.id">
+            <tr
+              tabindex="0"
+              class="cursor-pointer transition hover:bg-[var(--bg-surface)]/65 focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none"
+              @click="emit('open-board', item)"
+              @keydown="onItemKeydown($event, item)"
+            >
+              <!-- Tên file (.fsd) + nút mũi tên nhỏ mở danh sách sheet khi > 1 sheet -->
+              <td class="px-5 py-3.5">
+                <div class="flex items-start gap-3">
+                  <span
+                    class="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
+                    :class="
+                      item.space === 'team'
+                        ? 'border-[var(--accent-primary)]/20 bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                        : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                    "
+                  >
+                    <FileText class="h-4 w-4" />
+                  </span>
+
+                  <div class="min-w-0">
+                    <input
+                      v-if="editingBoardId === item.id"
+                      ref="renameInputRef"
+                      v-model="editingTitle"
+                      type="text"
+                      aria-label="Đổi tên tệp"
+                      class="h-7 w-52 rounded-md border border-[var(--accent-primary)] bg-[var(--bg-app)] px-2 text-[13px] font-semibold text-[var(--text-primary)] outline-none ring-2 ring-[var(--accent-soft)]"
+                      @click.stop
+                      @compositionstart="isComposing = true"
+                      @compositionend="isComposing = false"
+                      @keydown="onRenameKeydown($event, item)"
+                      @blur="commitRename(item)"
+                    />
+                    <div
+                      v-else
+                      class="truncate text-[13.5px] font-semibold text-[var(--text-primary)]"
+                      :title="`${item.name} — Nhấp đúp để đổi tên`"
+                      @dblclick.stop="startRename(item)"
+                    >
+                      {{ item.name }}
+                    </div>
+
+                    <!-- Nút mũi tên nhỏ ở dưới khi file có > 1 sheet -->
+                    <button
+                      v-if="item.tabs.length > 1"
+                      type="button"
+                      :aria-expanded="Boolean(expandedSheets[item.id])"
+                      class="mt-1 inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
+                      @click.stop="toggleSheets(item.id)"
+                    >
+                      <span>{{ item.tabs.length }} sheets</span>
+                      <ChevronDown
+                        class="h-3 w-3 transition-transform duration-150"
+                        :class="expandedSheets[item.id] ? 'rotate-180' : ''"
+                      />
+                    </button>
+                  </div>
+                </div>
+              </td>
+
+              <!-- Số Sheet -->
+              <td
+                class="px-4 py-3.5 text-center text-[13px] font-semibold text-[var(--text-primary)] tabular-nums"
+              >
+                {{ item.tabs.length }}
+              </td>
+
+              <!-- Folder (chỉ hiện ở All files) -->
+              <td
+                v-if="activeFilter === 'all'"
+                class="px-4 py-3.5 text-[12.5px] font-medium text-[var(--text-secondary)]"
+              >
+                {{ item.space === "team" ? "Team Space" : "Personal" }}
+              </td>
+
+              <!-- Trạng thái -->
+              <td class="px-4 py-3.5">
+                <div v-if="item.space === 'solo'" class="inline-flex items-center gap-2">
+                  <span
+                    class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-canvas)] text-[10px] font-semibold text-[var(--text-secondary)]"
+                  >
+                    {{ ownerInitials }}
+                  </span>
+                  <span class="text-xs text-[var(--text-secondary)]">Riêng tư</span>
+                </div>
+
+                <button
+                  v-else
+                  type="button"
+                  title="Quản lý quyền truy cập phòng P2P"
+                  class="inline-flex cursor-pointer items-center gap-2.5 rounded-lg px-1.5 py-1 transition hover:bg-[var(--bg-canvas)]"
+                  @click.stop="emit('open-access', item)"
+                >
+                  <span class="flex items-center -space-x-1.5">
+                    <span
+                      v-for="(av, idx) in itemAvatars(item)"
+                      :key="idx"
+                      class="inline-flex h-6 w-6 items-center justify-center rounded-full border-2 border-[var(--bg-app)] text-[9.5px] font-semibold text-white"
+                      :style="{ backgroundColor: av.color }"
+                    >
+                      {{ av.initials }}
+                    </span>
+                  </span>
+                  <span
+                    v-if="item.peersOnline > 0"
+                    class="inline-flex items-center gap-1.5 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--success-text)]"
+                  >
+                    <span class="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
+                    Online
+                  </span>
+                  <span
+                    v-else
+                    class="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+                  >
+                    <span class="h-1.5 w-1.5 rounded-full bg-[var(--text-secondary)]/60" />
+                    Offline
+                  </span>
+                </button>
+              </td>
+
+              <!-- Quyền (chỉ hiện ở Team Space) -->
+              <td v-if="activeFilter === 'team'" class="px-4 py-3.5 text-[12.5px]">
                 <span
-                  class="mt-0.5 inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-lg border"
                   :class="
-                    item.space === 'team'
-                      ? 'border-[var(--accent-primary)]/20 bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-                      : 'border-[var(--border-default)] bg-[var(--bg-surface)] text-[var(--text-secondary)]'
+                    roleDisplay(item).tone === 'kicked'
+                      ? 'font-semibold text-[var(--danger-text)]'
+                      : roleDisplay(item).tone === 'owner'
+                        ? 'font-bold text-[var(--text-primary)]'
+                        : roleDisplay(item).tone === 'edit'
+                          ? 'font-semibold text-[var(--accent-primary)]'
+                          : 'font-medium text-[var(--text-secondary)]'
                   "
                 >
-                  <FileText class="h-4 w-4" />
+                  {{ roleDisplay(item).label }}
                 </span>
+              </td>
 
-                <div class="min-w-0">
-                  <input
-                    v-if="editingBoardId === item.id"
-                    ref="renameInputRef"
-                    v-model="editingTitle"
-                    type="text"
-                    aria-label="Đổi tên tệp"
-                    class="h-7 w-52 rounded-md border border-[var(--accent-primary)] bg-[var(--bg-app)] px-2 text-[13px] font-semibold text-[var(--text-primary)] outline-none ring-2 ring-[var(--accent-soft)]"
-                    @click.stop
-                    @compositionstart="isComposing = true"
-                    @compositionend="isComposing = false"
-                    @keydown="onRenameKeydown($event, item)"
-                    @blur="commitRename(item)"
-                  />
-                  <div
-                    v-else
-                    class="truncate text-[13.5px] font-semibold text-[var(--text-primary)]"
-                    :title="`${item.name} — Nhấp đúp để đổi tên`"
-                    @dblclick.stop="startRename(item)"
-                  >
-                    {{ item.name }}
-                  </div>
+              <!-- Cập nhật -->
+              <td class="px-4 py-3.5 text-xs text-[var(--text-secondary)] tabular-nums">
+                {{ formatRelativeTime(item.updatedAt, nowMs) }}
+              </td>
 
-                  <!-- Nút mũi tên nhỏ ở dưới khi file có > 1 sheet -->
+              <!-- Xóa -->
+              <td class="px-4 py-3.5 text-right">
+                <button
+                  type="button"
+                  :title="`Xóa ${item.name}`"
+                  :aria-label="`Xóa ${item.name}`"
+                  class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
+                  @click.stop="emit('delete-board', item)"
+                >
+                  <Trash2 class="h-4 w-4" />
+                </button>
+              </td>
+            </tr>
+
+            <!-- Sub-row: danh sách sheet khi bấm mũi tên nhỏ -->
+            <tr
+              v-if="item.tabs.length > 1 && expandedSheets[item.id]"
+              class="bg-[var(--bg-surface)]/55"
+            >
+              <td :colspan="tableColCount()" class="px-5 py-2.5 pl-[68px]">
+                <div class="flex flex-wrap items-center gap-2">
                   <button
-                    v-if="item.tabs.length > 1"
+                    v-for="tab in item.tabs"
+                    :key="tab.id"
                     type="button"
-                    :aria-expanded="Boolean(expandedSheets[item.id])"
-                    class="mt-1 inline-flex cursor-pointer items-center gap-1 rounded px-1.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)]"
-                    @click.stop="toggleSheets(item.id)"
+                    class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--accent-primary)]/50 hover:bg-[var(--accent-soft)]/50 hover:text-[var(--accent-primary)]"
+                    @click.stop="emit('open-board', item, tab.id)"
                   >
-                    <span>{{ item.tabs.length }} sheets</span>
-                    <ChevronDown
-                      class="h-3 w-3 transition-transform duration-150"
-                      :class="expandedSheets[item.id] ? 'rotate-180' : ''"
-                    />
+                    <FileText class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+                    <span>{{ tab.title }}</span>
                   </button>
                 </div>
-              </div>
-            </td>
-
-            <!-- Số Sheet -->
-            <td
-              class="px-4 py-3.5 text-center text-[13px] font-semibold text-[var(--text-primary)] tabular-nums"
-            >
-              {{ item.tabs.length }}
-            </td>
-
-            <!-- Folder (chỉ hiện ở All files) -->
-            <td
-              v-if="activeFilter === 'all'"
-              class="px-4 py-3.5 text-[12.5px] font-medium text-[var(--text-secondary)]"
-            >
-              {{ item.space === "team" ? "Team Space" : "Personal" }}
-            </td>
-
-            <!-- Trạng thái -->
-            <td class="px-4 py-3.5">
-              <div v-if="item.space === 'solo'" class="inline-flex items-center gap-2">
-                <span
-                  class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-canvas)] text-[10px] font-semibold text-[var(--text-secondary)]"
-                >
-                  {{ ownerInitials }}
-                </span>
-                <span class="text-xs text-[var(--text-secondary)]">Riêng tư</span>
-              </div>
-
-              <button
-                v-else
-                type="button"
-                title="Quản lý quyền truy cập phòng P2P"
-                class="inline-flex cursor-pointer items-center gap-2.5 rounded-lg px-1.5 py-1 transition hover:bg-[var(--bg-canvas)]"
-                @click.stop="emit('open-access', item)"
-              >
-                <span class="flex items-center -space-x-1.5">
-                  <span
-                    v-for="(av, idx) in itemAvatars(item)"
-                    :key="idx"
-                    class="inline-flex h-6 w-6 items-center justify-center rounded-full border-2 border-[var(--bg-app)] text-[9.5px] font-semibold text-white"
-                    :style="{ backgroundColor: av.color }"
-                  >
-                    {{ av.initials }}
-                  </span>
-                </span>
-                <span
-                  v-if="item.peersOnline > 0"
-                  class="inline-flex items-center gap-1.5 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2.5 py-0.5 text-[11px] font-semibold text-[var(--success-text)]"
-                >
-                  <span class="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
-                  Online
-                </span>
-                <span
-                  v-else
-                  class="inline-flex items-center gap-1.5 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
-                >
-                  <span class="h-1.5 w-1.5 rounded-full bg-[var(--text-secondary)]/60" />
-                  Offline
-                </span>
-              </button>
-            </td>
-
-            <!-- Quyền (chỉ hiện ở Team Space) -->
-            <td v-if="activeFilter === 'team'" class="px-4 py-3.5 text-[12.5px]">
-              <span
-                :class="
-                  roleDisplay(item).tone === 'kicked'
-                    ? 'font-semibold text-[var(--danger-text)]'
-                    : roleDisplay(item).tone === 'owner'
-                      ? 'font-bold text-[var(--text-primary)]'
-                      : roleDisplay(item).tone === 'edit'
-                        ? 'font-semibold text-[var(--accent-primary)]'
-                        : 'font-medium text-[var(--text-secondary)]'
-                "
-              >
-                {{ roleDisplay(item).label }}
-              </span>
-            </td>
-
-            <!-- Cập nhật -->
-            <td class="px-4 py-3.5 text-xs text-[var(--text-secondary)] tabular-nums">
-              {{ formatRelativeTime(item.updatedAt, nowMs) }}
-            </td>
-
-            <!-- Xóa -->
-            <td class="px-4 py-3.5 text-right">
-              <button
-                type="button"
-                :title="`Xóa ${item.name}`"
-                :aria-label="`Xóa ${item.name}`"
-                class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
-                @click.stop="emit('delete-board', item)"
-              >
-                <Trash2 class="h-4 w-4" />
-              </button>
-            </td>
-          </tr>
-
-          <!-- Sub-row: danh sách sheet khi bấm mũi tên nhỏ -->
-          <tr
-            v-if="item.tabs.length > 1 && expandedSheets[item.id]"
-            class="bg-[var(--bg-surface)]/55"
-          >
-            <td :colspan="tableColCount()" class="px-5 py-2.5 pl-[68px]">
-              <div class="flex flex-wrap items-center gap-2">
-                <button
-                  v-for="tab in item.tabs"
-                  :key="tab.id"
-                  type="button"
-                  class="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] px-2.5 py-1.5 text-xs font-medium text-[var(--text-primary)] transition hover:border-[var(--accent-primary)]/50 hover:bg-[var(--accent-soft)]/50 hover:text-[var(--accent-primary)]"
-                  @click.stop="emit('open-board', item, tab.id)"
-                >
-                  <FileText class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-                  <span>{{ tab.title }}</span>
-                </button>
-              </div>
-            </td>
-          </tr>
-        </template>
-      </tbody>
-    </table>
+              </td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
   </div>
 
   <!-- ==================== GRID VIEW (Auto-designed) ==================== -->
-  <div v-else class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-    <div
-      v-for="item in filteredItems"
-      :key="item.id"
-      role="button"
-      tabindex="0"
-      class="group flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-app)] transition hover:border-[var(--border-strong)] hover:shadow-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
-      @click="emit('open-board', item)"
-      @keydown="onItemKeydown($event, item)"
-    >
-      <!-- Minimal wireframe preview top -->
+  <div v-else class="min-h-0 flex-1 overflow-y-auto pb-2">
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
       <div
-        class="relative flex h-28 items-center justify-center border-b border-[var(--border-default)]/70 p-4"
-        :class="item.space === 'team' ? 'bg-[var(--accent-soft)]/35' : 'bg-[var(--bg-surface)]'"
+        v-for="item in filteredItems"
+        :key="item.id"
+        role="button"
+        tabindex="0"
+        class="group flex flex-col overflow-hidden rounded-2xl border border-[var(--border-default)] bg-[var(--bg-app)] transition hover:border-[var(--border-strong)] hover:shadow-sm focus-visible:outline-2 focus-visible:outline-[var(--accent-primary)]"
+        @click="emit('open-board', item)"
+        @keydown="onItemKeydown($event, item)"
       >
+        <!-- Minimal wireframe preview top -->
         <div
-          class="w-36 rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] p-2.5 shadow-2xs transition duration-200 group-hover:-translate-y-0.5"
-          aria-hidden="true"
+          class="relative flex h-28 items-center justify-center border-b border-[var(--border-default)]/70 p-4"
+          :class="item.space === 'team' ? 'bg-[var(--accent-soft)]/35' : 'bg-[var(--bg-surface)]'"
         >
           <div
-            class="h-2 w-14 rounded-full"
-            :class="item.space === 'team' ? 'bg-[var(--accent-primary)]/70' : 'bg-zinc-700/70'"
-          />
-          <div class="mt-2 grid grid-cols-2 gap-1.5">
-            <div class="h-8 rounded bg-[var(--bg-surface)]" />
-            <div class="h-8 rounded bg-[var(--bg-surface)]" />
-          </div>
-        </div>
-
-        <!-- Delete button top-right -->
-        <button
-          type="button"
-          :title="`Xóa ${item.name}`"
-          :aria-label="`Xóa ${item.name}`"
-          class="absolute top-2.5 right-2.5 inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-[var(--bg-app)]/90 text-[var(--text-secondary)] opacity-0 shadow-2xs transition group-hover:opacity-100 hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] focus-visible:opacity-100"
-          @click.stop="emit('delete-board', item)"
-        >
-          <Trash2 class="h-3.5 w-3.5" />
-        </button>
-
-        <!-- Sheet count badge top-left -->
-        <span
-          class="absolute top-2.5 left-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)]/95 px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] tabular-nums"
-        >
-          {{ item.tabs.length }} {{ item.tabs.length > 1 ? "sheets" : "sheet" }}
-        </span>
-      </div>
-
-      <!-- Card body -->
-      <div class="flex flex-1 flex-col justify-between gap-3 p-4">
-        <div class="flex items-start justify-between gap-2">
-          <div class="min-w-0 flex-1">
-            <input
-              v-if="editingBoardId === item.id"
-              ref="renameInputRef"
-              v-model="editingTitle"
-              type="text"
-              aria-label="Đổi tên tệp"
-              class="h-7 w-full rounded-md border border-[var(--accent-primary)] bg-[var(--bg-app)] px-2 text-[13px] font-semibold text-[var(--text-primary)] outline-none ring-2 ring-[var(--accent-soft)]"
-              @click.stop
-              @compositionstart="isComposing = true"
-              @compositionend="isComposing = false"
-              @keydown="onRenameKeydown($event, item)"
-              @blur="commitRename(item)"
-            />
-            <div
-              v-else
-              class="truncate text-[13.5px] font-semibold text-[var(--text-primary)]"
-              :title="`${item.name} — Nhấp đúp để đổi tên`"
-              @dblclick.stop="startRename(item)"
-            >
-              {{ item.name }}
-            </div>
-            <p class="mt-0.5 text-[11.5px] text-[var(--text-secondary)] tabular-nums">
-              {{ item.space === "team" ? "Team Space" : "Personal" }} ·
-              {{ formatRelativeTime(item.updatedAt, nowMs) }}
-            </p>
-          </div>
-
-          <span
-            v-if="activeFilter === 'team'"
-            class="shrink-0 text-[11.5px]"
-            :class="
-              roleDisplay(item).tone === 'owner'
-                ? 'font-bold text-[var(--text-primary)]'
-                : roleDisplay(item).tone === 'edit'
-                  ? 'font-semibold text-[var(--accent-primary)]'
-                  : 'font-medium text-[var(--text-secondary)]'
-            "
+            class="w-36 rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] p-2.5 shadow-2xs transition duration-200 group-hover:-translate-y-0.5"
+            aria-hidden="true"
           >
-            {{ roleDisplay(item).label }}
+            <div
+              class="h-2 w-14 rounded-full"
+              :class="item.space === 'team' ? 'bg-[var(--accent-primary)]/70' : 'bg-zinc-700/70'"
+            />
+            <div class="mt-2 grid grid-cols-2 gap-1.5">
+              <div class="h-8 rounded bg-[var(--bg-surface)]" />
+              <div class="h-8 rounded bg-[var(--bg-surface)]" />
+            </div>
+          </div>
+
+          <!-- Delete button top-right -->
+          <button
+            type="button"
+            :title="`Xóa ${item.name}`"
+            :aria-label="`Xóa ${item.name}`"
+            class="absolute top-2.5 right-2.5 inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-[var(--bg-app)]/90 text-[var(--text-secondary)] opacity-0 shadow-2xs transition group-hover:opacity-100 hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] focus-visible:opacity-100"
+            @click.stop="emit('delete-board', item)"
+          >
+            <Trash2 class="h-3.5 w-3.5" />
+          </button>
+
+          <!-- Sheet count badge top-left -->
+          <span
+            class="absolute top-2.5 left-2.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)]/95 px-2 py-0.5 text-[11px] font-semibold text-[var(--text-secondary)] tabular-nums"
+          >
+            {{ item.tabs.length }} {{ item.tabs.length > 1 ? "sheets" : "sheet" }}
           </span>
         </div>
 
-        <!-- Status footer row -->
-        <div class="flex items-center justify-between gap-2">
-          <div v-if="item.space === 'solo'" class="inline-flex items-center gap-2">
+        <!-- Card body -->
+        <div class="flex flex-1 flex-col justify-between gap-3 p-4">
+          <div class="flex items-start justify-between gap-2">
+            <div class="min-w-0 flex-1">
+              <input
+                v-if="editingBoardId === item.id"
+                ref="renameInputRef"
+                v-model="editingTitle"
+                type="text"
+                aria-label="Đổi tên tệp"
+                class="h-7 w-full rounded-md border border-[var(--accent-primary)] bg-[var(--bg-app)] px-2 text-[13px] font-semibold text-[var(--text-primary)] outline-none ring-2 ring-[var(--accent-soft)]"
+                @click.stop
+                @compositionstart="isComposing = true"
+                @compositionend="isComposing = false"
+                @keydown="onRenameKeydown($event, item)"
+                @blur="commitRename(item)"
+              />
+              <div
+                v-else
+                class="truncate text-[13.5px] font-semibold text-[var(--text-primary)]"
+                :title="`${item.name} — Nhấp đúp để đổi tên`"
+                @dblclick.stop="startRename(item)"
+              >
+                {{ item.name }}
+              </div>
+              <p class="mt-0.5 text-[11.5px] text-[var(--text-secondary)] tabular-nums">
+                {{ item.space === "team" ? "Team Space" : "Personal" }} ·
+                {{ formatRelativeTime(item.updatedAt, nowMs) }}
+              </p>
+            </div>
+
             <span
-              class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-canvas)] text-[10px] font-semibold text-[var(--text-secondary)]"
+              v-if="activeFilter === 'team'"
+              class="shrink-0 text-[11.5px]"
+              :class="
+                roleDisplay(item).tone === 'owner'
+                  ? 'font-bold text-[var(--text-primary)]'
+                  : roleDisplay(item).tone === 'edit'
+                    ? 'font-semibold text-[var(--accent-primary)]'
+                    : 'font-medium text-[var(--text-secondary)]'
+              "
             >
-              {{ ownerInitials }}
+              {{ roleDisplay(item).label }}
             </span>
-            <span class="text-xs text-[var(--text-secondary)]">Riêng tư</span>
           </div>
 
-          <button
-            v-else
-            type="button"
-            title="Quản lý quyền truy cập phòng P2P"
-            class="inline-flex cursor-pointer items-center gap-2 rounded-lg px-1 py-0.5 transition hover:bg-[var(--bg-surface)]"
-            @click.stop="emit('open-access', item)"
-          >
-            <span class="flex items-center -space-x-1.5">
+          <!-- Status footer row -->
+          <div class="flex items-center justify-between gap-2">
+            <div v-if="item.space === 'solo'" class="inline-flex items-center gap-2">
               <span
-                v-for="(av, idx) in itemAvatars(item)"
-                :key="idx"
-                class="inline-flex h-6 w-6 items-center justify-center rounded-full border-2 border-[var(--bg-app)] text-[9.5px] font-semibold text-white"
-                :style="{ backgroundColor: av.color }"
+                class="inline-flex h-6 w-6 items-center justify-center rounded-full bg-[var(--bg-canvas)] text-[10px] font-semibold text-[var(--text-secondary)]"
               >
-                {{ av.initials }}
+                {{ ownerInitials }}
               </span>
-            </span>
-            <span
-              v-if="item.peersOnline > 0"
-              class="inline-flex items-center gap-1 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--success-text)]"
-            >
-              <span class="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
-              Online
-            </span>
-            <span
+              <span class="text-xs text-[var(--text-secondary)]">Riêng tư</span>
+            </div>
+
+            <button
               v-else
-              class="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+              type="button"
+              title="Quản lý quyền truy cập phòng P2P"
+              class="inline-flex cursor-pointer items-center gap-2 rounded-lg px-1 py-0.5 transition hover:bg-[var(--bg-surface)]"
+              @click.stop="emit('open-access', item)"
             >
-              <span class="h-1.5 w-1.5 rounded-full bg-[var(--text-secondary)]/60" />
-              Offline
-            </span>
-          </button>
+              <span class="flex items-center -space-x-1.5">
+                <span
+                  v-for="(av, idx) in itemAvatars(item)"
+                  :key="idx"
+                  class="inline-flex h-6 w-6 items-center justify-center rounded-full border-2 border-[var(--bg-app)] text-[9.5px] font-semibold text-white"
+                  :style="{ backgroundColor: av.color }"
+                >
+                  {{ av.initials }}
+                </span>
+              </span>
+              <span
+                v-if="item.peersOnline > 0"
+                class="inline-flex items-center gap-1 rounded-full border border-[var(--success)]/30 bg-[var(--success-soft)] px-2 py-0.5 text-[11px] font-semibold text-[var(--success-text)]"
+              >
+                <span class="h-1.5 w-1.5 rounded-full bg-[var(--success)]" />
+                Online
+              </span>
+              <span
+                v-else
+                class="inline-flex items-center gap-1 rounded-full border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 py-0.5 text-[11px] font-medium text-[var(--text-secondary)]"
+              >
+                <span class="h-1.5 w-1.5 rounded-full bg-[var(--text-secondary)]/60" />
+                Offline
+              </span>
+            </button>
+          </div>
         </div>
-      </div>
 
-      <!-- Nút mũi tên nhỏ ở đáy card khi file có > 1 sheet -->
-      <div
-        v-if="item.tabs.length > 1"
-        class="border-t border-[var(--border-default)]/70 bg-[var(--bg-surface)]/55"
-        @click.stop
-      >
-        <button
-          type="button"
-          :aria-expanded="Boolean(expandedSheets[item.id])"
-          class="flex w-full cursor-pointer items-center justify-between px-4 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
-          @click="toggleSheets(item.id)"
-        >
-          <span>Chọn sheet ({{ item.tabs.length }})</span>
-          <ChevronDown
-            class="h-3.5 w-3.5 transition-transform duration-150"
-            :class="expandedSheets[item.id] ? 'rotate-180' : ''"
-          />
-        </button>
-
+        <!-- Nút mũi tên nhỏ ở đáy card khi file có > 1 sheet -->
         <div
-          v-if="expandedSheets[item.id]"
-          class="flex flex-col gap-1 border-t border-[var(--border-default)]/60 px-3 py-2"
+          v-if="item.tabs.length > 1"
+          class="border-t border-[var(--border-default)]/70 bg-[var(--bg-surface)]/55"
+          @click.stop
         >
           <button
-            v-for="tab in item.tabs"
-            :key="tab.id"
             type="button"
-            class="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-app)] hover:text-[var(--accent-primary)]"
-            @click="emit('open-board', item, tab.id)"
+            :aria-expanded="Boolean(expandedSheets[item.id])"
+            class="flex w-full cursor-pointer items-center justify-between px-4 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
+            @click="toggleSheets(item.id)"
           >
-            <FileText class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
-            <span class="truncate">{{ tab.title }}</span>
+            <span>Chọn sheet ({{ item.tabs.length }})</span>
+            <ChevronDown
+              class="h-3.5 w-3.5 transition-transform duration-150"
+              :class="expandedSheets[item.id] ? 'rotate-180' : ''"
+            />
           </button>
+
+          <div
+            v-if="expandedSheets[item.id]"
+            class="flex flex-col gap-1 border-t border-[var(--border-default)]/60 px-3 py-2"
+          >
+            <button
+              v-for="tab in item.tabs"
+              :key="tab.id"
+              type="button"
+              class="flex w-full cursor-pointer items-center gap-1.5 rounded-lg px-2.5 py-1.5 text-left text-xs font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-app)] hover:text-[var(--accent-primary)]"
+              @click="emit('open-board', item, tab.id)"
+            >
+              <FileText class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+              <span class="truncate">{{ tab.title }}</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

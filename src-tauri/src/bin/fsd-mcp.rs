@@ -77,6 +77,20 @@ async fn main() {
         }
     };
 
+    match drawteam_fsd_lib::mcp_bridge::try_proxy_stdio_to_bridge(
+        &data_root,
+        scoped_board_id.as_deref(),
+    )
+    .await
+    {
+        Ok(true) => return,
+        Ok(false) => {}
+        Err(err) => {
+            eprintln!("[fsd-mcp] bridge error: {err}");
+            std::process::exit(1);
+        }
+    }
+
     let app_state = AppState::new(data_root.clone());
     let room_state = P2pRoomState::with_data_root(&data_root);
     let server = match McpServer::new(app_state, room_state, scoped_board_id) {

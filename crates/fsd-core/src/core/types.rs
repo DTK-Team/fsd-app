@@ -30,6 +30,10 @@ pub struct CursorUpdate {
     pub y: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub sheet_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub is_ai: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peer_name: Option<String>,
 }
 
 #[derive(Debug, Clone)]
