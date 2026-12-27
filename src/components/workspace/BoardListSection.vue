@@ -72,8 +72,9 @@ function peerColor(peerId: string): string {
 }
 
 function itemAvatars(item: WorkspaceBoardItem): { initials: string; color: string }[] {
-  if (item.peers && item.peers.length > 0) {
-    return item.peers.slice(0, 3).map((peer) => ({
+  const activePeers = (item.peers ?? []).filter((peer) => peer.role !== "kicked");
+  if (activePeers.length > 0) {
+    return activePeers.slice(0, 3).map((peer) => ({
       initials: initialsFrom(peer.displayName || peer.peerId),
       color: peerColor(peer.peerId),
     }));

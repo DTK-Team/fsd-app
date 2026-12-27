@@ -107,6 +107,7 @@ const teamAvatars = computed<FolderAvatarItem[]>(() => {
   const result: FolderAvatarItem[] = [];
   for (const item of teamItems.value) {
     for (const peer of item.peers ?? []) {
+      if (peer.role === "kicked") continue;
       const key = peer.peerId;
       if (seen.has(key)) continue;
       seen.add(key);

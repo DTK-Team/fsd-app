@@ -43,12 +43,14 @@ let copyTimer: ReturnType<typeof setTimeout> | null = null;
 const canManageRoles = computed(() => Boolean(props.localIsOwner));
 
 const sortedPeers = computed(() =>
-  [...props.peers].sort((a, b) => {
-    if (a.peerId === "local") return -1;
-    if (b.peerId === "local") return 1;
-    if (a.online !== b.online) return a.online ? -1 : 1;
-    return a.displayName.localeCompare(b.displayName);
-  })
+  props.peers
+    .filter((peer) => peer.role !== "kicked")
+    .sort((a, b) => {
+      if (a.peerId === "local") return -1;
+      if (b.peerId === "local") return 1;
+      if (a.online !== b.online) return a.online ? -1 : 1;
+      return a.displayName.localeCompare(b.displayName);
+    })
 );
 
 function readStoredName(): string {
