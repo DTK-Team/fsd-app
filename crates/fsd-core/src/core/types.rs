@@ -99,6 +99,7 @@ pub enum RoomRole {
     Owner,
     Editor,
     ReadOnly,
+    Kicked
 }
 
 impl RoomRole {
@@ -107,6 +108,7 @@ impl RoomRole {
             RoomRole::Owner => "owner",
             RoomRole::Editor => "editor",
             RoomRole::ReadOnly => "readonly",
+            RoomRole::Kicked => "kicked",
         }
     }
 
@@ -115,12 +117,17 @@ impl RoomRole {
         match s {
             "owner" => RoomRole::Owner,
             "editor" => RoomRole::Editor,
+            "kicked" | "banned" => RoomRole::Kicked,
             _ => RoomRole::ReadOnly, // Mặc định luôn là ReadOnly
         }
     }
 
     pub fn can_edit(&self) -> bool {
         matches!(self, RoomRole::Owner | RoomRole::Editor)
+    }
+
+    pub fn is_kicked(&self) -> bool {
+        matches!(self, RoomRole::Kicked)
     }
 }
 
