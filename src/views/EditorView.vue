@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { AlertTriangle, X } from "lucide-vue-next";
+import { AlertTriangle, ArrowLeft, UserX, X } from "lucide-vue-next";
 import type {
   BoardAccessRole,
   BoardMeta,
@@ -1069,6 +1069,12 @@ watch(
 // Khóa thao tác chỉnh sửa trên canvas và sidebar khi modal Diff View đang mở (spec 4A).
 const effectiveCanEdit = computed(() => canEdit.value && mergeConflicts.value.length === 0);
 
+const readOnlyReason = computed<"kicked" | "conflict" | "view">(() => {
+  if (roomIsShared.value && roomLocalRole.value === "kicked") return "kicked";
+  if (canEdit.value && mergeConflicts.value.length > 0) return "conflict";
+  return "view";
+});
+
 const onlineConflictEditors = computed<RoomPeerPresence[]>(() =>
   roomPeers.value.filter((peer) => peer.online && peer.role === "can_edit")
 );
@@ -1481,15 +1487,6 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
     />
 
     <div
-      v-if="roomIsShared && roomLocalRole === 'kicked'"
-      class="flex items-center gap-2 border-b border-[color-mix(in_srgb,var(--danger)_30%,transparent)] bg-[var(--danger-soft)] px-4 py-1.5 text-xs font-medium text-[var(--danger-text)]"
-      role="alert"
-    >
-      <AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-      <span>Bạn đã bị chủ phòng đuổi khỏi phòng này. Bạn không thể chỉnh sửa hoặc đồng bộ nữa.</span>
-    </div>
-
-    <div
       v-for="warning in boardWarnings"
       :key="`${warning.boardId}:${warning.kind}`"
       class="flex items-center justify-between gap-2 border-b border-[color-mix(in_srgb,var(--warning)_30%,transparent)] bg-[var(--warning-soft)] px-4 py-1.5 text-xs text-[var(--warning-text)]"
@@ -1524,6 +1521,33 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
         @pointermove="handlePointerMove"
       >
         <div ref="canvasViewportRef" class="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+          <div
+            v-if="roomIsShared && roomLocalRole === 'kicked'"
+            role="alert"
+            class="absolute top-3.5 left-1/2 z-30 flex w-max max-w-[min(560px,calc(100%-24px))] -translate-x-1/2 flex-wrap items-center gap-3 rounded-2xl border border-[var(--border-default)] bg-[var(--bg-elevated)]/95 px-3.5 py-2.5 shadow-[0_12px_32px_-8px_rgba(9,9,11,0.14),0_2px_8px_-2px_rgba(9,9,11,0.06)] backdrop-blur-md"
+          >
+            <span
+              class="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl bg-[var(--danger-soft)] text-[var(--danger-text)]"
+            >
+              <UserX class="h-4 w-4" aria-hidden="true" />
+            </span>
+            <div class="min-w-0 flex-1 pr-1">
+              <p class="text-[12.5px] font-semibold leading-tight text-[var(--text-primary)]">
+                Quyền truy cập đã bị thu hồi
+              </p>
+              <p class="mt-0.5 text-[11.5px] leading-snug text-[var(--text-secondary)]">
+                Chủ phòng đã mời bạn rời khỏi phòng. Không thể sửa hoặc đồng bộ.
+              </p>
+            </div>
+            <button
+              type="button"
+              class="inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-xl bg-[var(--primary)] px-3 text-[12px] font-medium text-[var(--primary-fg)] transition hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-elevated)]"
+              @click="emit('go-home')"
+            >
+              <ArrowLeft class="h-3.5 w-3.5" aria-hidden="true" />
+              <span>Về trang chủ</span>
+            </button>
+          </div>
           <CanvasStage
             ref="canvas"
             :key="sheetKey"
@@ -1641,6 +1665,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
           :board-id="activeBoardId"
           :selected-ids="selectedIds"
           :can-edit="effectiveCanEdit"
+          :read-only-reason="readOnlyReason"
         />
       </RightSidebar>
     </div>

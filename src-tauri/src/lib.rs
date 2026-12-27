@@ -6,6 +6,7 @@ use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager};
 
 mod commands;
+pub mod mcp;
 
 pub use commands::fsd::{
     dismiss_storage_warning, export_fsd_archive, get_linked_fsd_path, get_storage_warnings,

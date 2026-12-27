@@ -1670,7 +1670,7 @@ fn build_default_board_record(data_root: &Path, board_id: &str) -> StoredBoardRe
     }
 }
 
-fn validate_board_id(board_id: &str) -> Result<(), String> {
+pub(crate) fn validate_board_id(board_id: &str) -> Result<(), String> {
     if board_id.trim().is_empty() {
         return Err("board_id không được rỗng".to_string());
     }
@@ -1706,7 +1706,7 @@ fn persist_manifest(board_dir: &Path, meta: &BoardMeta) -> Result<(), String> {
     write_file_atomic(&board_dir.join("manifest.json"), &json)
 }
 
-fn persist_board_files(
+pub(crate) fn persist_board_files(
     board_dir: &Path,
     meta: &BoardMeta,
     document: &BoardDocument,
@@ -1714,6 +1714,22 @@ fn persist_board_files(
     persist_manifest(board_dir, meta)?;
     let doc_json = serde_json::to_string_pretty(document).map_err(|e| e.to_string())?;
     write_file_atomic(&board_dir.join("document.json"), &doc_json)
+}
+
+/// Immediately persists board JSON files and compact Loro snapshot atomically.
+pub(crate) async fn persist_args_now(
+    board_dir: PathBuf,
+    meta: BoardMeta,
+    document: BoardDocument,
+    doc: LoroDoc,
+) -> Result<(), String> {
+    let loro_path = board_dir.join("document.loro");
+    tokio::task::spawn_blocking(move || persist_board_files(&board_dir, &meta, &document))
+        .await
+        .map_err(|err| err.to_string())??;
+    save_doc_to_disk(&doc, &loro_path)
+        .await
+        .map_err(|err| err.to_string())
 }
 
 fn read_nodes_from_loro_doc(doc: &LoroDoc) -> Vec<fsd_contract::ShapeNode> {

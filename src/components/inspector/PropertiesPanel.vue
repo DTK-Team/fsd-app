@@ -1,18 +1,49 @@
 <script setup lang="ts">
-import { ref, toRef } from "vue";
-import { Eye, Lock } from "lucide-vue-next";
+import { computed, ref, toRef } from "vue";
+import { Eye, GitMerge, Lock, ShieldOff } from "lucide-vue-next";
 import type { BackendAdapter } from "../../adapters/backendAdapter";
 import { useProperties } from "../../composables/useProperties";
 import InspectorStyleTab from "./InspectorStyleTab.vue";
 import InspectorTextTab from "./InspectorTextTab.vue";
 import InspectorArrangeTab from "./InspectorArrangeTab.vue";
 
+export type InspectorReadOnlyReason = "view" | "kicked" | "conflict";
+
 const props = defineProps<{
   adapter: BackendAdapter;
   boardId: string;
   selectedIds: string[];
   canEdit: boolean;
+  readOnlyReason?: InspectorReadOnlyReason;
 }>();
+
+const readOnlyNotice = computed(() => {
+  if (props.readOnlyReason === "kicked") {
+    return {
+      title: "Đã bị thu hồi quyền",
+      description: "Chủ phòng đã mời bạn rời khỏi phòng cộng tác.",
+      icon: ShieldOff,
+      badgeClass: "bg-[var(--danger-soft)] text-[var(--danger-text)]",
+      role: "alert" as const,
+    };
+  }
+  if (props.readOnlyReason === "conflict") {
+    return {
+      title: "Tạm khóa khi xử lý xung đột",
+      description: "Hoàn tất đối chiếu trước khi tiếp tục chỉnh sửa.",
+      icon: GitMerge,
+      badgeClass: "bg-[var(--warning-soft)] text-[var(--warning-text)]",
+      role: "status" as const,
+    };
+  }
+  return {
+    title: "Chế độ chỉ xem",
+    description: "Bạn không thể thay đổi thuộc tính của bảng này.",
+    icon: Eye,
+    badgeClass: "bg-[var(--warning-soft)] text-[var(--warning-text)]",
+    role: "status" as const,
+  };
+});
 
 type InspectorTab = "style" | "text" | "arrange";
 const activeTab = ref<InspectorTab>("style");
@@ -77,10 +108,23 @@ const {
 
     <div
       v-if="!canEdit"
-      class="mx-3 mt-2.5 flex items-center gap-1.5 rounded-md border border-[var(--warning)]/30 bg-[var(--warning-soft)] px-2.5 py-1.5 text-[11px] font-medium text-[var(--warning-text)]"
+      :role="readOnlyNotice.role"
+      class="mx-3 mt-3 flex items-start gap-2.5 rounded-xl border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2.5"
     >
-      <Eye class="h-3.5 w-3.5 shrink-0" />
-      <span>Chế độ Chỉ xem (Can view)</span>
+      <span
+        class="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg"
+        :class="readOnlyNotice.badgeClass"
+      >
+        <component :is="readOnlyNotice.icon" class="h-3.5 w-3.5" aria-hidden="true" />
+      </span>
+      <div class="min-w-0">
+        <p class="text-[12px] font-semibold leading-tight text-[var(--text-primary)]">
+          {{ readOnlyNotice.title }}
+        </p>
+        <p class="mt-0.5 text-[11px] leading-[1.35] text-[var(--text-secondary)]">
+          {{ readOnlyNotice.description }}
+        </p>
+      </div>
     </div>
 
     <div

@@ -141,15 +141,9 @@ fn write_persisted_rooms(path: &Path, rooms: &HashMap<String, P2pRoomEntry>) -> 
     write_bytes_atomic_durable(path, json.as_bytes(), true).map_err(|err| err.to_string())
 }
 
-fn check_board_can_edit(rooms: &HashMap<String, P2pRoomEntry>, board_id: &str) -> Result<(), String> {
+fn resolve_board_role(rooms: &HashMap<String, P2pRoomEntry>, board_id: &str) -> BoardAccessRole {
     if let Some(entry) = rooms.get(board_id) {
-        return match entry.local_role {
-            BoardAccessRole::CanEdit => Ok(()),
-            BoardAccessRole::Kicked => {
-                Err("Bạn đã bị chủ phòng đuổi khỏi phòng này.".to_string())
-            }
-            BoardAccessRole::CanView => Err("Bạn chỉ có quyền xem trong phòng này.".to_string()),
-        };
+        return entry.local_role;
     }
     for entry in rooms.values() {
         if entry
@@ -157,18 +151,20 @@ fn check_board_can_edit(rooms: &HashMap<String, P2pRoomEntry>, board_id: &str) -
             .as_deref()
             .is_some_and(|tabs| tabs.iter().any(|t| t.id == board_id))
         {
-            return match entry.local_role {
-                BoardAccessRole::CanEdit => Ok(()),
-                BoardAccessRole::Kicked => {
-                    Err("Bạn đã bị chủ phòng đuổi khỏi phòng này.".to_string())
-                }
-                BoardAccessRole::CanView => {
-                    Err("Bạn chỉ có quyền xem trong phòng này.".to_string())
-                }
-            };
+            return entry.local_role;
         }
     }
-    Ok(())
+    BoardAccessRole::CanEdit
+}
+
+fn check_board_can_edit(rooms: &HashMap<String, P2pRoomEntry>, board_id: &str) -> Result<(), String> {
+    match resolve_board_role(rooms, board_id) {
+        BoardAccessRole::CanEdit => Ok(()),
+        BoardAccessRole::Kicked => {
+            Err("Bạn đã bị chủ phòng đuổi khỏi phòng này.".to_string())
+        }
+        BoardAccessRole::CanView => Err("Bạn chỉ có quyền xem trong phòng này.".to_string()),
+    }
 }
 
 impl P2pRoomState {
@@ -182,6 +178,11 @@ impl P2pRoomState {
             store_path: Arc::new(RwLock::new(Some(store_path))),
             persist_lock: Arc::new(Mutex::new(())),
         }
+    }
+
+    pub async fn board_role(&self, board_id: &str) -> BoardAccessRole {
+        let guard = self.rooms_by_board.read().await;
+        resolve_board_role(&guard, board_id)
     }
 
     pub async fn ensure_can_edit(&self, board_id: &str) -> Result<(), String> {
