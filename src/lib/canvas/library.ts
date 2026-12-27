@@ -11,7 +11,7 @@ import { CONTROL_BLOCKS } from "./blocks/controls";
 import { COMPOSITE_BLOCKS, DATA_BLOCKS } from "./blocks/data";
 import { ICON_NAMES, ICONS } from "./blocks/icons";
 import { NAVIGATION_BLOCKS } from "./blocks/navigation";
-import { icon, preset, type BlockPreset } from "./blocks/parts";
+import { link, icon, preset, type BlockPreset } from "./blocks/parts";
 import {
   ACTOR_BLOCKS,
   NOTE_BLOCK,
@@ -69,6 +69,40 @@ const COMMON_IDS = [
 const byId = (blocks: readonly BlockPreset[], ids: readonly string[]) =>
   ids.flatMap((id) => blocks.find((block) => block.id === id) ?? []);
 
+/** Dây cong và dây gấp vuông góc, thư viện nào cũng có. */
+const ROUTED_LINK_BLOCKS = [
+  preset("link-curve", "Đường cong", "Curve bezier liên kết đường nối", [link({ route: "curve" })]),
+  preset("link-curve-arrow", "Đường cong mũi tên", "Curved arrow liên kết", [
+    link({ route: "curve", to: { cap: "arrow" } }),
+  ]),
+  preset("link-elbow", "Đường vuông góc", "Elbow orthogonal đường gấp liên kết", [
+    link({ route: "elbow" }),
+  ]),
+  preset("link-elbow-arrow", "Vuông góc mũi tên", "Elbow arrow đường gấp liên kết", [
+    link({ route: "elbow", to: { cap: "arrow" } }),
+  ]),
+  preset("link-rounded", "Vuông góc bo tròn", "Rounded elbow liên kết", [
+    link({ route: "rounded", to: { cap: "arrow" } }),
+  ]),
+  preset("link-arc", "Đường cung", "Arc liên kết", [link({ route: "arc", to: { cap: "arrow" } })]),
+  preset("link-loop", "Vòng tự nối", "Self loop đệ quy recursive liên kết", [
+    link({ route: "loop", to: { cap: "arrow" } }),
+  ]),
+  preset("link-poly", "Gấp nhiều đoạn", "Polyline điểm gấp waypoint liên kết", [
+    link({
+      route: "poly",
+      via: [
+        [0.25, -0.3],
+        [0.7, 0.25],
+      ],
+    }),
+  ]),
+  preset("link-isometric", "Đường isometric", "Isometric 30 độ liên kết", [
+    link({ route: "isometric" }),
+  ]),
+  preset("link-er", "Đường ERD", "Entity relation liên kết", [link({ route: "er" })]),
+];
+
 const ALL_BLOCKS: readonly BlockPreset[] = [
   ...LAYOUT_BLOCKS,
   ...SHAPE_BLOCKS,
@@ -79,6 +113,7 @@ const ALL_BLOCKS: readonly BlockPreset[] = [
   ...DATA_BLOCKS,
   ...COMPOSITE_BLOCKS,
   ...ICON_BLOCKS,
+  ...ROUTED_LINK_BLOCKS,
 ];
 
 const WIREFRAME_CATEGORIES: readonly LibraryCategory[] = [
@@ -87,7 +122,7 @@ const WIREFRAME_CATEGORIES: readonly LibraryCategory[] = [
   {
     id: "shapes",
     label: "Hình khối",
-    blocks: [...byId(LAYOUT_BLOCKS, ["rect", "line"]), ...SHAPE_BLOCKS],
+    blocks: [...byId(LAYOUT_BLOCKS, ["rect", "line"]), ...ROUTED_LINK_BLOCKS, ...SHAPE_BLOCKS],
   },
   { id: "text", label: "Văn bản", blocks: TEXT_BLOCKS },
   { id: "controls", label: "Điều khiển", blocks: CONTROL_BLOCKS },
@@ -110,13 +145,18 @@ const USE_CASE_ALL = [
   ...USE_CASE_RELATION_BLOCKS,
   ...USE_CASE_SAMPLE_BLOCKS,
   ...NOTE_BLOCKS,
+  ...ROUTED_LINK_BLOCKS,
 ];
 
 const USE_CASE_CATEGORIES: readonly LibraryCategory[] = [
   { id: "common", label: "Phổ biến", blocks: byId(USE_CASE_ALL, USE_CASE_COMMON_IDS) },
   { id: "actors", label: "Tác nhân", blocks: ACTOR_BLOCKS },
   { id: "use-cases", label: "Use case", blocks: USE_CASE_BLOCKS },
-  { id: "relations", label: "Quan hệ", blocks: USE_CASE_RELATION_BLOCKS },
+  {
+    id: "relations",
+    label: "Quan hệ",
+    blocks: [...USE_CASE_RELATION_BLOCKS, ...ROUTED_LINK_BLOCKS],
+  },
   { id: "notes", label: "Ghi chú", blocks: NOTE_BLOCKS },
   { id: "samples", label: "Mẫu có sẵn", blocks: USE_CASE_SAMPLE_BLOCKS },
 ];
@@ -132,13 +172,14 @@ const CDM_ALL = [
   ...CARDINALITY_BLOCKS,
   ...CDM_SAMPLE_BLOCKS,
   ...NOTE_BLOCKS,
+  ...ROUTED_LINK_BLOCKS,
 ];
 
 const CDM_CATEGORIES: readonly LibraryCategory[] = [
   { id: "common", label: "Phổ biến", blocks: byId(CDM_ALL, CDM_COMMON_IDS) },
   { id: "entities", label: "Thực thể", blocks: ENTITY_BLOCKS },
   { id: "attributes", label: "Thuộc tính", blocks: ATTRIBUTE_BLOCKS },
-  { id: "relations", label: "Quan hệ", blocks: CDM_RELATION_BLOCKS },
+  { id: "relations", label: "Quan hệ", blocks: [...CDM_RELATION_BLOCKS, ...ROUTED_LINK_BLOCKS] },
   { id: "cardinality", label: "Bản số", blocks: CARDINALITY_BLOCKS },
   { id: "notes", label: "Ghi chú", blocks: NOTE_BLOCKS },
   { id: "samples", label: "Mẫu có sẵn", blocks: CDM_SAMPLE_BLOCKS },

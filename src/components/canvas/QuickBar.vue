@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from "vue";
-import { Blocks, ChevronDown, ChevronUp, Plus, X } from "lucide-vue-next";
+import { Blocks, ChevronUp, Plus, X } from "lucide-vue-next";
 import type { BlockPreset } from "../../lib/canvas/blocks/parts";
 import { QUICK_SLOT_MAX, quickKeyLabel } from "../../lib/canvas/quickBar";
 import { DRAG_DATA_TYPE } from "../../lib/canvas/tokens";
@@ -154,91 +154,96 @@ function onWheel(e: WheelEvent) {
         @dragleave="onDragLeave"
         @drop.stop="onDrop($event, 'add')"
       >
-        <div
-          v-for="{ block, index } in visibleSlots"
-          :key="block.id"
-          class="group relative shrink-0"
-          @dragover.stop="onDragOver($event, index)"
-          @drop.stop="onDrop($event, index)"
-          @contextmenu.prevent.stop="menu = { x: $event.clientX, y: $event.clientY, index }"
-        >
-          <button
-            type="button"
-            draggable="true"
-            :title="`${block.label} (${quickKeyLabel(index)})`"
-            :aria-label="block.label"
-            :aria-keyshortcuts="quickKeyLabel(index)"
-            :aria-pressed="activeId === block.id"
-            class="flex h-12 w-12 cursor-pointer items-center justify-center rounded-xl border transition"
-            :class="
-              dropTarget === index || activeId === block.id
-                ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]'
-                : 'border-[var(--border-default)] bg-[var(--bg-app)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]'
-            "
-            @click="emit('select', index)"
-            @dragstart="onDragStart($event, block.id)"
+        <TransitionGroup name="slot">
+          <div
+            v-for="{ block, index } in visibleSlots"
+            :key="block.id"
+            class="group relative h-12 shrink-0"
+            @dragover.stop="onDragOver($event, index)"
+            @drop.stop="onDrop($event, index)"
+            @contextmenu.prevent.stop="menu = { x: $event.clientX, y: $event.clientY, index }"
           >
-            <BlockThumbnail :block="block" compact />
-            <span
-              class="absolute -top-1 -left-1 inline-flex h-4 w-4 items-center justify-center rounded-md border text-[9px] leading-none font-semibold"
+            <button
+              type="button"
+              draggable="true"
+              :title="`${block.label} (${quickKeyLabel(index)})`"
+              :aria-label="block.label"
+              :aria-keyshortcuts="quickKeyLabel(index)"
+              :aria-pressed="activeId === block.id"
+              class="flex h-12 w-12 cursor-pointer items-center justify-center rounded-xl border transition"
               :class="
-                activeId === block.id
-                  ? 'border-[var(--accent-solid)] bg-[var(--accent-solid)] text-white'
-                  : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                dropTarget === index || activeId === block.id
+                  ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)]'
+                  : 'border-[var(--border-default)] bg-[var(--bg-app)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]'
               "
+              @click="emit('select', index)"
+              @dragstart="onDragStart($event, block.id)"
             >
-              {{ quickKeyLabel(index) }}
-            </span>
-          </button>
+              <BlockThumbnail :block="block" compact />
+              <span
+                class="absolute -top-1 -left-1 inline-flex h-4 w-4 items-center justify-center rounded-md border text-[9px] leading-none font-semibold"
+                :class="
+                  activeId === block.id
+                    ? 'border-[var(--accent-solid)] bg-[var(--accent-solid)] text-white'
+                    : 'border-[var(--border-strong)] bg-[var(--bg-elevated)] text-[var(--text-secondary)]'
+                "
+              >
+                {{ quickKeyLabel(index) }}
+              </span>
+            </button>
+            <button
+              type="button"
+              :aria-label="`Gỡ ${block.label}`"
+              title="Gỡ khỏi thanh"
+              class="absolute -top-1 -right-1 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded-full bg-[var(--primary)] text-[var(--primary-fg)] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100"
+              @click="emit('remove', index)"
+            >
+              <X class="h-2.5 w-2.5" :stroke-width="3" />
+            </button>
+          </div>
+
           <button
+            v-if="collapsed && visibleSlots.length === 0"
+            key="expand"
             type="button"
-            :aria-label="`Gỡ ${block.label}`"
-            title="Gỡ khỏi thanh"
-            class="absolute -top-1 -right-1 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded-full bg-[var(--primary)] text-[var(--primary-fg)] opacity-0 transition group-hover:opacity-100 focus-visible:opacity-100"
-            @click="emit('remove', index)"
+            title="Mở rộng thanh khối nhanh"
+            aria-label="Mở rộng thanh khối nhanh"
+            class="inline-flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-xl border transition"
+            :class="
+              dropTarget === 'add'
+                ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
+            "
+            @mousedown.prevent
+            @click="toggleCollapsed"
           >
-            <X class="h-2.5 w-2.5" :stroke-width="3" />
+            <Blocks class="h-4 w-4" />
           </button>
-        </div>
 
-        <button
-          v-if="collapsed && visibleSlots.length === 0"
-          type="button"
-          title="Mở rộng thanh khối nhanh"
-          aria-label="Mở rộng thanh khối nhanh"
-          class="inline-flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-xl border transition"
-          :class="
-            dropTarget === 'add'
-              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-              : 'border-[var(--border-default)] text-[var(--text-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--text-primary)]'
-          "
-          @mousedown.prevent
-          @click="toggleCollapsed"
-        >
-          <Blocks class="h-4 w-4" />
-        </button>
-
-        <span
-          v-if="!collapsed && blocks.length > 0 && !isFull"
-          class="mx-1.5 h-px shrink-0 bg-[var(--border-default)]"
-          aria-hidden="true"
-        />
-        <button
-          v-if="!collapsed && !isFull"
-          type="button"
-          title="Thêm khối: nhấn để chọn, hoặc kéo khối từ bên trái vào đây"
-          aria-label="Thêm khối"
-          :aria-expanded="picking === 'add'"
-          class="inline-flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-dashed transition"
-          :class="
-            dropTarget === 'add' || picking === 'add'
-              ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-              : 'border-[var(--border-strong)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]'
-          "
-          @click="togglePicker('add')"
-        >
-          <Plus class="h-4 w-4" />
-        </button>
+          <span
+            v-if="!collapsed && blocks.length > 0 && !isFull"
+            key="separator"
+            class="mx-1.5 h-px shrink-0 bg-[var(--border-default)]"
+            aria-hidden="true"
+          />
+          <button
+            v-if="!collapsed && !isFull"
+            key="add"
+            type="button"
+            title="Thêm khối: nhấn để chọn, hoặc kéo khối từ bên trái vào đây"
+            aria-label="Thêm khối"
+            :aria-expanded="picking === 'add'"
+            class="inline-flex h-12 w-12 shrink-0 cursor-pointer items-center justify-center rounded-xl border border-dashed transition"
+            :class="
+              dropTarget === 'add' || picking === 'add'
+                ? 'border-[var(--accent-primary)] bg-[var(--accent-soft)] text-[var(--accent-primary)]'
+                : 'border-[var(--border-strong)] text-[var(--text-secondary)] hover:border-[var(--accent-primary)] hover:text-[var(--accent-primary)]'
+            "
+            @click="togglePicker('add')"
+          >
+            <Plus class="h-4 w-4" />
+          </button>
+        </TransitionGroup>
       </div>
       <!-- Nằm vắt ngang mép dưới của thanh, nên đặt ngoài vùng cuộn. -->
       <button
@@ -250,7 +255,10 @@ function onWheel(e: WheelEvent) {
         @mousedown.prevent
         @click="toggleCollapsed"
       >
-        <component :is="collapsed ? ChevronDown : ChevronUp" class="h-3.5 w-3.5" />
+        <ChevronUp
+          class="h-3.5 w-3.5 transition-transform duration-350"
+          :class="{ 'rotate-180': collapsed }"
+        />
       </button>
     </div>
 
@@ -269,5 +277,34 @@ function onWheel(e: WheelEvent) {
 <style scoped>
 .quick-bar {
   scrollbar-width: none;
+}
+
+/* Ô co giãn chiều cao để khung thanh chạy theo; margin âm nuốt luôn khoảng gap-2 của ô đó. */
+.slot-enter-active,
+.slot-leave-active {
+  transition:
+    height 0.35s ease,
+    margin 0.35s ease,
+    opacity 0.3s ease,
+    transform 0.35s ease;
+}
+
+.slot-enter-from,
+.slot-leave-to {
+  height: 0;
+  margin-bottom: -0.5rem;
+  opacity: 0;
+  transform: scale(0.6);
+}
+
+.slot-leave-active {
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .slot-enter-active,
+  .slot-leave-active {
+    transition: none;
+  }
 }
 </style>
