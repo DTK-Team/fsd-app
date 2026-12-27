@@ -114,17 +114,7 @@ pub fn dispatch_command_with_persist(
         !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
     if has_changes {
         let _ = app.emit(&format!("fsd://board/{board_id}/delta"), &delta);
-        if let Ok(guard) = state.boards.try_read() {
-            if let Some(record) = guard.get(&board_id) {
-                state.schedule_persist(
-                    board_id.clone(),
-                    record.board_dir.clone(),
-                    record.meta.clone(),
-                    record.document.clone(),
-                    record.doc.clone(),
-                );
-            }
-        }
+        state.schedule_persist_json_only(board_id.clone());
         state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
         if let Some(room_state) = app.try_state::<P2pRoomState>() {
             let room_state = room_state.inner().clone();
@@ -156,9 +146,9 @@ async fn dispatch_command(
     let (snapshot, delta, persist_args) = state
         .dispatch_command_with_delta_async(&board_id, command)
         .await?;
-    if let Some((board_dir, meta, document, doc)) = persist_args {
+    if persist_args.is_some() {
         let _ = app.emit(&format!("fsd://board/{board_id}/delta"), &delta);
-        state.schedule_persist(board_id.clone(), board_dir, meta, document, doc);
+        state.schedule_persist_json_only(board_id.clone());
         state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
         if let Some(room_state) = app.try_state::<P2pRoomState>() {
             let room_state = room_state.inner().clone();
@@ -175,6 +165,41 @@ async fn dispatch_command(
         }
     }
     Ok(snapshot)
+}
+
+#[tauri::command]
+async fn dispatch_command_delta(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+    command: fsd_contract::BoardCommand,
+) -> Result<fsd_contract::BoardDelta, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
+    let (delta, has_changes) = state
+        .dispatch_command_delta_only_async(&board_id, command)
+        .await?;
+    if has_changes {
+        let _ = app.emit(&format!("fsd://board/{board_id}/delta"), &delta);
+        state.schedule_persist_json_only(board_id.clone());
+        state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
+        if let Some(room_state) = app.try_state::<P2pRoomState>() {
+            let room_state = room_state.inner().clone();
+            let app_state = state.inner().clone();
+            let delta_for_p2p = delta.clone();
+            tauri::async_runtime::spawn(async move {
+                commands::p2p::broadcast_board_delta_and_ack(
+                    room_state,
+                    Some(app_state),
+                    board_id,
+                    delta_for_p2p,
+                )
+                .await;
+            });
+        }
+    }
+    Ok(delta)
 }
 
 #[tauri::command]
@@ -598,7 +623,8 @@ struct FileDropEvent {
 pub fn run() {
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .plugin(tauri_plugin_notification::init());
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_updater::Builder::new().build());
     #[cfg(target_os = "macos")]
     let builder = builder.menu(build_app_menu);
 
@@ -717,6 +743,7 @@ pub fn run() {
             rename_board,
             delete_board,
             dispatch_command,
+            dispatch_command_delta,
             get_undo_redo_state,
             undo_board,
             redo_board,

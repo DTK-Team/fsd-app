@@ -70,7 +70,7 @@ fn bridge_pipe_name(data_root: &Path) -> String {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     data_root.to_string_lossy().hash(&mut hasher);
-    format!(r"\\.\pipe\drawteam-fsd-mcp-{:016x}", hasher.finish())
+    format!(r"\\.\pipe\fsd-mcp-{:016x}", hasher.finish())
 }
 
 async fn handle_bridge_line(

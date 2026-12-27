@@ -1,8 +1,4 @@
-import {
-  CURRENT_SCHEMA_VERSION,
-  INVALID_FSD_MESSAGE,
-  type BoardAccessRole,
-} from "@drawteam/contract";
+import { CURRENT_SCHEMA_VERSION, INVALID_FSD_MESSAGE, type BoardAccessRole } from "@fsd/contract";
 
 export function formatFsdErrorMessage(err: unknown, fallback: string): string {
   if (typeof err === "string" && err.trim()) {

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AlertTriangle, ArrowLeft, FileText, ShieldOff, WifiOff, X } from "lucide-vue-next";
 import type {
   BoardAccessRole,
@@ -9,7 +9,7 @@ import type {
   NodeConflict,
   ShapeNode,
   StorageWarning,
-} from "@drawteam/contract";
+} from "@fsd/contract";
 import type { BackendAdapter, RoomPeerPresence, SnapshotSummary } from "../adapters/backendAdapter";
 import {
   extractFsdFileName,
@@ -36,8 +36,13 @@ import LayersPanel from "../components/layout/LayersPanel.vue";
 import RightSidebar, { type SidebarTab } from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
 import SnapshotsPanel from "../components/inspector/SnapshotsPanel.vue";
-import ShareBoardModal from "../components/dialogs/ShareBoardModal.vue";
-import MergeDiffModal from "../components/dialogs/MergeDiffModal.vue";
+
+const ShareBoardModal = defineAsyncComponent(
+  () => import("../components/dialogs/ShareBoardModal.vue")
+);
+const MergeDiffModal = defineAsyncComponent(
+  () => import("../components/dialogs/MergeDiffModal.vue")
+);
 
 const props = defineProps<{
   adapter: BackendAdapter;
@@ -297,40 +302,51 @@ function clearAutoSaveSettleTimer(): void {
 
 const trackedAdapter = computed<BackendAdapter>(() => {
   const base = props.adapter;
+  function wrapDispatch<TResult>(
+    fn: (
+      boardId: string,
+      command: Parameters<BackendAdapter["dispatchCommand"]>[1]
+    ) => Promise<TResult>
+  ) {
+    return async (
+      boardId: string,
+      command: Parameters<BackendAdapter["dispatchCommand"]>[1]
+    ): Promise<TResult> => {
+      inFlightAutoSaveCount += 1;
+      clearAutoSaveSettleTimer();
+      autoSaveState.value = "saving";
+      try {
+        const result = await fn.call(base, boardId, command);
+        if (boardId === activeBoardId.value) {
+          void refreshUndoRedoState(boardId);
+        }
+        inFlightAutoSaveCount = Math.max(0, inFlightAutoSaveCount - 1);
+        if (inFlightAutoSaveCount === 0) {
+          const settleMs = roomIsShared.value ? 600 : 450;
+          autoSaveSettleTimer = setTimeout(() => {
+            autoSaveSettleTimer = null;
+            if (inFlightAutoSaveCount === 0) {
+              autoSaveState.value = "saved";
+              lastSavedAt.value = formatSavedTime();
+            }
+          }, settleMs);
+        }
+        return result;
+      } catch (err) {
+        inFlightAutoSaveCount = Math.max(0, inFlightAutoSaveCount - 1);
+        clearAutoSaveSettleTimer();
+        autoSaveState.value = "error";
+        throw err;
+      }
+    };
+  }
   return new Proxy(base, {
     get(target, prop, receiver) {
       if (prop === "dispatchCommand") {
-        return async (
-          boardId: string,
-          command: Parameters<BackendAdapter["dispatchCommand"]>[1]
-        ) => {
-          inFlightAutoSaveCount += 1;
-          clearAutoSaveSettleTimer();
-          autoSaveState.value = "saving";
-          try {
-            const snapshot = await target.dispatchCommand(boardId, command);
-            if (boardId === activeBoardId.value) {
-              void refreshUndoRedoState(boardId);
-            }
-            inFlightAutoSaveCount = Math.max(0, inFlightAutoSaveCount - 1);
-            if (inFlightAutoSaveCount === 0) {
-              const settleMs = roomIsShared.value ? 600 : 450;
-              autoSaveSettleTimer = setTimeout(() => {
-                autoSaveSettleTimer = null;
-                if (inFlightAutoSaveCount === 0) {
-                  autoSaveState.value = "saved";
-                  lastSavedAt.value = formatSavedTime();
-                }
-              }, settleMs);
-            }
-            return snapshot;
-          } catch (err) {
-            inFlightAutoSaveCount = Math.max(0, inFlightAutoSaveCount - 1);
-            clearAutoSaveSettleTimer();
-            autoSaveState.value = "error";
-            throw err;
-          }
-        };
+        return wrapDispatch(target.dispatchCommand);
+      }
+      if (prop === "dispatchCommandDelta") {
+        return target.dispatchCommandDelta ? wrapDispatch(target.dispatchCommandDelta) : undefined;
       }
       const value = Reflect.get(target, prop, receiver);
       return typeof value === "function" ? value.bind(target) : value;
@@ -1795,6 +1811,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
     </div>
 
     <ShareBoardModal
+      v-if="showShareModal"
       :open="showShareModal"
       :file-name="activeBoardTitle"
       :is-shared="roomIsShared"
@@ -1816,6 +1833,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
     />
 
     <MergeDiffModal
+      v-if="mergeConflicts.length > 0 && canEdit"
       :open="mergeConflicts.length > 0 && canEdit"
       :conflicts="mergeConflicts"
       :can-edit="canEdit"

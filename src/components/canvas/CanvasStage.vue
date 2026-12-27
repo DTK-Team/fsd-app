@@ -3,7 +3,7 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue"
 import type Konva from "konva";
 import type { Context } from "konva/lib/Context";
 import type { VueKonvaRef } from "vue-konva";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import type { BackendAdapter } from "../../adapters/backendAdapter";
 import { useBoard } from "../../composables/useBoard";
 import { useTextEditor } from "../../composables/useTextEditor";
@@ -37,6 +37,7 @@ import {
   type Point,
 } from "../../lib/canvas/connector";
 import { findContainedNodes, nodeBounds, type Bounds } from "../../lib/canvas/frame";
+import { filterVisibleNodes, VIEWPORT_CULL_THRESHOLD } from "../../lib/canvas/cull";
 import { withGroupMembers } from "../../lib/canvas/group";
 import { canEditText } from "../../lib/canvas/textEdit";
 import { getBlock } from "../../lib/canvas/library";
@@ -105,22 +106,45 @@ const errorMessage = ref<string | null>(null);
 const getStage = () => stageRef.value?.getNode() ?? null;
 const getContentLayer = () => contentLayerRef.value?.getNode() ?? null;
 // Không dùng selector "#id": Konva không hiểu escape CSS, id UUID bắt đầu bằng số sẽ không tìm thấy.
-const nodeById = (id: string) =>
-  getContentLayer()
-    ?.getChildren()
-    .find((child) => child.id() === id);
+// Cache O(1) theo id; tự kiểm tra layer/id trước khi trả về để tránh node cũ sau unmount/cull.
+const konvaNodeCache = new Map<string, Konva.Node>();
+const nodeById = (id: string): Konva.Node | undefined => {
+  const layer = getContentLayer();
+  if (!layer) return undefined;
+  const cached = konvaNodeCache.get(id);
+  if (cached && cached.getLayer() === layer && cached.id() === id) {
+    return cached;
+  }
+  konvaNodeCache.clear();
+  const children = layer.getChildren();
+  for (let i = 0; i < children.length; i += 1) {
+    const child = children[i];
+    const childId = child.id();
+    if (childId) konvaNodeCache.set(childId, child);
+  }
+  return konvaNodeCache.get(id);
+};
 
 const board = useBoard(props.adapter, props.boardId);
 const selection = useSelection(board.nodes);
 const contentBounds = computed<Bounds | null>(() => {
-  const bounds = board.sorted.value.filter((node) => node.visible).map(nodeBounds);
-  if (bounds.length === 0) return null;
-  return {
-    left: Math.min(...bounds.map((b) => b.left)),
-    top: Math.min(...bounds.map((b) => b.top)),
-    right: Math.max(...bounds.map((b) => b.right)),
-    bottom: Math.max(...bounds.map((b) => b.bottom)),
-  };
+  const list = board.sorted.value;
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  let found = false;
+  for (let i = 0; i < list.length; i += 1) {
+    const node = list[i];
+    if (!node.visible) continue;
+    const b = nodeBounds(node);
+    if (b.left < left) left = b.left;
+    if (b.top < top) top = b.top;
+    if (b.right > right) right = b.right;
+    if (b.bottom > bottom) bottom = b.bottom;
+    found = true;
+  }
+  return found ? { left, top, right, bottom } : null;
 });
 const hierarchy = computed(() => buildHierarchy(board.nodes.value.values()));
 const viewport = useViewport(
@@ -204,6 +228,66 @@ const clipFuncs = computed(() => {
   }
   return funcs;
 });
+
+const CONNECTOR_CULL_PAD = 28;
+const renderedNodes = computed<ShapeNode[]>(() => {
+  const sorted = board.sorted.value;
+  if (sorted.length < VIEWPORT_CULL_THRESHOLD) return sorted;
+
+  const alwaysIncludeIds = new Set<string>();
+  if (selection.ids.value.length > 0) {
+    const selectedAndFollowers = withFollowers(
+      withGroupMembers(selection.ids.value, board.nodes.value),
+      board.nodes.value
+    );
+    for (let i = 0; i < selectedAndFollowers.length; i += 1) {
+      alwaysIncludeIds.add(selectedAndFollowers[i]);
+    }
+  }
+  const editingId = textEditor.editing.value?.nodeId;
+  if (editingId) alwaysIncludeIds.add(editingId);
+
+  const parentOf = new Map<string, string>();
+  for (const unit of hierarchy.value.values()) {
+    const anchor = unit.nodes[0]?.id;
+    if (!anchor) continue;
+    const parentAnchor = unit.parent?.nodes[0]?.id;
+    if (parentAnchor) parentOf.set(anchor, parentAnchor);
+    for (let i = 1; i < unit.nodes.length; i += 1) {
+      parentOf.set(unit.nodes[i].id, anchor);
+    }
+  }
+
+  const connectorBounds = new Map<string, Bounds>();
+  for (const [id, geom] of connectors.geometries.value) {
+    const rad = (geom.rotation * Math.PI) / 180;
+    const x2 = geom.x + Math.cos(rad) * geom.length;
+    const y2 = geom.y + Math.sin(rad) * geom.length;
+    connectorBounds.set(id, {
+      left: Math.min(geom.x, x2) - CONNECTOR_CULL_PAD,
+      top: Math.min(geom.y, y2) - CONNECTOR_CULL_PAD,
+      right: Math.max(geom.x, x2) + CONNECTOR_CULL_PAD,
+      bottom: Math.max(geom.y, y2) + CONNECTOR_CULL_PAD,
+    });
+  }
+
+  return filterVisibleNodes({
+    sorted,
+    viewportWidth: size.value.width,
+    viewportHeight: size.value.height,
+    scale: viewport.scale.value,
+    offsetX: viewport.position.value.x,
+    offsetY: viewport.position.value.y,
+    alwaysIncludeIds,
+    parentOf,
+    connectorBounds,
+  });
+});
+
+onBeforeUnmount(() => {
+  konvaNodeCache.clear();
+});
+
 const isSelecting = computed(() => drawTool.tool.value === "select" && !stamp.block.value);
 watch(drawTool.tool, (tool) => {
   viewport.handActive.value = tool === "hand";
@@ -816,7 +900,7 @@ defineExpose({
         @dragmove="onNodeDragMove"
         @dragend="transform.onDragEnd"
       >
-        <template v-for="node in board.sorted.value" :key="node.id">
+        <template v-for="node in renderedNodes" :key="node.id">
           <ConnectorView
             v-if="connectors.geometries.value.get(node.id)"
             :node="node"

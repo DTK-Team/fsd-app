@@ -1,4 +1,4 @@
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { bodyOf, freedomOf, groupOf } from "./membership";
 
 function partsByGroup(nodes: Iterable<ShapeNode>): Map<string, ShapeNode[]> {

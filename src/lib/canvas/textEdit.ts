@@ -1,4 +1,4 @@
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { validateTextContent } from "../inspector/propertyUtils";
 import { ICON_FONT_FAMILY } from "./blocks/icons";
 import { isConnector, readConnector, writeConnector, type Connector } from "./connector";

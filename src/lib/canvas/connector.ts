@@ -1,5 +1,5 @@
 import { refOf } from "./membership";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { nodeBounds, type Bounds } from "./frame";
 import { ELLIPSE_RADIUS } from "./tokens";
 

@@ -1,4 +1,4 @@
-import type { BoardCommand, BoardDelta, BoardSnapshot, ShapeNode } from "@drawteam/contract";
+import type { BoardCommand, BoardDelta, BoardSnapshot, ShapeNode } from "@fsd/contract";
 import type { BackendAdapter } from "../../adapters/backendAdapter";
 import { createNode } from "./defaults";
 
@@ -139,12 +139,18 @@ export function createSheetView(adapter: BackendAdapter, sheetId: string): Backe
     };
   };
 
-  const overrides: Pick<BackendAdapter, "openBoard" | "dispatchCommand" | "subscribeDelta"> = {
+  const overrides: Partial<BackendAdapter> = {
     openBoard: async (boardId) => viewSnapshot(await adapter.openBoard(boardId)),
     dispatchCommand: async (boardId, command) =>
       viewSnapshot(await adapter.dispatchCommand(boardId, mapCommand(command, toStored))),
     subscribeDelta: (boardId, listener) =>
       adapter.subscribeDelta(boardId, (delta) => listener(viewDelta(delta))),
+    ...(adapter.dispatchCommandDelta
+      ? {
+          dispatchCommandDelta: async (boardId: string, command: BoardCommand) =>
+            viewDelta(await adapter.dispatchCommandDelta!(boardId, mapCommand(command, toStored))),
+        }
+      : {}),
   };
   return new Proxy(adapter, {
     get(target, key) {

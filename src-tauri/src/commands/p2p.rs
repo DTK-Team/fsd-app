@@ -12,7 +12,6 @@ use fsd_core::core::{
 };
 use fsd_core::utils::write_bytes_atomic_durable;
 use serde::{Deserialize, Serialize};
-use specta::Type;
 use tauri::{Emitter, Manager};
 use tokio::sync::{mpsc, Mutex, RwLock};
 
@@ -22,7 +21,7 @@ const P2P_ROOMS_FILE: &str = "p2p-rooms.json";
 const MAX_TRACKED_REMOTE_PEERS: usize = 256;
 const MAX_PEER_DISPLAY_NAME_CHARS: usize = 80;
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomTabMeta {
     pub id: String,
@@ -30,7 +29,7 @@ pub struct RoomTabMeta {
     pub order: u32,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MergeConflictsResolvedPayload {
     pub resolved_count: usize,
@@ -40,7 +39,7 @@ pub struct MergeConflictsResolvedPayload {
     pub concurrent: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomPeerPresence {
     pub peer_id: String,
@@ -51,7 +50,7 @@ pub struct RoomPeerPresence {
     pub is_owner: bool,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RoomShareState {
     pub join_code: String,
@@ -70,7 +69,7 @@ pub struct RoomShareState {
     pub connected_peer_count: usize,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CursorPublishPayload {
     pub peer_id: String,

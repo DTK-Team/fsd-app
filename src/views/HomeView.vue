@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AlertTriangle, X } from "lucide-vue-next";
-import type { BoardAccessRole, BoardMeta, StorageWarning } from "@drawteam/contract";
+import type { BoardAccessRole, BoardMeta, StorageWarning } from "@fsd/contract";
 import type {
   BackendAdapter,
   RoomPeerPresence,
@@ -11,10 +11,17 @@ import type {
 import { useBoards, type SpaceKind, type WorkspaceBoardItem } from "../composables/useBoards";
 import BoardListSection from "../components/workspace/BoardListSection.vue";
 import type { FolderAvatarItem } from "../components/workspace/FolderIllustration.vue";
-import ConfirmDeleteModal from "../components/workspace/ConfirmDeleteModal.vue";
-import JoinRoomModal from "../components/workspace/JoinRoomModal.vue";
-import SpaceAccessModal from "../components/workspace/SpaceAccessModal.vue";
 import WorkspaceHeader from "../components/workspace/WorkspaceHeader.vue";
+
+const ConfirmDeleteModal = defineAsyncComponent(
+  () => import("../components/workspace/ConfirmDeleteModal.vue")
+);
+const JoinRoomModal = defineAsyncComponent(
+  () => import("../components/workspace/JoinRoomModal.vue")
+);
+const SpaceAccessModal = defineAsyncComponent(
+  () => import("../components/workspace/SpaceAccessModal.vue")
+);
 
 import { BOARD_TABS_STORAGE_KEY, getBoardTabs } from "../lib/workspace/boardTabs";
 import { saveActiveSheet } from "../lib/canvas/sheets";
@@ -652,6 +659,7 @@ onBeforeUnmount(() => {
     </main>
 
     <ConfirmDeleteModal
+      v-if="pendingDelete"
       :item="pendingDelete"
       :deleting="deletingBoard"
       @cancel="pendingDelete = null"
@@ -659,6 +667,7 @@ onBeforeUnmount(() => {
     />
 
     <JoinRoomModal
+      v-if="modalJoinOpen"
       :open="modalJoinOpen"
       :joining="joiningRoom"
       :error="joinError"
@@ -668,6 +677,7 @@ onBeforeUnmount(() => {
     />
 
     <SpaceAccessModal
+      v-if="modalAccessOpen"
       :open="modalAccessOpen"
       :space-name="activeAccessSpace"
       :is-shared="accessIsShared"

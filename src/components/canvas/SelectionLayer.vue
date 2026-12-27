@@ -4,7 +4,7 @@ import type Konva from "konva";
 import type { Context } from "konva/lib/Context";
 import type { Shape } from "konva/lib/Shape";
 import type { VueKonvaRef } from "vue-konva";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { isConnector, type ConnectorSide } from "../../lib/canvas/connector";
 import type { Bounds } from "../../lib/canvas/frame";
 import { TEXT_FIELD_NAME } from "../../lib/canvas/textEdit";

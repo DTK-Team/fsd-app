@@ -3,8 +3,8 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @font-face {
-  font-family: "DrawTeam Icons";
-  src: url("../assets/fonts/drawteam-icons.woff2") format("woff2");
+  font-family: "FSD Icons";
+  src: url("../assets/fonts/fsd-icons.woff2") format("woff2");
   font-display: block;
 }
 

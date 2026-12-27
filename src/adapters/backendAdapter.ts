@@ -10,7 +10,7 @@ import type {
   OpenFsdResult,
   StorageWarning,
   StorageWarningKind,
-} from "@drawteam/contract";
+} from "@fsd/contract";
 
 export type EphemeralEvent = EphemeralPayload & { sheetId?: string | null };
 export type BoardDeltaListener = (delta: BoardDelta) => void;
@@ -93,6 +93,7 @@ export interface BackendAdapter {
   renameBoard?(boardId: string, title: string): Promise<BoardMeta>;
   deleteBoard?(boardId: string): Promise<void>;
   dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot>;
+  dispatchCommandDelta?(boardId: string, command: BoardCommand): Promise<BoardDelta>;
   subscribeDelta(boardId: string, listener: BoardDeltaListener): Promise<Unsubscribe>;
   subscribeEphemeral(boardId: string, listener: EphemeralListener): Promise<Unsubscribe>;
   subscribeRoomState?(

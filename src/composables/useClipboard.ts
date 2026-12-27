@@ -1,5 +1,5 @@
 import { computed, shallowRef } from "vue";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { PASTE_OFFSET } from "../lib/canvas/tokens";
 import { remapConnector } from "../lib/canvas/connector";
 import {

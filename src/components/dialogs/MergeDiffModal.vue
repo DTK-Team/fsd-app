@@ -16,7 +16,7 @@ import {
   Type,
   X,
 } from "lucide-vue-next";
-import type { ConflictResolutionEntry, NodeConflict, ShapeNode } from "@drawteam/contract";
+import type { ConflictResolutionEntry, NodeConflict, ShapeNode } from "@fsd/contract";
 import type { RoomPeerPresence } from "../../adapters/backendAdapter";
 import { unionBounds } from "../../lib/canvas/frame";
 import { buildHierarchy, unitOf, type Unit } from "../../lib/canvas/hierarchy";

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed } from "vue";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 import { capPaths, readConnector, type ConnectorGeometry } from "../../lib/canvas/connector";
 import { measureTextBounds } from "../../lib/canvas/measureText";
 import { TEXT_FIELD_NAME } from "../../lib/canvas/textEdit";

@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
-use drawteam_fsd_lib::mcp::McpServer;
-use drawteam_fsd_lib::{AppState, P2pRoomState};
+use fsd_lib::mcp::McpServer;
+use fsd_lib::{AppState, P2pRoomState};
 
 fn default_data_root() -> PathBuf {
     if let Ok(raw) = std::env::var("FSD_DATA_ROOT") {
@@ -16,12 +16,12 @@ fn default_data_root() -> PathBuf {
         return PathBuf::from(home)
             .join("Library")
             .join("Application Support")
-            .join("com.drawteam.fsd");
+            .join("com.fsd.app");
     }
 
     #[cfg(target_os = "windows")]
     if let Ok(appdata) = std::env::var("APPDATA") {
-        return PathBuf::from(appdata).join("com.drawteam.fsd");
+        return PathBuf::from(appdata).join("com.fsd.app");
     }
 
     PathBuf::from(".fsd-data")
@@ -77,7 +77,7 @@ async fn main() {
         }
     };
 
-    match drawteam_fsd_lib::mcp_bridge::try_proxy_stdio_to_bridge(
+    match fsd_lib::mcp_bridge::try_proxy_stdio_to_bridge(
         &data_root,
         scoped_board_id.as_deref(),
     )

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { SHAPE_KINDS, type ShapeNode } from "@drawteam/contract";
+import { SHAPE_KINDS, type ShapeNode } from "@fsd/contract";
 import { buildBlockNodes } from "../src/lib/canvas/blocks/build";
 import { isConnector } from "../src/lib/canvas/connector";
 import { withFollowers } from "../src/lib/canvas/hierarchy";

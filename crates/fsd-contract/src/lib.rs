@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use specta::Type;
 use std::fmt;
 
 /// Error message required by DRA-3 AC2 when a `.fsd` manifest is invalid or corrupted.
@@ -52,7 +51,7 @@ impl fmt::Display for ContractError {
 impl std::error::Error for ContractError {}
 
 /// Supported v1 wireframe block kinds.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ShapeKind {
     Frame,
@@ -64,7 +63,7 @@ pub enum ShapeKind {
     Navbar,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum GradientDirection {
     South,
@@ -73,7 +72,7 @@ pub enum GradientDirection {
     West,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ShadowDirection {
     BottomRight,
@@ -86,7 +85,7 @@ pub enum ShadowDirection {
     TopLeft,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StrokeStyle {
     Solid,
@@ -94,7 +93,7 @@ pub enum StrokeStyle {
     Dotted,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TextAlign {
     Left,
@@ -102,7 +101,7 @@ pub enum TextAlign {
     Right,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum VerticalAlign {
     Top,
@@ -111,7 +110,7 @@ pub enum VerticalAlign {
 }
 
 /// Visual styling properties shared across all v1 `ShapeNode` variants.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShapeStyle {
     #[serde(default)]
@@ -165,7 +164,7 @@ pub struct ShapeStyle {
 }
 
 /// A single flat wireframe node rendered on Konva and stored in `document.json`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ShapeNode {
     pub id: String,
@@ -190,7 +189,7 @@ pub struct ShapeNode {
 }
 
 /// Lightweight board metadata stored in `manifest.json` for fast Home listing.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BoardMeta {
     pub id: String,
@@ -202,7 +201,7 @@ pub struct BoardMeta {
 }
 
 /// Saved point-in-time snapshot entry inside `document.json`.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct DocumentSnapshot {
     pub id: String,
@@ -212,7 +211,7 @@ pub struct DocumentSnapshot {
 }
 
 /// A tab-level wireframe file contained inside a `.fsd` archive.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct TabFile {
     pub id: String,
@@ -221,14 +220,13 @@ pub struct TabFile {
     pub nodes: Vec<ShapeNode>,
     pub snapshots: Vec<DocumentSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[specta(type = Option<std::collections::BTreeMap<String, std::collections::BTreeMap<String, std::collections::BTreeMap<String, String>>>>)]
     pub sheet_properties: Option<
         std::collections::BTreeMap<String, std::collections::BTreeMap<String, serde_json::Value>>,
     >,
 }
 
 /// Persistent canvas content stored in `document.json`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct BoardDocument {
     pub nodes: Vec<ShapeNode>,
@@ -240,7 +238,7 @@ pub struct BoardDocument {
 }
 
 /// Access role enforced when opening a board in Team Space.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BoardAccessRole {
     CanView,
@@ -249,7 +247,7 @@ pub enum BoardAccessRole {
 }
 
 /// Full runtime IPC payload sent from Rust to Vue when opening a board.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct BoardSnapshot {
     pub meta: BoardMeta,
@@ -262,7 +260,7 @@ pub struct BoardSnapshot {
 }
 
 /// Result returned when opening a `.fsd` archive with asset/RBAC diagnostics.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenFsdResult {
     pub snapshot: BoardSnapshot,
@@ -280,7 +278,7 @@ where
 }
 
 /// Partial style patch used by `ShapePropsPatch`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeStylePatch {
     #[serde(
@@ -362,7 +360,7 @@ pub struct ShapeStylePatch {
 }
 
 /// Partial property patch used by `BoardCommand::UpdateProps`.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapePropsPatch {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -388,7 +386,7 @@ pub struct ShapePropsPatch {
 }
 
 /// Geometry snapshot of a single shape committed on `dragend`.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ShapeTransform {
     pub id: String,
@@ -400,7 +398,7 @@ pub struct ShapeTransform {
 }
 
 /// Durable state mutations dispatched from Vue to the Rust command dispatcher.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "PascalCase")]
 pub enum BoardCommand {
     #[serde(rename_all = "camelCase")]
@@ -516,7 +514,7 @@ pub struct ConflictResolutionEntry {
 }
 
 /// Category of storage recovery or corruption warning emitted by the backend.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StorageWarningKind {
     ManifestCorrupt,
@@ -527,7 +525,7 @@ pub enum StorageWarningKind {
 }
 
 /// User-visible storage diagnostic warning shown on HomeView / EditorView.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StorageWarning {
     pub board_id: String,

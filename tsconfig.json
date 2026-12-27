@@ -10,7 +10,7 @@
     "isolatedModules": true,
     "skipLibCheck": true,
     "paths": {
-      "@drawteam/contract": ["./packages/contract/src/index.ts"]
+      "@fsd/contract": ["./packages/contract/src/index.ts"]
     }
   },
   "include": ["src/**/*.ts", "src/**/*.d.ts", "src/**/*.vue", "packages/contract/src/**/*.ts"]

@@ -1,5 +1,5 @@
 import { shallowRef, watch } from "vue";
-import type { ShapeNode } from "@drawteam/contract";
+import type { ShapeNode } from "@fsd/contract";
 
 export function useSelection(nodes: { value: Map<string, ShapeNode> }) {
   const ids = shallowRef<string[]>([]);

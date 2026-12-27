@@ -1,5 +1,5 @@
 import { computed } from "vue";
-import type { ShapeNode, ShapeTransform } from "@drawteam/contract";
+import type { ShapeNode, ShapeTransform } from "@fsd/contract";
 import { withGroupMembers } from "../lib/canvas/group";
 import { planLayerMove, type LayerMove } from "../lib/canvas/layerMove";
 import { buildLayerTree } from "../lib/canvas/layers";

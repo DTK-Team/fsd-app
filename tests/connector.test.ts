@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import type { ShapeKind, ShapeNode } from "@drawteam/contract";
+import type { ShapeKind, ShapeNode } from "@fsd/contract";
 import { link, preset } from "../src/lib/canvas/blocks/parts";
 import { buildBlockNodes } from "../src/lib/canvas/blocks/build";
 import {

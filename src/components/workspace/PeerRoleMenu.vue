@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from "vue";
 import { Check, ChevronDown, UserMinus } from "lucide-vue-next";
-import type { BoardAccessRole } from "@drawteam/contract";
+import type { BoardAccessRole } from "@fsd/contract";
 
 const props = defineProps<{
   role: BoardAccessRole;

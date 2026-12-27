@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from "vue";
-import type { ShapeNode, ShapeStylePatch } from "@drawteam/contract";
+import type { ShapeNode, ShapeStylePatch } from "@fsd/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
 import { useBoard, type Board } from "./useBoard";
 import { computeReorder, type ZOrderOp } from "../lib/canvas/zorder";

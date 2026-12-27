@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref, type Component } from "vue";
 import { History, Layers, SlidersHorizontal } from "lucide-vue-next";
-import type { BoardMeta } from "@drawteam/contract";
+import type { BoardMeta } from "@fsd/contract";
 import { formatDateTime } from "../../lib/format";
 
 export type SidebarTab = "properties" | "layers" | "history";

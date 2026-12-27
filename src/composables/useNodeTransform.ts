@@ -1,5 +1,5 @@
 import type Konva from "konva";
-import type { ShapeTransform } from "@drawteam/contract";
+import type { ShapeTransform } from "@fsd/contract";
 import {
   buildHierarchy,
   dragLimits,
