@@ -7,7 +7,9 @@ use fsd_contract::{
     BoardAccessRole, BoardDelta, BoardDocument, ConflictResolutionEntry, NodeConflict, ShapeNode,
     StorageWarning, StorageWarningKind,
 };
-use fsd_core::core::{CoreEvent, FSDCore, PeerPresence, RoomInvite, RoomRole, RoomTabState};
+use fsd_core::core::{
+    CoreEvent, FSDCore, PeerPresence, RoomInvite, RoomRole, RoomSnapshotRecord, RoomTabState,
+};
 use fsd_core::utils::write_bytes_atomic_durable;
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -98,6 +100,9 @@ pub struct P2pRoomEntry {
     pub use_remote_title: bool,
     #[serde(default)]
     pub tabs: Option<Vec<RoomTabMeta>>,
+    /// Đã migrate snapshot cục bộ của máy này sang kênh đồng bộ P2P hay chưa.
+    #[serde(default)]
+    pub snapshots_migrated: bool,
     /// Tập peer ID đang kết nối P2P trong phiên hiện tại (không lưu xuống disk).
     #[serde(skip)]
     pub connected_peers: HashSet<String>,
@@ -317,7 +322,26 @@ impl P2pRoomState {
                 if dirty_offline || !local_doc.get_map("nodes").is_empty() {
                     match core.merge_local_doc_into_room(&topic_id, &local_doc).await {
                         Ok(fresh_conflicts) => {
-                            app_state.mark_board_dirty_offline(&board_id, false).await;
+                            let mut snapshots_ok = true;
+                            if dirty_offline {
+                                let offline_snaps = app_state
+                                    .export_room_snapshot_records_async(&board_id, None)
+                                    .await;
+                                if !offline_snaps.is_empty() {
+                                    if let Err(err) = core
+                                        .upsert_room_snapshots(&topic_id, offline_snaps, Vec::new())
+                                        .await
+                                    {
+                                        snapshots_ok = false;
+                                        fsd_core::utils::log_warn(&format!(
+                                            "[p2p] đẩy snapshot offline lên phòng thất bại ({board_id}): {err}"
+                                        ));
+                                    }
+                                }
+                            }
+                            if snapshots_ok {
+                                app_state.mark_board_dirty_offline(&board_id, false).await;
+                            }
                             if !fresh_conflicts.is_empty() {
                                 let _ = app.emit(
                                     &format!("fsd://board/{board_id}/conflicts"),
@@ -393,7 +417,7 @@ impl P2pRoomState {
                 }
             }
 
-            let (share_state, can_sync_title) = {
+            let (share_state, can_sync_title, already_migrated_snapshots) = {
                 let mut guard = self.rooms_by_board.write().await;
                 let Some(live) = guard.get_mut(&board_id) else {
                     continue;
@@ -422,11 +446,76 @@ impl P2pRoomState {
                     local_peer.online = true;
                 }
                 let can_edit = live.local_role == BoardAccessRole::CanEdit;
-                (build_share_state(&board_id, Some(live)), can_edit)
+                (
+                    build_share_state(&board_id, Some(live)),
+                    can_edit,
+                    live.snapshots_migrated,
+                )
             };
             if can_sync_title {
                 if let Some(title) = title_to_sync_to_room {
                     let _ = core.sync_room_title(&topic_id, &title).await;
+                }
+            }
+            if let Some(doc_state) = core.get_document_state(&topic_id).await {
+                let secondary_tab_ids: Vec<String> = doc_state
+                    .tabs
+                    .iter()
+                    .filter(|tab| tab.id != board_id)
+                    .map(|tab| tab.id.clone())
+                    .collect();
+                let mut should_reconcile = doc_state.snapshots_synced;
+                if !already_migrated_snapshots {
+                    let mut migration_ok = true;
+                    if can_sync_title {
+                        let to_migrate = collect_room_snapshot_records(
+                            &app_state,
+                            &board_id,
+                            &secondary_tab_ids,
+                        )
+                        .await;
+                        if !to_migrate.is_empty() {
+                            match core
+                                .upsert_room_snapshots(&topic_id, to_migrate, Vec::new())
+                                .await
+                            {
+                                Ok(()) => {
+                                    should_reconcile = true;
+                                }
+                                Err(err) => {
+                                    migration_ok = false;
+                                    fsd_core::utils::log_warn(&format!(
+                                        "[p2p] migrate snapshot cũ lên phòng thất bại ({board_id}): {err}"
+                                    ));
+                                }
+                            }
+                        }
+                    }
+                    if migration_ok {
+                        let mut guard = self.rooms_by_board.write().await;
+                        if let Some(live) = guard.get_mut(&board_id) {
+                            live.snapshots_migrated = true;
+                            changed_any = true;
+                        }
+                    }
+                }
+                if should_reconcile {
+                    if let Some(fresh_state) = core.get_document_state(&topic_id).await {
+                        let fresh_tabs: Vec<String> = fresh_state
+                            .tabs
+                            .iter()
+                            .filter(|tab| tab.id != board_id)
+                            .map(|tab| tab.id.clone())
+                            .collect();
+                        reconcile_room_snapshots_to_local(
+                            &app,
+                            &app_state,
+                            &board_id,
+                            &fresh_tabs,
+                            &fresh_state.snapshot_records,
+                        )
+                        .await;
+                    }
                 }
             }
             let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &share_state);
@@ -690,6 +779,78 @@ async fn emit_peer_updates(
     }
 }
 
+async fn collect_room_snapshot_records(
+    app_state: &AppState,
+    board_id: &str,
+    secondary_tab_ids: &[String],
+) -> Vec<RoomSnapshotRecord> {
+    let mut records = app_state
+        .export_room_snapshot_records_async(board_id, None)
+        .await;
+    for tab_id in secondary_tab_ids {
+        if tab_id != board_id {
+            records.extend(
+                app_state
+                    .export_room_snapshot_records_async(tab_id, Some(tab_id.clone()))
+                    .await,
+            );
+        }
+    }
+    records
+}
+
+async fn reconcile_room_snapshots_to_local(
+    app: &tauri::AppHandle,
+    app_state: &AppState,
+    board_id: &str,
+    secondary_tab_ids: &[String],
+    all_records: &[RoomSnapshotRecord],
+) {
+    let primary_snaps: Vec<RoomSnapshotRecord> = all_records
+        .iter()
+        .filter(|s| s.tab_id.is_none())
+        .cloned()
+        .collect();
+    match app_state
+        .apply_remote_snapshots_async(board_id, primary_snaps)
+        .await
+    {
+        Ok(Some(summaries)) => {
+            let _ = app.emit(&format!("fsd://board/{board_id}/snapshots"), &summaries);
+        }
+        Ok(None) => {}
+        Err(err) => {
+            fsd_core::utils::log_error(&format!(
+                "[p2p] đồng bộ snapshot từ peer thất bại ({board_id}): {err}"
+            ));
+        }
+    }
+    for tab_id in secondary_tab_ids {
+        if tab_id == board_id {
+            continue;
+        }
+        let tab_snaps: Vec<RoomSnapshotRecord> = all_records
+            .iter()
+            .filter(|s| s.tab_id.as_deref() == Some(tab_id.as_str()))
+            .cloned()
+            .collect();
+        match app_state
+            .apply_remote_snapshots_async(tab_id, tab_snaps)
+            .await
+        {
+            Ok(Some(summaries)) => {
+                let _ = app.emit(&format!("fsd://board/{tab_id}/snapshots"), &summaries);
+            }
+            Ok(None) => {}
+            Err(err) => {
+                fsd_core::utils::log_error(&format!(
+                    "[p2p] đồng bộ snapshot tab từ peer thất bại ({tab_id}): {err}"
+                ));
+            }
+        }
+    }
+}
+
 async fn apply_remote_delta_snapshot(
     app: &tauri::AppHandle,
     room_state: &P2pRoomState,
@@ -706,28 +867,37 @@ async fn apply_remote_delta_snapshot(
         ),
         None => (None, HashMap::new()),
     };
-    let (remote_title, primary_tab_title, primary_tab_order, remote_doc, remote_tabs) =
-        match room_doc {
-            Some(state) => {
-                let doc = match serde_json::from_value::<BoardDocument>(state.document) {
-                    Ok(parsed) => Some(parsed),
-                    Err(err) => {
-                        fsd_core::utils::log_error(&format!(
-                            "[p2p] giải mã BoardDocument từ peer thất bại: {err}"
-                        ));
-                        None
-                    }
-                };
-                (
-                    state.title,
-                    state.primary_tab_title,
-                    state.primary_tab_order,
-                    doc,
-                    state.tabs,
-                )
-            }
-            None => (None, None, None, None, Vec::new()),
-        };
+    let (
+        remote_title,
+        primary_tab_title,
+        primary_tab_order,
+        remote_doc,
+        remote_tabs,
+        remote_snapshot_records,
+        remote_snapshots_synced,
+    ) = match room_doc {
+        Some(state) => {
+            let doc = match serde_json::from_value::<BoardDocument>(state.document) {
+                Ok(parsed) => Some(parsed),
+                Err(err) => {
+                    fsd_core::utils::log_error(&format!(
+                        "[p2p] giải mã BoardDocument từ peer thất bại: {err}"
+                    ));
+                    None
+                }
+            };
+            (
+                state.title,
+                state.primary_tab_title,
+                state.primary_tab_order,
+                doc,
+                state.tabs,
+                state.snapshot_records,
+                state.snapshots_synced,
+            )
+        }
+        None => (None, None, None, None, Vec::new(), Vec::new(), false),
+    };
     let boards: Vec<_> = {
         let guard = room_state.rooms_by_board.read().await;
         guard
@@ -784,10 +954,12 @@ async fn apply_remote_delta_snapshot(
                 .unwrap_or_else(|| "Trang 1".to_string()),
             order: primary_tab_order.unwrap_or(0),
         });
+        let mut secondary_tab_ids = Vec::with_capacity(remote_tabs.len());
         for tab in &remote_tabs {
             if tab.id == board_id {
                 continue;
             }
+            secondary_tab_ids.push(tab.id.clone());
             mapped_tabs.push(RoomTabMeta {
                 id: tab.id.clone(),
                 title: tab.title.clone(),
@@ -828,6 +1000,17 @@ async fn apply_remote_delta_snapshot(
                     .rename_board_if_changed_async(&tab.id, &tab.title)
                     .await;
             }
+        }
+
+        if remote_snapshots_synced {
+            reconcile_room_snapshots_to_local(
+                app,
+                app_state,
+                &board_id,
+                &secondary_tab_ids,
+                &remote_snapshot_records,
+            )
+            .await;
         }
 
         let normalized_tabs = normalize_tabs(&board_id, mapped_tabs);
@@ -1045,7 +1228,30 @@ pub fn spawn_core_event_forwarder(
                             {
                                 match core.merge_local_doc_into_room(topic_id, &local_doc).await {
                                     Ok(fresh_conflicts) => {
-                                        app_state.mark_board_dirty_offline(&board_id, false).await;
+                                        let mut snapshots_ok = true;
+                                        let offline_snaps = app_state
+                                            .export_room_snapshot_records_async(&board_id, None)
+                                            .await;
+                                        if !offline_snaps.is_empty() {
+                                            if let Err(err) = core
+                                                .upsert_room_snapshots(
+                                                    topic_id,
+                                                    offline_snaps,
+                                                    Vec::new(),
+                                                )
+                                                .await
+                                            {
+                                                snapshots_ok = false;
+                                                fsd_core::utils::log_warn(&format!(
+                                                    "[p2p] đẩy snapshot offline khi peer reconnect thất bại ({board_id}): {err}"
+                                                ));
+                                            }
+                                        }
+                                        if snapshots_ok {
+                                            app_state
+                                                .mark_board_dirty_offline(&board_id, false)
+                                                .await;
+                                        }
                                         merged_any = true;
                                         if !fresh_conflicts.is_empty() {
                                             let _ = app.emit(
@@ -1296,6 +1502,46 @@ pub async fn broadcast_board_delta_and_ack(
     }
 }
 
+/// Trả về `true` nếu board không share hoặc đã commit snapshot vào CRDT phòng thành công.
+/// Trả về `false` nếu board đang share nhưng chưa commit được (ví dụ core chưa sẵn sàng),
+/// để caller giữ `dirty_offline = true` bảo vệ snapshot cục bộ khỏi bị `DeltaApplied` ghi đè.
+pub async fn broadcast_snapshot_changes(
+    room_state: P2pRoomState,
+    board_id: String,
+    mut upserted: Vec<RoomSnapshotRecord>,
+    removed_ids: Vec<String>,
+) -> bool {
+    if upserted.is_empty() && removed_ids.is_empty() {
+        return true;
+    }
+    let route = {
+        let guard = room_state.rooms_by_board.read().await;
+        resolve_delta_route(&guard, &board_id)
+    };
+    let Some((topic_hex, secondary_tab_id)) = route else {
+        return true;
+    };
+    let Some(core) = room_state.core.read().await.clone() else {
+        return false;
+    };
+    let Ok(topic_id) = FSDCore::parse_topic_id_hex(&topic_hex) else {
+        return false;
+    };
+    for snap in &mut upserted {
+        snap.tab_id = secondary_tab_id.clone();
+    }
+    if let Err(err) = core
+        .upsert_room_snapshots(&topic_id, upserted, removed_ids)
+        .await
+    {
+        fsd_core::utils::log_warn(&format!(
+            "[p2p] đồng bộ snapshot lên phòng thất bại ({board_id}): {err}"
+        ));
+        return false;
+    }
+    true
+}
+
 pub async fn broadcast_board_title(room_state: P2pRoomState, board_id: String, title: String) {
     let (topic_hex, is_local_override) = {
         let mut guard = room_state.rooms_by_board.write().await;
@@ -1444,6 +1690,26 @@ pub async fn create_p2p_invite(
         {
             eprintln!("[p2p] khởi tạo dữ liệu phòng thất bại ({board_id}): {err}");
         }
+        let secondary_tab_ids: Vec<String> = normalized_tabs
+            .as_ref()
+            .map(|tabs_list| {
+                tabs_list
+                    .iter()
+                    .filter(|tab| tab.id != board_id)
+                    .map(|tab| tab.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        let initial_snapshot_records =
+            collect_room_snapshot_records(&app_state, &board_id, &secondary_tab_ids).await;
+        if let Err(err) = core
+            .upsert_room_snapshots(&topic_id, initial_snapshot_records, Vec::new())
+            .await
+        {
+            fsd_core::utils::log_warn(&format!(
+                "[p2p] khởi tạo snapshot phòng thất bại ({board_id}): {err}"
+            ));
+        }
     }
 
     let mut peers = HashMap::new();
@@ -1467,6 +1733,7 @@ pub async fn create_p2p_invite(
         board_title: initial_title,
         use_remote_title: false,
         tabs: normalized_tabs,
+        snapshots_migrated: true,
         connected_peers: HashSet::new(),
     };
     let share_state = build_share_state(&board_id, Some(&entry));
@@ -1540,6 +1807,22 @@ pub async fn sync_p2p_tabs(
             core.sync_tab_meta(&topic_id, &tab.id, &tab.title, tab.order, seed_nodes)
                 .await
                 .map_err(|e| format!("Không thể đồng bộ tab {}: {e}", tab.title))?;
+            if is_new {
+                let tab_snaps = app_state
+                    .export_room_snapshot_records_async(&tab.id, Some(tab.id.clone()))
+                    .await;
+                if !tab_snaps.is_empty() {
+                    if let Err(err) = core
+                        .upsert_room_snapshots(&topic_id, tab_snaps, Vec::new())
+                        .await
+                    {
+                        fsd_core::utils::log_warn(&format!(
+                            "[p2p] đồng bộ snapshot tab mới thất bại ({}): {err}",
+                            tab.id
+                        ));
+                    }
+                }
+            }
         }
     }
 
@@ -1653,6 +1936,7 @@ pub async fn join_p2p_room(
         board_title: None,
         use_remote_title: use_remote_title.unwrap_or(false),
         tabs: None,
+        snapshots_migrated: true,
         connected_peers: HashSet::new(),
     };
     reconcile_peer_roles(&mut entry, &all_roles);
@@ -1681,6 +1965,25 @@ pub async fn join_p2p_room(
                     ));
                 }
             }
+        }
+    }
+    // Hydrate snapshot sẵn có trong room doc (trường hợp rejoin khi rooms/<topic>.fsd đã khớp frontiers).
+    if let Some(doc_state) = core.get_document_state(&topic_id).await {
+        if doc_state.snapshots_synced {
+            let secondary_tab_ids: Vec<String> = doc_state
+                .tabs
+                .iter()
+                .filter(|tab| tab.id != board_id)
+                .map(|tab| tab.id.clone())
+                .collect();
+            reconcile_room_snapshots_to_local(
+                &app,
+                &app_state,
+                &board_id,
+                &secondary_tab_ids,
+                &doc_state.snapshot_records,
+            )
+            .await;
         }
     }
     let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &share_state);
@@ -1926,7 +2229,8 @@ mod tests {
             board_title: None,
             use_remote_title: false,
             tabs: None,
-            connected_peers: HashSet::new(),
+            snapshots_migrated: false,
+                connected_peers: HashSet::new(),
         };
         let state = build_share_state("board-1", Some(&entry));
         assert!(state.is_shared);
@@ -1961,7 +2265,8 @@ mod tests {
             board_title: None,
             use_remote_title: false,
             tabs: None,
-            connected_peers: HashSet::new(),
+            snapshots_migrated: false,
+                connected_peers: HashSet::new(),
         };
 
         apply_role_changed(&mut entry, "other-peer", BoardAccessRole::CanEdit);
@@ -2010,6 +2315,7 @@ mod tests {
                 board_title: None,
                 use_remote_title: false,
                 tabs: Some(normalized),
+                snapshots_migrated: false,
                 connected_peers: HashSet::new(),
             },
         );
@@ -2072,6 +2378,7 @@ mod tests {
                     title: "Trang 1".to_string(),
                     order: 0,
                 }]),
+                snapshots_migrated: false,
                 connected_peers: HashSet::new(),
             },
         );
@@ -2136,7 +2443,8 @@ mod tests {
             board_title: None,
             use_remote_title: false,
             tabs: None,
-            connected_peers: HashSet::new(),
+            snapshots_migrated: false,
+                connected_peers: HashSet::new(),
         };
 
         std::fs::create_dir_all(dir.join("boards").join("keep-board")).unwrap();
@@ -2202,6 +2510,7 @@ mod tests {
                 board_title: None,
                 use_remote_title: true,
                 tabs: None,
+                snapshots_migrated: false,
                 connected_peers: HashSet::new(),
             },
         );
@@ -2260,7 +2569,8 @@ mod tests {
                         board_title: Some("Board 1".to_string()),
                         use_remote_title: false,
                         tabs: None,
-                        connected_peers: HashSet::new(),
+                        snapshots_migrated: false,
+                connected_peers: HashSet::new(),
                     },
                 );
             }
@@ -2326,7 +2636,8 @@ mod tests {
                             order: 1,
                         },
                     ]),
-                    connected_peers: HashSet::new(),
+                    snapshots_migrated: false,
+                connected_peers: HashSet::new(),
                 },
             );
             guard.insert(
@@ -2352,7 +2663,8 @@ mod tests {
                             order: 1,
                         },
                     ]),
-                    connected_peers: HashSet::new(),
+                    snapshots_migrated: false,
+                connected_peers: HashSet::new(),
                 },
             );
         }

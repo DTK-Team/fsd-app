@@ -192,6 +192,7 @@ function handleMenuAction(action: FileMenuAction): void {
   else if (action === "open") void handleOpenArchive();
   else if (action === "save") void editorRef.value?.save();
   else if (action === "save_as") void editorRef.value?.saveAs();
+  else if (action === "export") editorRef.value?.export();
   else if (action === "close") {
     activeInitialTabId.value = null;
     activeBoard.value = null;

@@ -96,6 +96,28 @@ pub fn write_fsd_zip_atomic<F>(
     manifest_json: &str,
     document_json: &str,
     referenced_assets: &BTreeSet<String>,
+    load_asset_bytes: F,
+) -> Result<(), ArchiveError>
+where
+    F: FnMut(&str) -> Result<Vec<u8>, ArchiveError>,
+{
+    write_fsd_zip_atomic_with_snapshots(
+        dest_path,
+        manifest_json,
+        document_json,
+        referenced_assets,
+        &BTreeMap::new(),
+        load_asset_bytes,
+    )
+}
+
+// Ghi goi `.fsd` (ZIP) kem cac tep payload snapshot (`snapshots/<id>.json`).
+pub fn write_fsd_zip_atomic_with_snapshots<F>(
+    dest_path: &Path,
+    manifest_json: &str,
+    document_json: &str,
+    referenced_assets: &BTreeSet<String>,
+    snapshot_files: &BTreeMap<String, Vec<u8>>,
     mut load_asset_bytes: F,
 ) -> Result<(), ArchiveError>
 where
@@ -123,6 +145,7 @@ where
         manifest_json,
         document_json,
         referenced_assets,
+        snapshot_files,
         &mut load_asset_bytes,
     )
     .and_then(|()| fs::rename(&temp_path, dest_path).map_err(ArchiveError::from));
@@ -143,12 +166,23 @@ fn record_node_asset(
     Ok(())
 }
 
+fn is_safe_snapshot_archive_entry(entry: &str) -> bool {
+    let Some(file_name) = entry.strip_prefix("snapshots/") else {
+        return false;
+    };
+    !file_name.is_empty()
+        && file_name.ends_with(".json")
+        && !file_name.contains('/')
+        && !file_name.contains('\\')
+        && !file_name.contains("..")
+}
 
 fn write_zip_entries<F>(
     temp_path: &Path,
     manifest_json: &str,
     document_json: &str,
     referenced_assets: &BTreeSet<String>,
+    snapshot_files: &BTreeMap<String, Vec<u8>>,
     load_asset_bytes: &mut F,
 ) -> Result<(), ArchiveError>
 where
@@ -174,6 +208,15 @@ where
     for entry in referenced_assets {
         let bytes = load_asset_bytes(entry)?;
         append_zip_entry(&mut archive, options, entry, &bytes)?;
+    }
+
+    for (entry, bytes) in snapshot_files {
+        if !is_safe_snapshot_archive_entry(entry) {
+            return Err(ArchiveError::InvalidPath(format!(
+                "Duong dan snapshot khong an toan: {entry}"
+            )));
+        }
+        append_zip_entry(&mut archive, options, entry, bytes)?;
     }
 
     archive
@@ -206,6 +249,7 @@ pub struct ExtractedFsdPackage {
     pub meta: BoardMeta,
     pub document: BoardDocument,
     pub staged_assets: BTreeMap<String, PathBuf>,
+    pub staged_snapshots: BTreeMap<String, PathBuf>,
     pub missing_assets: Vec<String>,
     pub staging_dir: PathBuf,
 }
@@ -272,6 +316,7 @@ fn extract_entries_to_staging(
     let mut manifest_raw: Option<String> = None;
     let mut document_raw: Option<String> = None;
     let mut staged_assets = BTreeMap::new();
+    let mut staged_snapshots = BTreeMap::new();
 
     for index in 0..archive.len() {
         let entry = archive
@@ -310,6 +355,14 @@ fn extract_entries_to_staging(
                 fs::write(&target_path, &bytes).map_err(|err| ImportError::Io(err.to_string()))?;
                 staged_assets.insert(safe_name, target_path);
             }
+            _ if is_safe_snapshot_archive_entry(&safe_name) => {
+                let target_path = staging_dir.join(&safe_name);
+                if let Some(parent) = target_path.parent() {
+                    fs::create_dir_all(parent).map_err(|err| ImportError::Io(err.to_string()))?;
+                }
+                fs::write(&target_path, &bytes).map_err(|err| ImportError::Io(err.to_string()))?;
+                staged_snapshots.insert(safe_name, target_path);
+            }
             _ => {}
         }
     }
@@ -332,6 +385,7 @@ fn extract_entries_to_staging(
         meta,
         document,
         staged_assets,
+        staged_snapshots,
         missing_assets,
         staging_dir: staging_dir.to_path_buf(),
     })
@@ -582,6 +636,57 @@ mod tests {
         fs::write(&corrupt, b"not a zip archive").unwrap();
         let err = extract_fsd_zip_staged(&corrupt, &dir).unwrap_err();
         assert!(matches!(err, ImportError::Security(_)));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_and_extract_fsd_preserves_snapshot_payloads() {
+        let dir = temp_dir("snapshots-roundtrip");
+        let archive_path = dir.join("with-snaps.fsd");
+        let meta = sample_meta();
+        let mut doc = sample_doc(None);
+        doc.snapshots.push(fsd_contract::DocumentSnapshot {
+            id: "snap-100".to_string(),
+            created_at: "2026-12-27T01:00:00Z".to_string(),
+            label: Some("Mốc 1".to_string()),
+        });
+
+        let payload_bytes = br#"{"nodes":[],"isAuto":false}"#.to_vec();
+        let mut snap_files = BTreeMap::new();
+        snap_files.insert("snapshots/snap-100.json".to_string(), payload_bytes.clone());
+
+        write_fsd_zip_atomic_with_snapshots(
+            &archive_path,
+            &serde_json::to_string_pretty(&meta).unwrap(),
+            &serde_json::to_string_pretty(&doc).unwrap(),
+            &BTreeSet::new(),
+            &snap_files,
+            |_| unreachable!(),
+        )
+        .unwrap();
+
+        let extracted = extract_fsd_zip_staged(&archive_path, &dir).unwrap();
+        assert_eq!(extracted.document.snapshots.len(), 1);
+        let staged_path = extracted
+            .staged_snapshots
+            .get("snapshots/snap-100.json")
+            .expect("snapshot payload should be staged");
+        assert_eq!(fs::read(staged_path).unwrap(), payload_bytes);
+
+        // Unsafe snapshot path must be rejected on write
+        let mut bad_files = BTreeMap::new();
+        bad_files.insert("snapshots/../evil.json".to_string(), b"{}".to_vec());
+        let err = write_fsd_zip_atomic_with_snapshots(
+            &dir.join("bad.fsd"),
+            &serde_json::to_string_pretty(&meta).unwrap(),
+            &serde_json::to_string_pretty(&doc).unwrap(),
+            &BTreeSet::new(),
+            &bad_files,
+            |_| unreachable!(),
+        )
+        .unwrap_err();
+        assert!(matches!(err, ArchiveError::InvalidPath(_)));
 
         let _ = fs::remove_dir_all(&dir);
     }

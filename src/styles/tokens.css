@@ -1,5 +1,6 @@
 @import "tailwindcss";
 @import "vue-sonner/style.css";
+@custom-variant dark (&:where(.dark, .dark *));
 
 @font-face {
   font-family: "DrawTeam Icons";
@@ -24,13 +25,21 @@
   --primary-fg: #ffffff;
 
   --accent-primary: #2563eb;
+  --accent-solid: #2563eb;
+  --accent-text: #1d4ed8;
   --accent-soft: #eff6ff;
 
   --success: #16a34a;
+  --success-text: #15803d;
   --success-soft: #ecfdf5;
   --warning: #d97706;
+  --warning-solid: #b45309;
+  --warning-fg: #ffffff;
+  --warning-text: #92400e;
   --warning-soft: #fffbeb;
   --danger: #dc2626;
+  --danger-solid: #dc2626;
+  --danger-text: #b91c1c;
   --danger-soft: #fef2f2;
 
   --canvas-grid: #d4d4d8;
@@ -44,8 +53,7 @@
   --toast-action-bg-hover: rgba(255, 255, 255, 0.22);
   --toast-action-fg: #ffffff;
   --toast-shadow:
-    0 10px 28px -6px rgba(9, 9, 11, 0.34),
-    0 2px 6px -1px rgba(9, 9, 11, 0.18),
+    0 10px 28px -6px rgba(9, 9, 11, 0.34), 0 2px 6px -1px rgba(9, 9, 11, 0.18),
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
 }
 
@@ -66,13 +74,21 @@
   --primary-fg: #18181b;
 
   --accent-primary: #3b82f6;
+  --accent-solid: #2563eb;
+  --accent-text: #60a5fa;
   --accent-soft: #1e293b;
 
   --success: #22c55e;
+  --success-text: #4ade80;
   --success-soft: #052e16;
   --warning: #f59e0b;
+  --warning-solid: #f59e0b;
+  --warning-fg: #18181b;
+  --warning-text: #fbbf24;
   --warning-soft: #451a03;
   --danger: #ef4444;
+  --danger-solid: #dc2626;
+  --danger-text: #f87171;
   --danger-soft: #450a0a;
 
   --canvas-grid: #27272a;
@@ -85,8 +101,7 @@
   --toast-action-bg-hover: rgba(255, 255, 255, 0.22);
   --toast-action-fg: #ffffff;
   --toast-shadow:
-    0 14px 36px -8px rgba(0, 0, 0, 0.72),
-    0 2px 8px -2px rgba(0, 0, 0, 0.45),
+    0 14px 36px -8px rgba(0, 0, 0, 0.72), 0 2px 8px -2px rgba(0, 0, 0, 0.45),
     inset 0 1px 0 rgba(255, 255, 255, 0.08);
 }
 
@@ -139,16 +154,14 @@ body,
 }
 
 /* Multiline toast (error/warning with description): switch from pill to compact card */
-[data-sonner-toaster].fsd-toaster
-  [data-sonner-toast][data-styled="true"]:has([data-description]) {
+[data-sonner-toaster].fsd-toaster [data-sonner-toast][data-styled="true"]:has([data-description]) {
   align-items: flex-start;
   padding: 10px 14px 10px 12px;
   border-radius: 12px;
 }
 
 /* Reserve right padding only when an error toast renders a close button */
-[data-sonner-toaster].fsd-toaster
-  [data-sonner-toast][data-styled="true"]:has([data-close-button]) {
+[data-sonner-toaster].fsd-toaster [data-sonner-toast][data-styled="true"]:has([data-close-button]) {
   padding-right: 34px;
 }
 
@@ -243,9 +256,7 @@ body,
   transform: none;
 }
 
-[data-sonner-toaster].fsd-toaster
-  [data-sonner-toast][data-styled="true"]
-  [data-close-button]:hover,
+[data-sonner-toaster].fsd-toaster [data-sonner-toast][data-styled="true"] [data-close-button]:hover,
 [data-sonner-toaster].fsd-toaster
   [data-sonner-toast][data-styled="true"]
   [data-close-button]:focus-visible {

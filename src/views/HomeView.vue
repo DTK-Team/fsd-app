@@ -21,7 +21,7 @@ import { saveActiveSheet } from "../lib/canvas/sheets";
 import { notify } from "../lib/notify";
 
 const DISPLAY_NAME_KEY = "fsd.profile.displayName";
-const AVATAR_COLORS = ["#18181b", "#059669", "#7c3aed", "#d97706", "#2563eb", "#db2777"] as const;
+const AVATAR_COLORS = ["#18181b", "#047857", "#7c3aed", "#b45309", "#2563eb", "#db2777"] as const;
 
 const props = defineProps<{ adapter: BackendAdapter }>();
 const emit = defineEmits<{ (e: "open-board", board: BoardMeta, tabId?: string): void }>();
@@ -190,7 +190,6 @@ async function handleJoinSubmit(payload: {
   code: string;
   displayName: string;
   spaceName?: string;
-  colorLabel: string;
 }): Promise<void> {
   if (joiningRoom.value) return;
   joiningRoom.value = true;
@@ -207,6 +206,11 @@ async function handleJoinSubmit(payload: {
   } finally {
     joiningRoom.value = false;
   }
+}
+
+function warningBoardTitle(boardId: string): string {
+  const matched = items.value.find((item) => item.id === boardId);
+  return matched?.name ?? boardId;
 }
 
 function applyAccessState(state: RoomShareState): void {
@@ -314,10 +318,9 @@ async function handleCreateAccessRoom(): Promise<void> {
       ?.writeText(joinCode)
       .then(() => true)
       .catch(() => false);
-    notify.success(
-      copied ? "Đã mở phòng và sao chép liên kết" : "Đã mở phòng chia sẻ",
-      { id: "room-invite" }
-    );
+    notify.success(copied ? "Đã mở phòng và sao chép liên kết" : "Đã mở phòng chia sẻ", {
+      id: "room-invite",
+    });
   } catch (err: unknown) {
     accessError.value =
       typeof err === "string"
@@ -419,7 +422,7 @@ function handleKeydown(event: KeyboardEvent): void {
     if (pendingDelete.value) {
       if (!deletingBoard.value) pendingDelete.value = null;
     } else if (modalAccessOpen.value) closeAccessModal();
-    else if (modalJoinOpen.value) modalJoinOpen.value = false;
+    else if (modalJoinOpen.value && !joiningRoom.value) modalJoinOpen.value = false;
   }
 }
 
@@ -577,7 +580,7 @@ onBeforeUnmount(() => {
           >
             <AlertTriangle class="warning-icon" />
             <div class="warning-body">
-              <strong>{{ warning.boardId }}:</strong> {{ warning.message }}
+              <strong>{{ warningBoardTitle(warning.boardId) }}:</strong> {{ warning.message }}
               <span v-if="warning.detail" class="warning-detail"> ({{ warning.detail }})</span>
             </div>
             <button
@@ -679,9 +682,9 @@ onBeforeUnmount(() => {
   display: flex;
   align-items: flex-start;
   gap: 10px;
-  border: 1px solid #f59e0b66;
-  background: #fffbeb;
-  color: #92400e;
+  border: 1px solid color-mix(in srgb, var(--warning) 35%, transparent);
+  background: var(--warning-soft);
+  color: var(--warning-text);
   border-radius: 10px;
   padding: 10px 12px;
   font-size: 13px;
@@ -701,21 +704,27 @@ onBeforeUnmount(() => {
 }
 
 .warning-detail {
-  color: #b45309;
+  color: var(--warning-text);
+  opacity: 0.9;
   font-size: 12px;
 }
 
 .warning-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  flex-shrink: 0;
   border: none;
   background: transparent;
-  color: #92400e;
+  color: var(--warning-text);
   cursor: pointer;
-  padding: 2px;
   border-radius: 6px;
 }
 
 .warning-close:hover {
-  background: #fef3c7;
+  background: color-mix(in srgb, var(--warning) 16%, transparent);
 }
 
 .warning-close-icon {

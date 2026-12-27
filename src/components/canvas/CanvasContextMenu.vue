@@ -18,12 +18,17 @@ const menuRef = ref<HTMLUListElement | null>(null);
 const position = ref({ x: props.x, y: props.y });
 
 function onKeyDown(e: KeyboardEvent) {
-  if (e.key === "Escape") emit("close");
+  if (e.isComposing) return;
+  if (e.key === "Escape") {
+    e.preventDefault();
+    e.stopPropagation();
+    emit("close");
+  }
 }
 const onScroll = () => emit("close");
 
 onMounted(async () => {
-  window.addEventListener("keydown", onKeyDown);
+  window.addEventListener("keydown", onKeyDown, true);
   window.addEventListener("wheel", onScroll, { passive: true });
   window.addEventListener("blur", onScroll);
   await nextTick();
@@ -36,7 +41,7 @@ onMounted(async () => {
   };
 });
 onBeforeUnmount(() => {
-  window.removeEventListener("keydown", onKeyDown);
+  window.removeEventListener("keydown", onKeyDown, true);
   window.removeEventListener("wheel", onScroll);
   window.removeEventListener("blur", onScroll);
 });
@@ -62,7 +67,7 @@ onBeforeUnmount(() => {
           @click="!item.disabled && emit('action', item.id)"
         >
           <span>{{ item.label }}</span>
-          <span class="ctx-hint">{{ item.hint }}</span>
+          <span v-if="item.hint" class="ctx-hint">{{ item.hint }}</span>
         </li>
       </template>
     </ul>
@@ -81,13 +86,12 @@ onBeforeUnmount(() => {
   margin: 0;
   padding: 4px;
   list-style: none;
-  background: #fff;
-  border: 1px solid #e4e4e7;
+  background: var(--bg-elevated);
+  border: 1px solid var(--border-default);
   border-radius: 8px;
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.12);
-  font:
-    13px system-ui,
-    sans-serif;
+  box-shadow: 0 10px 28px -6px rgba(9, 9, 11, 0.22);
+  font-family: inherit;
+  font-size: 13px;
 }
 .ctx-item {
   display: flex;
@@ -96,24 +100,29 @@ onBeforeUnmount(() => {
   padding: 6px 10px;
   border-radius: 4px;
   cursor: pointer;
-  color: #18181b;
+  color: var(--text-primary);
 }
 .ctx-item:hover:not(.disabled) {
-  background: #f4f4f5;
+  background: var(--bg-canvas);
 }
 .ctx-item.disabled {
-  color: #a1a1aa;
+  color: var(--text-secondary);
+  opacity: 0.5;
   cursor: default;
 }
 .ctx-item.danger {
-  color: #dc2626;
+  color: var(--danger-text);
+}
+.ctx-item.danger:hover:not(.disabled) {
+  background: var(--danger-soft);
 }
 .ctx-hint {
-  color: #a1a1aa;
+  color: var(--text-secondary);
+  font-size: 12px;
 }
 .ctx-sep {
   height: 1px;
   margin: 4px 0;
-  background: #e4e4e7;
+  background: var(--border-default);
 }
 </style>

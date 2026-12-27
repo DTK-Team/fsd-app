@@ -7,7 +7,6 @@ import {
   Cloud,
   CloudOff,
   Download,
-  History,
   PanelLeft,
   PanelRight,
   Redo2,
@@ -33,12 +32,11 @@ const props = withDefaults(
     leftCollapsed: boolean;
     rightCollapsed: boolean;
     canEdit?: boolean;
-    renamable?: boolean;
     canUndo?: boolean;
     canRedo?: boolean;
+    renamable?: boolean;
     isShared?: boolean;
     isOffline?: boolean;
-    snapshotsOpen?: boolean;
     autoSaveState?: AutoSaveState;
     lastSavedAt?: string | null;
     collaborators?: CollaboratorAvatar[];
@@ -46,12 +44,11 @@ const props = withDefaults(
   {
     dirty: false,
     canEdit: true,
-    renamable: true,
     canUndo: false,
     canRedo: false,
+    renamable: true,
     isShared: false,
     isOffline: false,
-    snapshotsOpen: false,
     autoSaveState: "saved",
     lastSavedAt: null,
     collaborators: () => [],
@@ -66,7 +63,6 @@ const emit = defineEmits<{
   (e: "redo"): void;
   (e: "share"): void;
   (e: "export"): void;
-  (e: "toggle-snapshots"): void;
   (e: "rename", nextTitle: string): void;
 }>();
 
@@ -78,6 +74,8 @@ const offlinePopoverOpen = ref(false);
 const offlineWrapRef = ref<HTMLElement | null>(null);
 const autoSavePopoverOpen = ref(false);
 const autoSaveWrapRef = ref<HTMLElement | null>(null);
+const justSavedPulse = ref(false);
+let savedPulseTimer: ReturnType<typeof setTimeout> | null = null;
 let cancelRenameRequested = false;
 let pendingEnterCommit = false;
 let pendingCommitTimer: ReturnType<typeof setTimeout> | null = null;
@@ -146,9 +144,9 @@ const autoSaveMeta = computed(() => {
       spinning: true,
       showDot: false,
       dotClass: "bg-[var(--accent-primary)]",
-      triggerClass: "text-[var(--accent-primary)] hover:bg-[var(--text-primary)]/[0.06]",
+      triggerClass: "text-[var(--accent-text)] hover:bg-[var(--text-primary)]/[0.06]",
       openTriggerClass: "bg-[var(--text-primary)]/[0.08]",
-      badgeClass: "bg-[var(--accent-soft)] text-[var(--accent-primary)]",
+      badgeClass: "bg-[var(--accent-soft)] text-[var(--accent-text)]",
       title: props.isShared ? "Đang đồng bộ…" : "Đang tự động lưu…",
       description: props.isShared
         ? "Đang ghi thay đổi cục bộ và gửi tới thành viên trong phòng."
@@ -166,9 +164,9 @@ const autoSaveMeta = computed(() => {
       spinning: false,
       showDot: false,
       dotClass: "bg-[var(--danger)]",
-      triggerClass: "text-[var(--danger)] hover:bg-[var(--text-primary)]/[0.06]",
+      triggerClass: "text-[var(--danger-text)] hover:bg-[var(--text-primary)]/[0.06]",
       openTriggerClass: "bg-[var(--text-primary)]/[0.08]",
-      badgeClass: "bg-[var(--danger-soft)] text-[var(--danger)]",
+      badgeClass: "bg-[var(--danger-soft)] text-[var(--danger-text)]",
       title: "Lưu tự động gặp lỗi",
       description: "Không thể tự động lưu. Thử nhấn Ctrl/Cmd+S hoặc kiểm tra quyền ghi tệp.",
       modeLabel: "Cần kiểm tra",
@@ -182,9 +180,9 @@ const autoSaveMeta = computed(() => {
       spinning: false,
       showDot: false,
       dotClass: "bg-[var(--warning)]",
-      triggerClass: "text-[var(--warning)] hover:bg-[var(--text-primary)]/[0.06]",
+      triggerClass: "text-[var(--warning-text)] hover:bg-[var(--text-primary)]/[0.06]",
       openTriggerClass: "bg-[var(--text-primary)]/[0.08]",
-      badgeClass: "bg-[var(--warning-soft)] text-[var(--warning)]",
+      badgeClass: "bg-[var(--warning-soft)] text-[var(--warning-text)]",
       title: "Đã lưu cục bộ",
       description:
         "Chưa có kết nối mạng. Thay đổi vẫn được lưu an toàn và sẽ tự đồng bộ khi có mạng lại.",
@@ -216,9 +214,9 @@ const autoSaveMeta = computed(() => {
     showDot: false,
     dotClass: "bg-[var(--success)]",
     triggerClass:
-      "text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]",
-    openTriggerClass: "bg-[var(--text-primary)]/[0.08] text-[var(--text-primary)]",
-    badgeClass: "bg-[var(--success-soft)] text-[var(--success)]",
+      "text-[var(--success-text)] hover:bg-[var(--success-soft)] hover:text-[var(--success-text)]",
+    openTriggerClass: "bg-[var(--success-soft)] text-[var(--success-text)]",
+    badgeClass: "bg-[var(--success-soft)] text-[var(--success-text)]",
     title: "Đã tự động lưu",
     description: "Mọi thay đổi được tự động lưu an toàn trên máy của bạn.",
     modeLabel: "Tự động lưu · 300 ms",
@@ -226,6 +224,32 @@ const autoSaveMeta = computed(() => {
     ariaLabel: "Đã tự động lưu trên máy",
   };
 });
+
+function clearSavedPulseTimer(): void {
+  if (savedPulseTimer) {
+    clearTimeout(savedPulseTimer);
+    savedPulseTimer = null;
+  }
+}
+
+watch(
+  () => [props.autoSaveState, props.isShared] as const,
+  ([state, shared], [prevState]) => {
+    if (shared || state !== "saved") {
+      clearSavedPulseTimer();
+      justSavedPulse.value = false;
+      return;
+    }
+    if (prevState === "saving") {
+      clearSavedPulseTimer();
+      justSavedPulse.value = true;
+      savedPulseTimer = setTimeout(() => {
+        justSavedPulse.value = false;
+        savedPulseTimer = null;
+      }, 700);
+    }
+  }
+);
 
 const hasFsdSuffix = computed(() => /\.fsd$/i.test(props.title));
 const baseTitle = computed(() =>
@@ -245,6 +269,7 @@ function clearPendingCommitTimer(): void {
 
 onBeforeUnmount(() => {
   clearPendingCommitTimer();
+  clearSavedPulseTimer();
   document.removeEventListener("pointerdown", handlePopoverDocPointerDown);
   document.removeEventListener("keydown", handlePopoverDocKeydown);
 });
@@ -379,36 +404,36 @@ function onSubmitRename(): void {
         <PanelLeft class="h-4 w-4" />
       </button>
 
-      <span class="mx-0.5 h-[18px] w-px shrink-0 bg-[var(--border-default)]" aria-hidden="true" />
+      <div class="mx-1 h-4 w-px bg-[var(--border-default)]" aria-hidden="true" />
 
       <button
         type="button"
-        title="Hoàn tác"
+        title="Hoàn tác (Ctrl/Cmd+Z)"
         aria-label="Hoàn tác"
         :disabled="!canEdit || !canUndo"
         class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
         @click="emit('undo')"
       >
-        <Undo2 class="h-3.5 w-3.5" />
+        <Undo2 class="h-3.5 w-3.5" aria-hidden="true" />
       </button>
 
       <button
         type="button"
-        title="Làm lại"
+        title="Làm lại (Ctrl/Cmd+Shift+Z)"
         aria-label="Làm lại"
         :disabled="!canEdit || !canRedo"
         class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40 disabled:hover:bg-transparent"
         @click="emit('redo')"
       >
-        <Redo2 class="h-3.5 w-3.5" />
+        <Redo2 class="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </div>
 
     <!-- Giữa: tên tệp đang mở (nhấn để sửa trực tiếp) -->
-    <div class="flex min-w-0 flex-1 items-center gap-1.5">
+    <div class="flex min-w-0 flex-1 items-center gap-1">
       <form
         v-if="editingTitle"
-        class="inline-flex min-w-0 max-w-[360px] flex-1 items-center rounded-md border border-[var(--accent-primary)] bg-[var(--bg-surface)] px-2 py-0.5"
+        class="mr-1 inline-flex min-w-0 max-w-[360px] flex-1 items-center rounded-md border border-[var(--accent-primary)] bg-[var(--bg-surface)] px-2 py-0.5"
         @submit.prevent="onSubmitRename"
       >
         <input
@@ -433,12 +458,12 @@ function onSubmitRename(): void {
         type="button"
         :title="`${title} — Nhấn để đổi tên`"
         aria-label="Nhấn để đổi tên tệp"
-        class="max-w-full cursor-text truncate rounded-md px-1.5 py-0.5 text-left text-sm font-semibold transition hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        class="max-w-full cursor-text truncate rounded-md py-0.5 pl-1.5 pr-1 text-left text-sm font-semibold transition hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="startEditingTitle"
       >
         {{ title }}
       </button>
-      <h1 v-else class="truncate px-1.5 py-0.5 text-sm font-semibold" :title="title">
+      <h1 v-else class="truncate py-0.5 pl-1.5 pr-1 text-sm font-semibold" :title="title">
         {{ title }}
       </h1>
       <span
@@ -455,18 +480,27 @@ function onSubmitRename(): void {
           :aria-expanded="autoSavePopoverOpen"
           aria-controls="autosave-status-popover"
           :aria-label="autoSaveMeta.ariaLabel"
-          class="relative inline-flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-md transition duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+          class="relative inline-flex h-[28px] w-[28px] cursor-pointer items-center justify-center rounded-md transition-[background-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
           :class="[
             autoSaveMeta.triggerClass,
             autoSavePopoverOpen ? autoSaveMeta.openTriggerClass : '',
           ]"
           @click="toggleAutoSavePopover"
         >
+          <span
+            v-if="justSavedPulse"
+            class="fsd-autosave-ring pointer-events-none absolute inset-0 rounded-md motion-reduce:hidden"
+            aria-hidden="true"
+          />
           <component
             :is="autoSaveMeta.icon"
-            class="h-4 w-4"
+            :key="`${autoSaveState}-${isShared}-${isOffline}`"
+            class="relative h-4 w-4"
             :stroke-width="1.75"
-            :class="autoSaveMeta.spinning ? 'animate-spin motion-reduce:animate-none' : ''"
+            :class="[
+              autoSaveMeta.spinning ? 'animate-spin motion-reduce:animate-none' : '',
+              justSavedPulse ? 'fsd-autosave-pop motion-reduce:animate-none' : '',
+            ]"
             aria-hidden="true"
           />
           <span
@@ -568,7 +602,7 @@ function onSubmitRename(): void {
           :aria-expanded="offlinePopoverOpen"
           aria-haspopup="true"
           aria-label="Đang offline — xem chi tiết"
-          class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--warning)] transition hover:bg-[var(--text-primary)]/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--warning)]"
+          class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md text-[var(--warning-text)] transition hover:bg-[var(--text-primary)]/[0.06] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--warning)]"
           :class="offlinePopoverOpen ? 'bg-[var(--text-primary)]/[0.08]' : ''"
           @click="toggleOfflinePopover"
         >
@@ -586,7 +620,7 @@ function onSubmitRename(): void {
         >
           <div class="flex items-start gap-2.5">
             <span
-              class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--warning-soft)] text-[var(--warning)]"
+              class="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--warning-soft)] text-[var(--warning-text)]"
             >
               <WifiOff class="h-3.5 w-3.5" aria-hidden="true" />
             </span>
@@ -601,22 +635,6 @@ function onSubmitRename(): void {
           </div>
         </div>
       </div>
-
-      <button
-        type="button"
-        title="Lịch sử phiên bản (Snapshot)"
-        aria-label="Lịch sử phiên bản (Snapshot)"
-        :aria-expanded="snapshotsOpen"
-        class="inline-flex h-[30px] w-[30px] cursor-pointer items-center justify-center rounded-md transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
-        :class="
-          snapshotsOpen
-            ? 'bg-[var(--accent-soft)] text-[var(--accent-primary)]'
-            : 'text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]'
-        "
-        @click="emit('toggle-snapshots')"
-      >
-        <History class="h-4 w-4" aria-hidden="true" />
-      </button>
 
       <button
         type="button"
@@ -647,7 +665,8 @@ function onSubmitRename(): void {
 
       <button
         type="button"
-        title="Xuất PDF / .fsd"
+        title="Xuất PNG / PDF (sắp ra mắt)"
+        aria-label="Xuất PNG / PDF (sắp ra mắt)"
         class="inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-md px-2.5 text-xs font-medium text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="emit('export')"
       >
@@ -668,3 +687,41 @@ function onSubmitRename(): void {
     </div>
   </header>
 </template>
+
+<style scoped>
+.fsd-autosave-pop {
+  animation: fsd-autosave-pop 380ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.fsd-autosave-ring {
+  background-color: var(--success-soft);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--success) 35%, transparent);
+  animation: fsd-autosave-ring 680ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+@keyframes fsd-autosave-pop {
+  0% {
+    opacity: 0.6;
+    transform: scale(0.76);
+  }
+  55% {
+    opacity: 1;
+    transform: scale(1.12);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes fsd-autosave-ring {
+  0% {
+    opacity: 0.9;
+    transform: scale(0.85);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(1.22);
+  }
+}
+</style>

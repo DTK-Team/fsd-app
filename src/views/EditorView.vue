@@ -33,11 +33,11 @@ import AppTopbar, {
 } from "../components/layout/AppTopbar.vue";
 import LeftSidebar from "../components/layout/LeftSidebar.vue";
 import LayersPanel from "../components/layout/LayersPanel.vue";
-import RightSidebar from "../components/layout/RightSidebar.vue";
+import RightSidebar, { type SidebarTab } from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
+import SnapshotsPanel from "../components/inspector/SnapshotsPanel.vue";
 import ShareBoardModal from "../components/dialogs/ShareBoardModal.vue";
 import MergeDiffModal from "../components/dialogs/MergeDiffModal.vue";
-import SnapshotsDrawer from "../components/dialogs/SnapshotsDrawer.vue";
 
 const props = defineProps<{
   adapter: BackendAdapter;
@@ -67,7 +67,7 @@ const rightCollapsed = ref(false);
 const canEdit = ref(true);
 const exportingArchive = ref(false);
 const selectedIds = ref<string[]>([]);
-const PEER_COLORS = ["#10b981", "#7c3aed", "#d97706", "#2563eb", "#db2777", "#0891b2"] as const;
+const PEER_COLORS = ["#047857", "#7c3aed", "#b45309", "#2563eb", "#db2777", "#0e7490"] as const;
 
 function peerColor(peerId: string): string {
   if (peerId === "local") return "#18181b";
@@ -104,6 +104,8 @@ let unsubscribeEphemeral: (() => void) | null = null;
 let unsubscribeRoomState: (() => void) | null = null;
 let unsubscribeFsdSync: (() => void) | null = null;
 let fsdSyncBindToken = 0;
+let unsubscribeSnapshots: (() => void) | null = null;
+let snapshotsBindToken = 0;
 let lastCursorSentAt = 0;
 let lastCursorSentX = -1;
 let lastCursorSentY = -1;
@@ -306,7 +308,9 @@ const trackedAdapter = computed<BackendAdapter>(() => {
           autoSaveState.value = "saving";
           try {
             const snapshot = await target.dispatchCommand(boardId, command);
-            scheduleAutoSnapshot(boardId);
+            if (boardId === activeBoardId.value) {
+              void refreshUndoRedoState(boardId);
+            }
             inFlightAutoSaveCount = Math.max(0, inFlightAutoSaveCount - 1);
             if (inFlightAutoSaveCount === 0) {
               const settleMs = roomIsShared.value ? 600 : 450;
@@ -641,10 +645,9 @@ async function handleCreateInvite(displayName: string): Promise<void> {
       ?.writeText(joinCode)
       .then(() => true)
       .catch(() => false);
-    notify.success(
-      copied ? "Đã tạo và sao chép liên kết phòng" : "Đã tạo liên kết phòng",
-      { id: "room-invite" }
-    );
+    notify.success(copied ? "Đã tạo và sao chép liên kết phòng" : "Đã tạo liên kết phòng", {
+      id: "room-invite",
+    });
     emit("board-shared", {
       boardId,
       joinCode,
@@ -1097,10 +1100,9 @@ async function bindMergeConflicts(boardId: string): Promise<void> {
             const actor = event.resolverName?.trim();
             const countText =
               event.resolvedCount > 0 ? `${event.resolvedCount} xung đột` : "xung đột";
-            notify.info(
-              actor ? `${actor} đã hợp nhất ${countText}` : `Đã hợp nhất ${countText}`,
-              { id: "merge-conflict-resolved" }
-            );
+            notify.info(actor ? `${actor} đã hợp nhất ${countText}` : `Đã hợp nhất ${countText}`, {
+              id: "merge-conflict-resolved",
+            });
           }
         }
       );
@@ -1178,6 +1180,7 @@ watch(activeBoardId, (nextId) => {
   void bindEphemeralCursors(nextId);
   void bindFsdSync(nextId);
   void bindMergeConflicts(nextId);
+  void bindSnapshotsSync(nextId);
 });
 
 watch(
@@ -1204,24 +1207,102 @@ onMounted(() => {
   void bindEphemeralCursors(activeBoardId.value);
   void bindFsdSync(activeBoardId.value);
   void bindMergeConflicts(activeBoardId.value);
+  void bindSnapshotsSync(activeBoardId.value);
   void bindStorageWarnings();
+  void loadSnapshots(activeBoardId.value);
+  void refreshUndoRedoState(activeBoardId.value);
 });
 
-const AUTO_SNAPSHOT_IDLE_MS = 5500;
-const showSnapshotsDrawer = ref(false);
+const canUndo = ref(false);
+const canRedo = ref(false);
+let undoRedoBusy = false;
+let undoRedoLoadToken = 0;
+
+async function refreshUndoRedoState(boardId: string): Promise<void> {
+  const token = ++undoRedoLoadToken;
+  if (!props.adapter.getUndoRedoState) {
+    canUndo.value = false;
+    canRedo.value = false;
+    return;
+  }
+  try {
+    const state = await props.adapter.getUndoRedoState(boardId);
+    if (token !== undoRedoLoadToken || activeBoardId.value !== boardId) return;
+    canUndo.value = state.canUndo;
+    canRedo.value = state.canRedo;
+  } catch (err: unknown) {
+    console.warn("Không thể tải trạng thái Undo/Redo:", err);
+  }
+}
+
+async function runUndoOrRedo(direction: "undo" | "redo"): Promise<void> {
+  if (!effectiveCanEdit.value || undoRedoBusy) return;
+  if (direction === "undo" && !canUndo.value) return;
+  if (direction === "redo" && !canRedo.value) return;
+  const boardId = activeBoardId.value;
+  const invoke = direction === "undo" ? props.adapter.undoBoard : props.adapter.redoBoard;
+  if (!invoke) return;
+  undoRedoBusy = true;
+  try {
+    const res = await invoke.call(props.adapter, boardId);
+    if (activeBoardId.value === boardId) {
+      canUndo.value = res.canUndo;
+      canRedo.value = res.canRedo;
+      if (res.applied) {
+        autoSaveState.value = "saved";
+        lastSavedAt.value = formatSavedTime();
+      }
+    }
+  } catch (err: unknown) {
+    notify.error(
+      formatFsdErrorMessage(
+        err,
+        direction === "undo" ? "Không thể hoàn tác thao tác." : "Không thể làm lại thao tác."
+      ),
+      { id: `history-${direction}-err` }
+    );
+  } finally {
+    undoRedoBusy = false;
+  }
+}
+
+function handleUndo(): void {
+  void runUndoOrRedo("undo");
+}
+
+function handleRedo(): void {
+  void runUndoOrRedo("redo");
+}
+
+const rightSidebarTab = ref<SidebarTab>("properties");
 const snapshotsList = ref<SnapshotSummary[]>([]);
 const snapshotsLoading = ref(false);
 const snapshotsCreating = ref(false);
 const snapshotsRestoringId = ref<string | null>(null);
 const snapshotsDeletingId = ref<string | null>(null);
 const snapshotsError = ref<string | null>(null);
-let autoSnapshotTimer: ReturnType<typeof setTimeout> | null = null;
 let snapshotsLoadToken = 0;
 
-function clearAutoSnapshotTimer(): void {
-  if (autoSnapshotTimer) {
-    clearTimeout(autoSnapshotTimer);
-    autoSnapshotTimer = null;
+async function bindSnapshotsSync(boardId: string): Promise<void> {
+  const token = ++snapshotsBindToken;
+  unsubscribeSnapshots?.();
+  unsubscribeSnapshots = null;
+  if (!props.adapter.subscribeSnapshots) return;
+  try {
+    const unsub = await props.adapter.subscribeSnapshots(boardId, (items) => {
+      if (token !== snapshotsBindToken || activeBoardId.value !== boardId) return;
+      snapshotsLoadToken += 1;
+      snapshotsList.value = items;
+      snapshotsLoading.value = false;
+      snapshotsError.value = null;
+    });
+    if (token !== snapshotsBindToken) {
+      unsub();
+      return;
+    }
+    unsubscribeSnapshots = unsub;
+  } catch (err: unknown) {
+    console.warn("Không thể đăng ký listener đồng bộ snapshot:", err);
   }
 }
 
@@ -1249,30 +1330,6 @@ async function loadSnapshots(boardId = activeBoardId.value): Promise<void> {
   }
 }
 
-function scheduleAutoSnapshot(boardId: string): void {
-  if (!props.adapter.createSnapshot || !effectiveCanEdit.value) return;
-  clearAutoSnapshotTimer();
-  autoSnapshotTimer = setTimeout(async () => {
-    autoSnapshotTimer = null;
-    if (!effectiveCanEdit.value || activeBoardId.value !== boardId) return;
-    try {
-      const created = await props.adapter.createSnapshot?.(boardId, null, true);
-      if (created && showSnapshotsDrawer.value && activeBoardId.value === boardId) {
-        await loadSnapshots(boardId);
-      }
-    } catch {
-      // Auto-snapshot chạy nền, không làm gián đoạn thao tác vẽ nếu thất bại tạm thời.
-    }
-  }, AUTO_SNAPSHOT_IDLE_MS);
-}
-
-function handleToggleSnapshots(): void {
-  showSnapshotsDrawer.value = !showSnapshotsDrawer.value;
-  if (showSnapshotsDrawer.value) {
-    void loadSnapshots(activeBoardId.value);
-  }
-}
-
 async function handleCreateSnapshot(label: string | null): Promise<void> {
   if (!props.adapter.createSnapshot || !canEdit.value || snapshotsCreating.value) return;
   snapshotsCreating.value = true;
@@ -1294,11 +1351,11 @@ async function handleRestoreSnapshot(snapshotId: string): Promise<void> {
   if (!props.adapter.restoreSnapshot || !canEdit.value || snapshotsRestoringId.value) return;
   snapshotsRestoringId.value = snapshotId;
   snapshotsError.value = null;
-  clearAutoSnapshotTimer();
   try {
     await props.adapter.restoreSnapshot(activeBoardId.value, snapshotId);
     await loadSnapshots(activeBoardId.value);
-    notify.success("Đã khôi phục bản snapshot", { id: "snapshot-restore" });
+    void refreshUndoRedoState(activeBoardId.value);
+    notify.success("Đã khôi phục phiên bản thành công!", { id: "snapshot-restore" });
   } catch (err: unknown) {
     snapshotsError.value = formatFsdErrorMessage(err, "Không thể khôi phục bản snapshot.");
   } finally {
@@ -1322,16 +1379,24 @@ async function handleDeleteSnapshot(snapshotId: string): Promise<void> {
 }
 
 watch(activeBoardId, (nextId) => {
-  clearAutoSnapshotTimer();
-  if (showSnapshotsDrawer.value) {
-    void loadSnapshots(nextId);
+  canUndo.value = false;
+  canRedo.value = false;
+  void loadSnapshots(nextId);
+  void refreshUndoRedoState(nextId);
+});
+
+watch(rightSidebarTab, (tab) => {
+  if (tab === "history" && !rightCollapsed.value) {
+    void loadSnapshots(activeBoardId.value);
   }
 });
 
 onBeforeUnmount(() => {
   fsdSyncBindToken += 1;
   conflictsBindToken += 1;
+  snapshotsBindToken += 1;
   snapshotsLoadToken += 1;
+  undoRedoLoadToken += 1;
   void props.adapter.setRoomActive?.(props.board.id, false).catch(() => undefined);
   window.removeEventListener("keydown", onKeyDown);
   window.removeEventListener("resize", invalidateViewportRect);
@@ -1345,7 +1410,6 @@ onBeforeUnmount(() => {
     offlineGraceTimer = null;
   }
   clearAutoSaveSettleTimer();
-  clearAutoSnapshotTimer();
   unsubscribeEphemeral?.();
   unsubscribeEphemeral = null;
   unsubscribeRoomState?.();
@@ -1356,11 +1420,13 @@ onBeforeUnmount(() => {
   unsubscribeConflicts = null;
   unsubscribeConflictsResolved?.();
   unsubscribeConflictsResolved = null;
+  unsubscribeSnapshots?.();
+  unsubscribeSnapshots = null;
   unsubscribeWarnings?.();
   unsubscribeWarnings = null;
 });
 
-defineExpose({ save: handleSave, saveAs: handleSaveAs });
+defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
 </script>
 
 <template>
@@ -1371,42 +1437,44 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       :left-collapsed="leftCollapsed"
       :right-collapsed="rightCollapsed"
       :can-edit="effectiveCanEdit"
+      :can-undo="canUndo"
+      :can-redo="canRedo"
       :renamable="effectiveCanEdit"
       :is-shared="roomIsShared"
       :is-offline="isOfflineShared"
-      :snapshots-open="showSnapshotsDrawer"
       :auto-save-state="autoSaveState"
       :last-saved-at="lastSavedAt"
       :collaborators="collaborators"
       @go-home="emit('go-home')"
       @toggle-left="leftCollapsed = !leftCollapsed"
       @toggle-right="rightCollapsed = !rightCollapsed"
+      @undo="handleUndo"
+      @redo="handleRedo"
       @share="handleShare"
       @export="handleExport"
-      @toggle-snapshots="handleToggleSnapshots"
       @rename="handleRenameBoard"
     />
 
     <div
       v-for="warning in boardWarnings"
       :key="`${warning.boardId}:${warning.kind}`"
-      class="flex items-center justify-between gap-2 border-b border-amber-200 bg-amber-50/90 px-4 py-1.5 text-xs text-amber-900"
+      class="flex items-center justify-between gap-2 border-b border-[color-mix(in_srgb,var(--warning)_30%,transparent)] bg-[var(--warning-soft)] px-4 py-1.5 text-xs text-[var(--warning-text)]"
       role="status"
     >
       <div class="flex min-w-0 items-center gap-2">
-        <AlertTriangle class="h-3.5 w-3.5 shrink-0 text-amber-700" />
+        <AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
         <span class="truncate">{{ warning.message }}</span>
-        <span v-if="warning.detail" class="hidden truncate text-[11px] text-amber-700 sm:inline">
+        <span v-if="warning.detail" class="hidden truncate text-[11px] opacity-90 sm:inline">
           ({{ warning.detail }})
         </span>
       </div>
       <button
         type="button"
-        class="rounded p-0.5 text-amber-800 hover:bg-amber-100"
+        class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--warning-text)] transition hover:bg-[color-mix(in_srgb,var(--warning)_16%,transparent)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--warning)]"
         aria-label="Đóng cảnh báo"
         @click="handleDismissBoardWarning(warning)"
       >
-        <X class="h-3.5 w-3.5" />
+        <X class="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </div>
 
@@ -1431,6 +1499,8 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
             :view-key="sheetKey"
             :can-edit="effectiveCanEdit"
             @selection-change="selectedIds = $event"
+            @undo="handleUndo"
+            @redo="handleRedo"
           />
           <div
             v-if="roomIsShared && visibleRemoteCursors.length > 0"
@@ -1478,6 +1548,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       </main>
 
       <RightSidebar
+        v-model:active-tab="rightSidebarTab"
         :board="{ ...board, id: activeBoardId, title: activeBoardTitle.replace(/\.fsd$/i, '') }"
         :collapsed="rightCollapsed"
         :selected-count="selectedIds.length"
@@ -1494,6 +1565,40 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
             @select="canvas.selectLayer"
             @set-flags="canvas.setLayerFlags"
             @move="canvas.moveLayer"
+          />
+        </template>
+        <template #snapshots-compact>
+          <SnapshotsPanel
+            compact
+            :snapshots="snapshotsList"
+            :can-edit="effectiveCanEdit"
+            :is-shared="roomIsShared"
+            :loading="snapshotsLoading"
+            :creating="snapshotsCreating"
+            :restoring-id="snapshotsRestoringId"
+            :deleting-id="snapshotsDeletingId"
+            :error="snapshotsError"
+            @create="handleCreateSnapshot"
+            @restore="handleRestoreSnapshot"
+            @delete="handleDeleteSnapshot"
+            @clear-error="snapshotsError = null"
+            @view-all="rightSidebarTab = 'history'"
+          />
+        </template>
+        <template #history>
+          <SnapshotsPanel
+            :snapshots="snapshotsList"
+            :can-edit="effectiveCanEdit"
+            :is-shared="roomIsShared"
+            :loading="snapshotsLoading"
+            :creating="snapshotsCreating"
+            :restoring-id="snapshotsRestoringId"
+            :deleting-id="snapshotsDeletingId"
+            :error="snapshotsError"
+            @create="handleCreateSnapshot"
+            @restore="handleRestoreSnapshot"
+            @delete="handleDeleteSnapshot"
+            @clear-error="snapshotsError = null"
           />
         </template>
         <PropertiesPanel
@@ -1537,23 +1642,6 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs });
       :online-editors="onlineConflictEditors"
       @resolve="handleResolveConflicts"
       @auto-merge-all="handleAutoMergeAllConflicts"
-    />
-
-    <SnapshotsDrawer
-      :open="showSnapshotsDrawer"
-      :snapshots="snapshotsList"
-      :can-edit="effectiveCanEdit"
-      :is-shared="roomIsShared"
-      :loading="snapshotsLoading"
-      :creating="snapshotsCreating"
-      :restoring-id="snapshotsRestoringId"
-      :deleting-id="snapshotsDeletingId"
-      :error="snapshotsError"
-      @close="showSnapshotsDrawer = false"
-      @create="handleCreateSnapshot"
-      @restore="handleRestoreSnapshot"
-      @delete="handleDeleteSnapshot"
-      @clear-error="snapshotsError = null"
     />
   </div>
 </template>

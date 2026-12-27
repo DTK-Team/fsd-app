@@ -10,7 +10,7 @@ mod commands;
 pub use commands::fsd::{
     dismiss_storage_warning, export_fsd_archive, get_linked_fsd_path, get_storage_warnings,
     open_fsd_archive, pick_open_fsd_path, pick_save_fsd_path, AppState, FsdBundle, FsdSyncEvent,
-    StoredBoardRecord,
+    StoredBoardRecord, UndoRedoResult, UndoRedoState,
 };
 pub use commands::p2p::{
     close_p2p_room, create_p2p_invite, get_merge_conflicts, get_p2p_room_state, join_p2p_room,
@@ -176,6 +176,73 @@ async fn dispatch_command(
 }
 
 #[tauri::command]
+async fn get_undo_redo_state(
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+) -> Result<UndoRedoState, String> {
+    state.get_undo_redo_state_async(&board_id).await
+}
+
+async fn apply_undo_or_redo_command(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    board_id: String,
+    is_redo: bool,
+) -> Result<UndoRedoResult, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
+    let (result, delta, persist_args) = if is_redo {
+        state.redo_board_async(&board_id).await?
+    } else {
+        state.undo_board_async(&board_id).await?
+    };
+    if let Some((board_dir, meta, document, doc)) = persist_args {
+        let has_delta =
+            !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
+        if has_delta {
+            let _ = app.emit(&format!("fsd://board/{board_id}/delta"), &delta);
+        }
+        state.schedule_persist(board_id.clone(), board_dir, meta, document, doc);
+        state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
+        if has_delta {
+            if let Some(room_state) = app.try_state::<P2pRoomState>() {
+                let room_state = room_state.inner().clone();
+                let app_state = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    commands::p2p::broadcast_board_delta_and_ack(
+                        room_state,
+                        Some(app_state),
+                        board_id,
+                        delta,
+                    )
+                    .await;
+                });
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+async fn undo_board(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+) -> Result<UndoRedoResult, String> {
+    apply_undo_or_redo_command(&app, state.inner(), board_id, false).await
+}
+
+#[tauri::command]
+async fn redo_board(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+) -> Result<UndoRedoResult, String> {
+    apply_undo_or_redo_command(&app, state.inner(), board_id, true).await
+}
+
+#[tauri::command]
 async fn list_snapshots(
     state: tauri::State<'_, AppState>,
     board_id: String,
@@ -194,12 +261,27 @@ async fn create_snapshot(
     if let Some(room_state) = app.try_state::<P2pRoomState>() {
         room_state.ensure_can_edit(&board_id).await?;
     }
-    let (summary, persist_args) = state
+    let (summary, room_record, pruned_ids, persist_args) = state
         .create_snapshot_async(&board_id, label, is_auto.unwrap_or(false))
         .await?;
     if let Some((board_dir, meta, document, doc)) = persist_args {
         state.schedule_persist(board_id.clone(), board_dir, meta, document, doc);
-        state.schedule_sync_linked_fsd(board_id, Some(app));
+        state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
+    }
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        let upserted: Vec<_> = room_record.into_iter().collect();
+        if !upserted.is_empty() || !pruned_ids.is_empty() {
+            let committed = commands::p2p::broadcast_snapshot_changes(
+                room_state.inner().clone(),
+                board_id.clone(),
+                upserted,
+                pruned_ids,
+            )
+            .await;
+            if !committed {
+                state.mark_board_dirty_offline(&board_id, true).await;
+            }
+        }
     }
     Ok(summary)
 }
@@ -214,7 +296,7 @@ async fn restore_snapshot(
     if let Some(room_state) = app.try_state::<P2pRoomState>() {
         room_state.ensure_can_edit(&board_id).await?;
     }
-    let (snapshot, delta, persist_args) = state
+    let (snapshot, delta, backup_room_record, persist_args) = state
         .restore_snapshot_async(&board_id, &snapshot_id)
         .await?;
     if let Some((board_dir, meta, document, doc)) = persist_args {
@@ -223,16 +305,25 @@ async fn restore_snapshot(
         state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
         if let Some(room_state) = app.try_state::<P2pRoomState>() {
             let room_state = room_state.inner().clone();
-            let app_state = state.inner().clone();
-            tauri::async_runtime::spawn(async move {
-                commands::p2p::broadcast_board_delta_and_ack(
-                    room_state,
-                    Some(app_state),
-                    board_id,
-                    delta,
+            // Commit mốc dự phòng trước khi broadcast_board_delta_and_ack gỡ cờ dirty_offline.
+            let backup_committed = if let Some(backup) = backup_room_record {
+                commands::p2p::broadcast_snapshot_changes(
+                    room_state.clone(),
+                    board_id.clone(),
+                    vec![backup],
+                    Vec::new(),
                 )
+                .await
+            } else {
+                true
+            };
+            let ack_state = if backup_committed {
+                Some(state.inner().clone())
+            } else {
+                None
+            };
+            commands::p2p::broadcast_board_delta_and_ack(room_state, ack_state, board_id, delta)
                 .await;
-            });
         }
     }
     Ok(snapshot)
@@ -253,7 +344,19 @@ async fn delete_snapshot(
         .await?
     {
         state.schedule_persist(board_id.clone(), board_dir, meta, document, doc);
-        state.schedule_sync_linked_fsd(board_id, Some(app));
+        state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
+        if let Some(room_state) = app.try_state::<P2pRoomState>() {
+            let committed = commands::p2p::broadcast_snapshot_changes(
+                room_state.inner().clone(),
+                board_id.clone(),
+                Vec::new(),
+                vec![snapshot_id],
+            )
+            .await;
+            if !committed {
+                state.mark_board_dirty_offline(&board_id, true).await;
+            }
+        }
     }
     Ok(())
 }
@@ -489,6 +592,9 @@ pub fn run() {
             rename_board,
             delete_board,
             dispatch_command,
+            get_undo_redo_state,
+            undo_board,
+            redo_board,
             list_snapshots,
             create_snapshot,
             restore_snapshot,

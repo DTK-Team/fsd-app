@@ -5,7 +5,7 @@ pub mod merge_conflict;
 mod protocol;
 mod types;
 
-pub use core::{FSDCore, RoomDocumentState, RoomTabState};
+pub use core::{FSDCore, RoomDocumentState, RoomSnapshotRecord, RoomTabState};
 pub use merge_conflict::{
     CONFLICT_RESOLUTIONS_MAP, ConflictAnalysis, ConflictKind, ConflictResolution,
     ConflictResolutionEntry, ConflictResolutionStamp, NodeConflict, analyze_incoming_conflicts,

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Plus } from "lucide-vue-next";
 import type { BackendAdapter } from "../../adapters/backendAdapter";
 import { useSheets } from "../../composables/useSheets";
@@ -91,6 +91,7 @@ function onRenameKey(e: KeyboardEvent) {
 // ---------- Menu chuột phải và xóa ----------
 const menu = ref<{ x: number; y: number; sheet: Sheet } | null>(null);
 const deleting = ref<Sheet | null>(null);
+const cancelDeleteBtnRef = ref<HTMLButtonElement | null>(null);
 const menuItems = computed<MenuItem[]>(() => [
   { id: "rename", label: "Đổi tên", disabled: !props.canEdit },
   {
@@ -101,6 +102,27 @@ const menuItems = computed<MenuItem[]>(() => [
     disabled: !props.canEdit || sheets.value.length === 1,
   },
 ]);
+
+function onDeleteKeydown(e: KeyboardEvent) {
+  if (e.key !== "Escape") return;
+  e.preventDefault();
+  e.stopPropagation();
+  deleting.value = null;
+}
+
+watch(deleting, async (next) => {
+  if (next) {
+    window.addEventListener("keydown", onDeleteKeydown, true);
+    await nextTick();
+    cancelDeleteBtnRef.value?.focus();
+  } else {
+    window.removeEventListener("keydown", onDeleteKeydown, true);
+  }
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onDeleteKeydown, true);
+});
 
 function onMenuAction(id: string) {
   const sheet = menu.value?.sheet;
@@ -239,26 +261,28 @@ function onWheel(e: WheelEvent) {
       aria-modal="true"
       aria-labelledby="delete-sheet-title"
       @click.self="deleting = null"
-      @keydown.esc.stop="deleting = null"
     >
       <div
         class="w-full max-w-sm rounded-xl border border-[var(--border-default)] bg-[var(--bg-app)] p-5 shadow-lg"
       >
-        <h3 id="delete-sheet-title" class="text-base font-semibold">Xóa "{{ deleting.title }}"?</h3>
+        <h3 id="delete-sheet-title" class="break-words text-base font-semibold">
+          Xóa "{{ deleting.title }}"?
+        </h3>
         <p class="mt-1 text-xs text-[var(--text-secondary)]">
           Mọi khối trong sheet này sẽ bị xóa và không hoàn tác được.
         </p>
         <div class="mt-4 flex justify-end gap-2">
           <button
+            ref="cancelDeleteBtnRef"
             type="button"
-            class="cursor-pointer rounded-md border border-[var(--border-default)] px-3 py-1.5 text-sm"
+            class="cursor-pointer rounded-md border border-[var(--border-default)] px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
             @click="deleting = null"
           >
             Hủy
           </button>
           <button
             type="button"
-            class="cursor-pointer rounded-md bg-[var(--danger)] px-3 py-1.5 text-sm font-medium text-white"
+            class="cursor-pointer rounded-md bg-[var(--danger-solid)] px-3 py-1.5 text-sm font-medium text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger)] focus-visible:ring-offset-1"
             @click="confirmDelete"
           >
             Xóa sheet

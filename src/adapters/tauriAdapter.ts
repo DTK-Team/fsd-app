@@ -22,6 +22,8 @@ import type {
   RoomShareState,
   RoomTabMeta,
   SnapshotSummary,
+  UndoRedoResult,
+  UndoRedoState,
   Unsubscribe,
 } from "./backendAdapter";
 
@@ -253,6 +255,13 @@ export class TauriAdapter implements BackendAdapter {
     return listenTauriEvent<StorageWarning[]>("fsd://storage-warnings", listener);
   }
 
+  async subscribeSnapshots(
+    boardId: string,
+    listener: (items: SnapshotSummary[]) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<SnapshotSummary[]>(`fsd://board/${boardId}/snapshots`, listener);
+  }
+
   async getMergeConflicts(boardId: string): Promise<NodeConflict[]> {
     return getTauriInvoke()<NodeConflict[]>("get_merge_conflicts", { boardId });
   }
@@ -294,5 +303,17 @@ export class TauriAdapter implements BackendAdapter {
 
   async deleteSnapshot(boardId: string, snapshotId: string): Promise<void> {
     await getTauriInvoke()<void>("delete_snapshot", { boardId, snapshotId });
+  }
+
+  async getUndoRedoState(boardId: string): Promise<UndoRedoState> {
+    return getTauriInvoke()<UndoRedoState>("get_undo_redo_state", { boardId });
+  }
+
+  async undoBoard(boardId: string): Promise<UndoRedoResult> {
+    return getTauriInvoke()<UndoRedoResult>("undo_board", { boardId });
+  }
+
+  async redoBoard(boardId: string): Promise<UndoRedoResult> {
+    return getTauriInvoke()<UndoRedoResult>("redo_board", { boardId });
   }
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { onBeforeUnmount, onMounted, ref } from "vue";
 import {
   Copy,
   Download,
@@ -34,14 +34,6 @@ type OpenMenu = "file" | "settings" | null;
 const openMenu = ref<OpenMenu>(null);
 const isMaximized = ref(false);
 const barRef = ref<HTMLElement | null>(null);
-
-const displayTitle = computed(() => {
-  const clean = props.boardTitle
-    ?.trim()
-    .replace(/\.fsd$/i, "")
-    .trim();
-  return clean || "FSD";
-});
 
 function invokeWindowCommand<T = unknown>(command: string): Promise<T | undefined> {
   const invoke = (
@@ -302,32 +294,6 @@ onBeforeUnmount(() => {
         >
           <button
             type="button"
-            role="menuitemcheckbox"
-            :aria-checked="isDark"
-            class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)]"
-            @click="toggleTheme"
-          >
-            <span class="inline-flex items-center gap-2">
-              <Sun v-if="isDark" class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-              <Moon v-else class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-              <span>Giao diện tối</span>
-            </span>
-            <span
-              class="relative inline-flex h-4 w-7 shrink-0 items-center rounded-full transition-colors"
-              :class="isDark ? 'bg-[var(--accent-primary)]' : 'bg-[var(--border-strong)]'"
-              aria-hidden="true"
-            >
-              <span
-                class="inline-block h-3 w-3 transform rounded-full bg-white shadow-xs transition-transform"
-                :class="isDark ? 'translate-x-3.5' : 'translate-x-0.5'"
-              />
-            </span>
-          </button>
-
-          <div class="my-1 border-t border-[var(--border-default)]/70" />
-
-          <button
-            type="button"
             role="menuitem"
             class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)]"
             @click="trigger('shortcuts')"
@@ -349,19 +315,12 @@ onBeforeUnmount(() => {
       />
     </div>
 
-    <!-- Center: quiet document / workspace title (drag target) -->
+    <!-- Center: empty drag handle (board title lives in AppTopbar) -->
     <div
-      class="flex h-full max-w-[38vw] min-w-0 items-center justify-center px-3"
+      class="h-full min-w-0 px-3"
       @mousedown="handleDragStart"
       @dblclick="handleToggleMaximize"
-    >
-      <span
-        v-if="hasActiveBoard"
-        class="truncate text-[12px] font-medium text-[var(--text-secondary)]"
-      >
-        {{ displayTitle }}
-      </span>
-    </div>
+    />
 
     <!-- Right: drag filler + quick theme toggle + Windows 11 caption controls -->
     <div class="flex h-full min-w-0 items-center justify-end">

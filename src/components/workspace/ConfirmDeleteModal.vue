@@ -62,7 +62,7 @@ watch(
           <div class="p-5">
             <div class="flex items-start gap-3">
               <div
-                class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-[var(--danger)]/20 bg-[var(--danger-soft)] text-[var(--danger)]"
+                class="flex h-9 w-9 shrink-0 items-center justify-center rounded-[10px] border border-[var(--danger)]/20 bg-[var(--danger-soft)] text-[var(--danger-text)]"
                 aria-hidden="true"
               >
                 <Trash2 class="h-[17px] w-[17px]" stroke-width="1.85" />
@@ -138,7 +138,7 @@ watch(
             <button
               type="button"
               :disabled="deleting"
-              class="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[var(--danger)] px-3.5 text-[12.5px] font-semibold text-white shadow-[0_1px_2px_rgba(220,38,38,0.28)] transition hover:brightness-[0.94] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-60"
+              class="inline-flex h-8 cursor-pointer items-center justify-center gap-1.5 rounded-lg bg-[var(--danger-solid)] px-3.5 text-[12.5px] font-semibold text-white shadow-[0_1px_2px_rgba(220,38,38,0.28)] transition hover:brightness-[0.94] active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--bg-elevated)] disabled:cursor-not-allowed disabled:opacity-60"
               @click="emit('confirm')"
             >
               <Loader2

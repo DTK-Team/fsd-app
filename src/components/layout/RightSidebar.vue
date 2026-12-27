@@ -1,23 +1,37 @@
 <script setup lang="ts">
-import { ref, type Component } from "vue";
-import { Grid3x3, Layers, SlidersHorizontal } from "lucide-vue-next";
+import { computed, ref, type Component } from "vue";
+import { Grid3x3, History, Layers, SlidersHorizontal } from "lucide-vue-next";
 import type { BoardMeta } from "@drawteam/contract";
 import { formatDateTime } from "../../lib/format";
 
-defineProps<{
+export type SidebarTab = "properties" | "layers" | "history";
+
+const props = defineProps<{
   board: BoardMeta;
   collapsed: boolean;
   selectedCount: number;
   gridVisible: boolean;
+  activeTab?: SidebarTab;
 }>();
 
-const emit = defineEmits<{ (e: "toggle-grid"): void }>();
+const emit = defineEmits<{
+  (e: "toggle-grid"): void;
+  (e: "update:activeTab", tab: SidebarTab): void;
+}>();
 
-type SidebarTab = "properties" | "layers";
-const activeTab = ref<SidebarTab>("properties");
-const TABS: { key: SidebarTab; label: string; icon: Component }[] = [
+const internalTab = ref<SidebarTab>("properties");
+const currentTab = computed<SidebarTab>({
+  get: () => props.activeTab ?? internalTab.value,
+  set: (tab) => {
+    internalTab.value = tab;
+    emit("update:activeTab", tab);
+  },
+});
+
+const TABS: { key: SidebarTab; label: string; title?: string; icon: Component }[] = [
   { key: "properties", label: "Properties", icon: SlidersHorizontal },
   { key: "layers", label: "Layers", icon: Layers },
+  { key: "history", label: "History", title: "Lịch sử phiên bản (Snapshot)", icon: History },
 ];
 </script>
 
@@ -36,26 +50,30 @@ const TABS: { key: SidebarTab; label: string; icon: Component }[] = [
         :key="tab.key"
         type="button"
         role="tab"
-        :aria-selected="activeTab === tab.key"
-        class="inline-flex h-7 cursor-pointer items-center gap-1.5 rounded-md px-2 text-xs transition"
+        :title="tab.title"
+        :aria-selected="currentTab === tab.key"
+        class="inline-flex h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         :class="
-          activeTab === tab.key
+          currentTab === tab.key
             ? 'bg-[var(--bg-canvas)] font-semibold text-[var(--text-primary)]'
-            : 'font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)]'
+            : 'font-medium text-[var(--text-secondary)] hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]'
         "
-        @click="activeTab = tab.key"
+        @click="currentTab = tab.key"
       >
-        <component :is="tab.icon" class="h-3.5 w-3.5" />
-        {{ tab.label }}
+        <component :is="tab.icon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+        <span class="truncate">{{ tab.label }}</span>
       </button>
     </div>
 
-    <div v-if="activeTab === 'layers'" class="min-h-0 flex-1">
+    <div v-if="currentTab === 'layers'" class="min-h-0 flex-1">
       <slot name="layers" />
     </div>
-    <div v-else class="min-h-0 flex-1 overflow-y-auto">
-      <!-- Khi chưa chọn khối nào: thông tin Board + nút gạt Lưới -->
-      <div v-if="selectedCount === 0" class="space-y-4 p-4">
+    <div v-else-if="currentTab === 'history'" class="min-h-0 flex-1">
+      <slot name="history" />
+    </div>
+    <div v-else class="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+      <!-- Khi chưa chọn khối nào: thông tin Board + nút gạt Lưới + Phiên bản gọn -->
+      <div v-if="selectedCount === 0" class="space-y-3.5 p-3.5">
         <div class="space-y-1">
           <p
             class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase"
@@ -68,14 +86,14 @@ const TABS: { key: SidebarTab; label: string; icon: Component }[] = [
           </p>
         </div>
 
-        <div class="border-t border-[var(--border-default)] pt-4">
+        <div class="border-t border-[var(--border-default)] pt-3.5">
           <p
             class="mb-2 text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase"
           >
             Hiển thị Canvas
           </p>
           <div
-            class="flex items-center justify-between rounded-lg border border-[var(--border-default)] bg-[var(--bg-surface)] px-3 py-2"
+            class="flex items-center justify-between rounded-lg bg-[var(--bg-surface)] px-3 py-2"
           >
             <span class="inline-flex items-center gap-2 text-xs font-medium">
               <Grid3x3 class="h-4 w-4 text-[var(--text-secondary)]" />
@@ -95,6 +113,13 @@ const TABS: { key: SidebarTab; label: string; icon: Component }[] = [
               />
             </button>
           </div>
+        </div>
+
+        <div
+          v-if="$slots['snapshots-compact']"
+          class="border-t border-[var(--border-default)] pt-3.5"
+        >
+          <slot name="snapshots-compact" />
         </div>
       </div>
 

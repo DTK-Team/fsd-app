@@ -91,6 +91,10 @@ export interface BackendAdapter {
     listener: (event: MergeConflictsResolvedEvent) => void
   ): Promise<Unsubscribe>;
   subscribeStorageWarnings?(listener: (warnings: StorageWarning[]) => void): Promise<Unsubscribe>;
+  subscribeSnapshots?(
+    boardId: string,
+    listener: (items: SnapshotSummary[]) => void
+  ): Promise<Unsubscribe>;
   getLinkedFsdPath?(boardId: string): Promise<string | null>;
   pickSaveFsdPath?(defaultName: string, boardId?: string): Promise<string | null>;
   pickOpenFsdPath?(): Promise<string | null>;
@@ -122,6 +126,21 @@ export interface BackendAdapter {
   ): Promise<SnapshotSummary | null>;
   restoreSnapshot?(boardId: string, snapshotId: string): Promise<BoardSnapshot>;
   deleteSnapshot?(boardId: string, snapshotId: string): Promise<void>;
+  getUndoRedoState?(boardId: string): Promise<UndoRedoState>;
+  undoBoard?(boardId: string): Promise<UndoRedoResult>;
+  redoBoard?(boardId: string): Promise<UndoRedoResult>;
+}
+
+export interface UndoRedoState {
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
+export interface UndoRedoResult {
+  snapshot: BoardSnapshot;
+  applied: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
 }
 
 export interface SnapshotSummary {

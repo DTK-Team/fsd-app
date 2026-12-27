@@ -21,10 +21,34 @@ import type {
   EphemeralListener,
   RoomShareState,
   SnapshotSummary,
+  UndoRedoResult,
+  UndoRedoState,
   Unsubscribe,
 } from "./backendAdapter";
 
 const DEFAULT_BOARD_ID = "board-starter";
+const MAX_MOCK_UNDO_STEPS = 100;
+
+function cloneNodes(nodes: readonly ShapeNode[]): ShapeNode[] {
+  return nodes.map((node) => ({ ...node, style: { ...node.style } }));
+}
+
+function diffNodes(prev: readonly ShapeNode[], next: readonly ShapeNode[]): BoardDelta {
+  const prevMap = new Map(prev.map((n) => [n.id, n]));
+  const nextIds = new Set(next.map((n) => n.id));
+  const added: ShapeNode[] = [];
+  const updated: ShapeNode[] = [];
+  const removedIds: string[] = [];
+  for (const node of next) {
+    const old = prevMap.get(node.id);
+    if (!old) added.push(node);
+    else if (JSON.stringify(old) !== JSON.stringify(node)) updated.push(node);
+  }
+  for (const old of prev) {
+    if (!nextIds.has(old.id)) removedIds.push(old.id);
+  }
+  return { added, updated, removedIds };
+}
 
 function createStarterSnapshot(): BoardSnapshot {
   const now = new Date().toISOString();
@@ -107,6 +131,8 @@ export class MockAdapter implements BackendAdapter {
   private readonly roomStates = new Map<string, RoomShareState>();
   private readonly roomListeners = new Map<string, Set<(state: RoomShareState) => void>>();
   private readonly snapshotPayloads = new Map<string, { nodes: ShapeNode[]; isAuto: boolean }>();
+  private readonly undoStacks = new Map<string, ShapeNode[][]>();
+  private readonly redoStacks = new Map<string, ShapeNode[][]>();
 
   constructor(initial?: BoardSnapshot | BoardSnapshot[]) {
     if (Array.isArray(initial)) {
@@ -176,14 +202,32 @@ export class MockAdapter implements BackendAdapter {
     return nextMeta;
   }
 
+  private pushUndoState(boardId: string, prevNodes: readonly ShapeNode[]): void {
+    const stack = this.undoStacks.get(boardId) ?? [];
+    stack.push(cloneNodes(prevNodes));
+    if (stack.length > MAX_MOCK_UNDO_STEPS) {
+      stack.shift();
+    }
+    this.undoStacks.set(boardId, stack);
+    this.redoStacks.delete(boardId);
+  }
+
   async deleteBoard(boardId: string): Promise<void> {
     this.snapshots.delete(boardId);
     this.roomStates.delete(boardId);
+    this.undoStacks.delete(boardId);
+    this.redoStacks.delete(boardId);
   }
 
   async dispatchCommand(boardId: string, command: BoardCommand): Promise<BoardSnapshot> {
     const current = await this.openBoard(boardId);
     const nextNodes = applyCommand(current.nodes, command);
+    const delta = diffNodes(current.nodes, nextNodes);
+    const hasChanges =
+      delta.added.length > 0 || delta.updated.length > 0 || delta.removedIds.length > 0;
+    if (hasChanges) {
+      this.pushUndoState(boardId, current.nodes);
+    }
     const updated: BoardSnapshot = {
       ...current,
       meta: {
@@ -193,13 +237,10 @@ export class MockAdapter implements BackendAdapter {
       nodes: nextNodes,
     };
     this.snapshots.set(boardId, updated);
-    const delta: BoardDelta = {
-      added: command.type === "CreateShape" ? [command.node] : [],
-      updated: command.type === "CreateShape" || command.type === "DeleteShapes" ? [] : nextNodes,
-      removedIds: command.type === "DeleteShapes" ? command.ids : [],
-    };
-    for (const listener of this.deltaListeners) {
-      listener(delta);
+    if (hasChanges) {
+      for (const listener of this.deltaListeners) {
+        listener(delta);
+      }
     }
     return updated;
   }
@@ -512,25 +553,16 @@ export class MockAdapter implements BackendAdapter {
     const payload = this.snapshotPayloads.get(`${boardId}::${snapshotId}`);
     if (!payload) throw new Error("Bản snapshot này chưa có dữ liệu cục bộ để khôi phục.");
 
-    const prevMap = new Map(board.nodes.map((n) => [n.id, n]));
-    const nextIds = new Set(payload.nodes.map((n) => n.id));
-    const added: ShapeNode[] = [];
-    const updated: ShapeNode[] = [];
-    const removedIds: string[] = [];
-    for (const node of payload.nodes) {
-      const old = prevMap.get(node.id);
-      if (!old) added.push(node);
-      else if (JSON.stringify(old) !== JSON.stringify(node)) updated.push(node);
-    }
-    for (const old of board.nodes) {
-      if (!nextIds.has(old.id)) removedIds.push(old.id);
-    }
+    const delta = diffNodes(board.nodes, payload.nodes);
+    const hasChanges =
+      delta.added.length > 0 || delta.updated.length > 0 || delta.removedIds.length > 0;
 
     let nextSnaps = board.snapshots;
-    if (added.length > 0 || updated.length > 0 || removedIds.length > 0) {
+    if (hasChanges) {
+      this.pushUndoState(boardId, board.nodes);
       const backupId = `snap-${Date.now()}-bak`;
       this.snapshotPayloads.set(`${boardId}::${backupId}`, {
-        nodes: board.nodes.map((node) => ({ ...node, style: { ...node.style } })),
+        nodes: cloneNodes(board.nodes),
         isAuto: true,
       });
       nextSnaps = [
@@ -542,12 +574,11 @@ export class MockAdapter implements BackendAdapter {
     const updatedBoard: BoardSnapshot = {
       ...board,
       meta: { ...board.meta, updatedAt: new Date().toISOString() },
-      nodes: payload.nodes.map((node) => ({ ...node, style: { ...node.style } })),
+      nodes: cloneNodes(payload.nodes),
       snapshots: nextSnaps,
     };
     this.snapshots.set(boardId, updatedBoard);
-    if (added.length > 0 || updated.length > 0 || removedIds.length > 0) {
-      const delta: BoardDelta = { added, updated, removedIds };
+    if (hasChanges) {
       for (const listener of this.deltaListeners) {
         listener(delta);
       }
@@ -563,5 +594,78 @@ export class MockAdapter implements BackendAdapter {
       ...board,
       snapshots: board.snapshots.filter((s) => s.id !== snapshotId),
     });
+  }
+
+  async getUndoRedoState(boardId: string): Promise<UndoRedoState> {
+    return {
+      canUndo: (this.undoStacks.get(boardId)?.length ?? 0) > 0,
+      canRedo: (this.redoStacks.get(boardId)?.length ?? 0) > 0,
+    };
+  }
+
+  async undoBoard(boardId: string): Promise<UndoRedoResult> {
+    const board = await this.openBoard(boardId);
+    const undoStack = this.undoStacks.get(boardId) ?? [];
+    const prevNodes = undoStack.pop();
+    if (!prevNodes) {
+      return {
+        snapshot: board,
+        applied: false,
+        canUndo: false,
+        canRedo: (this.redoStacks.get(boardId)?.length ?? 0) > 0,
+      };
+    }
+    const redoStack = this.redoStacks.get(boardId) ?? [];
+    redoStack.push(cloneNodes(board.nodes));
+    this.redoStacks.set(boardId, redoStack);
+    const delta = diffNodes(board.nodes, prevNodes);
+    const updatedBoard: BoardSnapshot = {
+      ...board,
+      meta: { ...board.meta, updatedAt: new Date().toISOString() },
+      nodes: cloneNodes(prevNodes),
+    };
+    this.snapshots.set(boardId, updatedBoard);
+    for (const listener of this.deltaListeners) {
+      listener(delta);
+    }
+    return {
+      snapshot: updatedBoard,
+      applied: true,
+      canUndo: undoStack.length > 0,
+      canRedo: redoStack.length > 0,
+    };
+  }
+
+  async redoBoard(boardId: string): Promise<UndoRedoResult> {
+    const board = await this.openBoard(boardId);
+    const redoStack = this.redoStacks.get(boardId) ?? [];
+    const nextNodes = redoStack.pop();
+    if (!nextNodes) {
+      return {
+        snapshot: board,
+        applied: false,
+        canUndo: (this.undoStacks.get(boardId)?.length ?? 0) > 0,
+        canRedo: false,
+      };
+    }
+    const undoStack = this.undoStacks.get(boardId) ?? [];
+    undoStack.push(cloneNodes(board.nodes));
+    this.undoStacks.set(boardId, undoStack);
+    const delta = diffNodes(board.nodes, nextNodes);
+    const updatedBoard: BoardSnapshot = {
+      ...board,
+      meta: { ...board.meta, updatedAt: new Date().toISOString() },
+      nodes: cloneNodes(nextNodes),
+    };
+    this.snapshots.set(boardId, updatedBoard);
+    for (const listener of this.deltaListeners) {
+      listener(delta);
+    }
+    return {
+      snapshot: updatedBoard,
+      applied: true,
+      canUndo: undoStack.length > 0,
+      canRedo: redoStack.length > 0,
+    };
   }
 }

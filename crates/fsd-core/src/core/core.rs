@@ -16,6 +16,7 @@ use iroh_blobs::{
 use iroh_gossip::{Event, Gossip, GossipReceiver, GossipSender, TopicId};
 use loro::{ExportMode, LoroDoc, LoroValue, VersionVector};
 use rand::{RngExt, rngs::ThreadRng};
+use serde::{Deserialize, Serialize};
 use serde_json::Value as JsonValue;
 use tokio::{
     sync::{RwLock, mpsc},
@@ -1368,6 +1369,88 @@ impl FSDCore {
         Ok(())
     }
 
+    /// Đồng bộ thêm/cập nhật hoặc xóa các mốc snapshot (kèm payload nodes đầy đủ) vào LoroDoc CRDT của phòng P2P.
+    pub async fn upsert_room_snapshots(
+        &self,
+        topic_id: &TopicId,
+        upserted: Vec<RoomSnapshotRecord>,
+        removed_ids: Vec<String>,
+    ) -> anyhow::Result<()> {
+        let my_id = self.endpoint.id().to_string();
+        let (sender, delta_bytes, doc, snapshot_path, wal_frames, save_scheduled) = {
+            let rooms = self.active_rooms.read().await;
+            let session = rooms
+                .get(topic_id)
+                .ok_or_else(|| anyhow::anyhow!("room not open: {topic_id:?}"))?;
+            let doc = &session.doc;
+            let my_role = Self::get_peer_role_from_doc(doc, &my_id);
+            if !my_role.can_edit() {
+                anyhow::bail!("permission denied: read-only peer cannot mutate room snapshots");
+            }
+
+            let before_vv = doc.oplog_vv();
+            let payloads_map = doc.get_map(SNAPSHOT_PAYLOADS_MAP);
+            let legacy_snaps_map = doc.get_map("snapshots");
+            let meta_map = doc.get_map("meta");
+            let already_migrated = meta_map
+                .get(SNAPSHOTS_MIGRATED_META_KEY)
+                .and_then(|v| v.as_value().and_then(|lv| lv.as_bool().copied()))
+                .unwrap_or(false);
+            if !already_migrated {
+                meta_map.insert(SNAPSHOTS_MIGRATED_META_KEY, true)?;
+            }
+
+            for snap in upserted {
+                if snap.id.trim().is_empty() {
+                    continue;
+                }
+                let encoded = serde_json::to_string(&snap)?;
+                payloads_map.insert(&snap.id, encoded)?;
+                if snap.tab_id.is_none() {
+                    let meta_entry = serde_json::json!({
+                        "id": snap.id,
+                        "createdAt": snap.created_at,
+                        "label": snap.label,
+                    });
+                    legacy_snaps_map.insert(&snap.id, json_to_loro(meta_entry))?;
+                }
+            }
+            for rem_id in removed_ids {
+                if rem_id.trim().is_empty() {
+                    continue;
+                }
+                let _ = payloads_map.delete(&rem_id);
+                let _ = legacy_snaps_map.delete(&rem_id);
+            }
+            doc.commit();
+
+            (
+                session.sender.clone(),
+                doc.export(ExportMode::updates(&before_vv))?,
+                doc.clone(),
+                session.snapshot_path.clone(),
+                session.wal_frames.clone(),
+                session.save_scheduled.clone(),
+            )
+        };
+
+        if !delta_bytes.is_empty() {
+            Self::persist_wal_or_compact(
+                *topic_id,
+                &doc,
+                &delta_bytes,
+                &snapshot_path,
+                &wal_frames,
+                &save_scheduled,
+            )
+            .await;
+            sender
+                .broadcast(encode_raw(MSG_DELTA, &delta_bytes))
+                .await?;
+        }
+        Ok(())
+    }
+
     /// Đọc `RoomDocumentState` (tên tệp, tab gốc, document chính, và các tab phụ) từ LoroDoc CRDT
     pub async fn get_document_state(&self, topic_id: &TopicId) -> Option<RoomDocumentState> {
         let rooms = self.active_rooms.read().await;
@@ -2314,7 +2397,12 @@ impl FSDCore {
         local_doc: &LoroDoc,
     ) -> anyhow::Result<Vec<NodeConflict>> {
         let my_id = self.endpoint.id().to_string();
-        let local_bytes = local_doc.export(ExportMode::Snapshot)?;
+        let is_shallow_local = local_doc.is_shallow();
+        let local_bytes = if is_shallow_local {
+            Vec::new()
+        } else {
+            local_doc.export(ExportMode::Snapshot)?
+        };
         let (sender, delta_bytes, fresh_conflicts, snapshot_path, wal_frames, save_scheduled, doc) = {
             let rooms = self.active_rooms.read().await;
             let session = rooms
@@ -2328,7 +2416,21 @@ impl FSDCore {
             let room_bytes = session.doc.export(ExportMode::Snapshot)?;
             let analysis = Self::analyze_conflicts_against_doc(local_doc, &room_bytes);
             let before_vv = session.doc.oplog_vv();
-            session.doc.import(&local_bytes)?;
+            if is_shallow_local {
+                // Shallow-compacted local docs cannot be binary-imported into a full-history room doc;
+                // materialize current node state as standard CRDT ops so all peers stay compatible.
+                let deep = local_doc.get_map("nodes").get_deep_value();
+                if let Ok(JsonValue::Object(local_nodes)) = serde_json::to_value(deep) {
+                    let room_nodes = session.doc.get_map("nodes");
+                    for (node_id, node_val) in local_nodes {
+                        let target = room_nodes.ensure_mergeable_map(&node_id)?;
+                        write_json_diff_to_loro_map(&target, &node_val)?;
+                    }
+                    session.doc.commit();
+                }
+            } else {
+                session.doc.import(&local_bytes)?;
+            }
             let delta = session.doc.export(ExportMode::updates(&before_vv))?;
             let fresh = if !analysis.conflicts.is_empty() {
                 Self::record_pending_conflicts(
@@ -2655,6 +2757,24 @@ fn write_json_diff_to_loro_map(target: &loro::LoroMap, value: &JsonValue) -> any
     Ok(())
 }
 
+const SNAPSHOT_PAYLOADS_MAP: &str = "snapshot_payloads";
+const SNAPSHOTS_MIGRATED_META_KEY: &str = "snapshotsMigrated";
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RoomSnapshotRecord {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+    pub created_at: String,
+    #[serde(default)]
+    pub label: Option<String>,
+    #[serde(default)]
+    pub is_auto: bool,
+    #[serde(default)]
+    pub nodes: Vec<JsonValue>,
+}
+
 #[derive(Debug, Clone)]
 pub struct RoomTabState {
     pub id: String,
@@ -2670,6 +2790,8 @@ pub struct RoomDocumentState {
     pub primary_tab_order: Option<u32>,
     pub document: JsonValue,
     pub tabs: Vec<RoomTabState>,
+    pub snapshot_records: Vec<RoomSnapshotRecord>,
+    pub snapshots_synced: bool,
 }
 
 fn sort_nodes_json(nodes: &mut [JsonValue]) {
@@ -2801,6 +2923,17 @@ fn write_tab_delta_to_doc(
 
 fn delete_tab_from_doc(doc: &LoroDoc, tab_id: &str) -> anyhow::Result<()> {
     doc.get_map("tabs").delete(tab_id)?;
+    let orphan_ids: Vec<String> = read_snapshot_records_from_doc(doc)
+        .into_iter()
+        .filter(|rec| rec.tab_id.as_deref() == Some(tab_id))
+        .map(|rec| rec.id)
+        .collect();
+    if !orphan_ids.is_empty() {
+        let payloads_map = doc.get_map(SNAPSHOT_PAYLOADS_MAP);
+        for id in orphan_ids {
+            let _ = payloads_map.delete(&id);
+        }
+    }
     Ok(())
 }
 
@@ -2872,6 +3005,12 @@ fn read_document_state_from_doc(doc: &LoroDoc) -> RoomDocumentState {
         .and_then(|v| v.as_value().and_then(|lv| lv.as_i64()).copied())
         .map(|o| o.max(0) as u32);
     let tabs = read_tabs_from_doc(doc);
+    let snapshots_migrated = meta_map
+        .get(SNAPSHOTS_MIGRATED_META_KEY)
+        .and_then(|v| v.as_value().and_then(|lv| lv.as_bool().copied()))
+        .unwrap_or(false);
+    let snapshot_records = read_snapshot_records_from_doc(doc);
+    let snapshots_synced = snapshots_migrated || !snapshot_records.is_empty();
 
     let nodes_deep = doc.get_map("nodes").get_deep_value();
     let mut nodes: Vec<JsonValue> = Vec::new();
@@ -2894,6 +3033,8 @@ fn read_document_state_from_doc(doc: &LoroDoc) -> RoomDocumentState {
                 primary_tab_order,
                 document: payload.clone(),
                 tabs,
+                snapshot_records,
+                snapshots_synced,
             };
         }
     }
@@ -2919,7 +3060,30 @@ fn read_document_state_from_doc(doc: &LoroDoc) -> RoomDocumentState {
             "snapshots": snapshots,
         }),
         tabs,
+        snapshot_records,
+        snapshots_synced,
     }
+}
+
+fn read_snapshot_records_from_doc(doc: &LoroDoc) -> Vec<RoomSnapshotRecord> {
+    let deep = doc.get_map(SNAPSHOT_PAYLOADS_MAP).get_deep_value();
+    let mut records = Vec::new();
+    if let Ok(JsonValue::Object(map)) = serde_json::to_value(deep) {
+        for (key, val) in map {
+            let parsed = match val {
+                JsonValue::String(raw) => serde_json::from_str::<RoomSnapshotRecord>(&raw).ok(),
+                other => serde_json::from_value::<RoomSnapshotRecord>(other).ok(),
+            };
+            if let Some(mut rec) = parsed {
+                if rec.id.trim().is_empty() {
+                    rec.id = key;
+                }
+                records.push(rec);
+            }
+        }
+    }
+    records.sort_by(|a, b| a.created_at.cmp(&b.created_at).then_with(|| a.id.cmp(&b.id)));
+    records
 }
 
 #[cfg(test)]
@@ -4190,6 +4354,145 @@ mod crdt_sync_tests {
         while let Ok(ev) = ro_rx.try_recv() {
             assert!(!matches!(ev, CoreEvent::ConflictsDetected { .. }));
         }
+
+        ro_core.shutdown().await;
+        core2.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test]
+    async fn room_snapshots_upsert_delete_persist_and_enforce_permissions() {
+        let base_dir = std::env::temp_dir().join(format!(
+            "fsd-room-snapshots-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let key = FSDCore::load_or_create_secret_key(&base_dir).unwrap();
+        let core = FSDCore::init(Some(key), base_dir.clone()).await.unwrap();
+        let my_id = core.endpoint.id().to_string();
+        let presence = PeerPresence {
+            peer_id: my_id.clone(),
+            display_name: "Host".to_string(),
+            color: "#112233".to_string(),
+            in_editor: true,
+        };
+
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let topic_id = core.create_room(presence.clone(), tx).await.unwrap();
+
+        let initial = core.get_document_state(&topic_id).await.unwrap();
+        assert!(!initial.snapshots_synced);
+        assert!(initial.snapshot_records.is_empty());
+
+        let primary_snap = RoomSnapshotRecord {
+            id: "snap-1".to_string(),
+            tab_id: None,
+            created_at: "2026-12-27T01:00:00Z".to_string(),
+            label: Some("trước khi merge".to_string()),
+            is_auto: false,
+            nodes: vec![serde_json::json!({ "id": "n1", "type": "rect" })],
+        };
+        let tab_snap = RoomSnapshotRecord {
+            id: "snap-tab-1".to_string(),
+            tab_id: Some("tab-2".to_string()),
+            created_at: "2026-12-27T01:05:00Z".to_string(),
+            label: Some("Trước khi khôi phục".to_string()),
+            is_auto: true,
+            nodes: vec![serde_json::json!({ "id": "n2", "type": "text" })],
+        };
+
+        core.upsert_room_snapshots(
+            &topic_id,
+            vec![primary_snap.clone(), tab_snap.clone()],
+            vec![],
+        )
+        .await
+        .unwrap();
+
+        let after_upsert = core.get_document_state(&topic_id).await.unwrap();
+        assert!(after_upsert.snapshots_synced);
+        assert_eq!(after_upsert.snapshot_records.len(), 2);
+        assert_eq!(after_upsert.snapshot_records[0].id, "snap-1");
+        assert_eq!(after_upsert.snapshot_records[1].id, "snap-tab-1");
+        assert_eq!(after_upsert.snapshot_records[0].nodes.len(), 1);
+        // Primary metadata is mirrored into legacy `snapshots` map for backward compatibility.
+        assert_eq!(
+            after_upsert.document["snapshots"]
+                .as_array()
+                .map(|a| a.len()),
+            Some(1)
+        );
+
+        // Delete primary snapshot and verify persistence across restart
+        core.upsert_room_snapshots(&topic_id, vec![], vec!["snap-1".to_string()])
+            .await
+            .unwrap();
+        core.shutdown().await;
+
+        let key2 = FSDCore::load_or_create_secret_key(&base_dir).unwrap();
+        let core2 = FSDCore::init(Some(key2), base_dir.clone()).await.unwrap();
+        let (tx2, _rx2) = mpsc::unbounded_channel();
+        core2
+            .open_room(topic_id, None, vec![], presence.clone(), tx2)
+            .await
+            .unwrap();
+        let reopened = core2.get_document_state(&topic_id).await.unwrap();
+        assert!(reopened.snapshots_synced);
+        assert_eq!(reopened.snapshot_records.len(), 1);
+        assert_eq!(reopened.snapshot_records[0], tab_snap);
+        assert!(reopened.document["snapshots"]
+            .as_array()
+            .is_some_and(|a| a.is_empty()));
+
+        // Deleting secondary tab must also prune orphaned snapshots belonging to that tab
+        core2.delete_tab(&topic_id, "tab-2").await.unwrap();
+        let after_tab_delete = core2.get_document_state(&topic_id).await.unwrap();
+        assert!(
+            after_tab_delete.snapshot_records.is_empty(),
+            "deleting a tab must clean up its snapshot_payloads entries"
+        );
+
+        // Read-only peer must be rejected from mutating snapshots
+        let ro_dir = base_dir.join("readonly");
+        let ro_key = FSDCore::load_or_create_secret_key(&ro_dir).unwrap();
+        let ro_core = FSDCore::init(Some(ro_key), ro_dir.clone()).await.unwrap();
+        let ro_id = ro_core.endpoint.id().to_string();
+        let ro_snapshot_path = ro_dir.join("rooms").join(format!("{topic_id}.fsd"));
+        std::fs::create_dir_all(ro_snapshot_path.parent().unwrap()).unwrap();
+        let ro_doc = LoroDoc::new();
+        ro_doc
+            .get_map("permissions")
+            .insert(&my_id, RoomRole::Owner.as_str())
+            .unwrap();
+        ro_doc
+            .get_map("permissions")
+            .insert(&ro_id, RoomRole::ReadOnly.as_str())
+            .unwrap();
+        ro_doc.commit();
+        save_doc_to_disk(&ro_doc, &ro_snapshot_path).await.unwrap();
+
+        let (ro_tx, _ro_rx) = mpsc::unbounded_channel();
+        ro_core
+            .open_room(
+                topic_id,
+                None,
+                vec![],
+                PeerPresence {
+                    peer_id: ro_id,
+                    display_name: "Viewer".to_string(),
+                    color: "#445566".to_string(),
+                    in_editor: true,
+                },
+                ro_tx,
+            )
+            .await
+            .unwrap();
+        let ro_err = ro_core
+            .upsert_room_snapshots(&topic_id, vec![primary_snap], vec![])
+            .await;
+        assert!(ro_err.is_err(), "read-only peer must not mutate room snapshots");
 
         ro_core.shutdown().await;
         core2.shutdown().await;

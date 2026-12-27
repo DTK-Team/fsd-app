@@ -10,6 +10,8 @@ export interface ShortcutActions {
   remove(): void;
   forward(): void;
   backward(): void;
+  undo?(): void;
+  redo?(): void;
   escape(): void;
   selectTool(tool: ToolId): void;
   /** Phím 1…9, 0: khối ở ô tương ứng trên thanh khối nhanh. */
@@ -45,8 +47,21 @@ export function useShortcuts(actions: ShortcutActions) {
       }
       return;
     }
+    if (e.altKey) return;
+    if (e.code === "KeyZ") {
+      if (e.shiftKey) {
+        if (actions.redo) run(e, actions.redo);
+      } else if (actions.undo) {
+        run(e, actions.undo);
+      }
+      return;
+    }
+    if (!e.shiftKey && e.code === "KeyY" && e.ctrlKey && !e.metaKey) {
+      if (actions.redo) run(e, actions.redo);
+      return;
+    }
     // Bring to Front / Send to Back chưa có phím tắt (chỉ ở menu).
-    if (e.shiftKey || e.altKey) return;
+    if (e.shiftKey) return;
     if (e.code === "BracketRight") return run(e, actions.forward);
     if (e.code === "BracketLeft") return run(e, actions.backward);
     if (e.code === "KeyC") run(e, actions.copy);
