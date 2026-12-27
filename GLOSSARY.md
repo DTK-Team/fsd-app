@@ -51,3 +51,7 @@ _Avoid_: Page, canvas file, project file
 **Solo**:
 The local-only section on the Home screen holding individual **Board** files stored outside any **TeamSpace**.
 _Avoid_: Personal workspace, private room
+
+**McpServer**:
+The local MCP (Model Context Protocol) server exposed by FSD so external AI clients can inspect **BoardMeta** / **ShapeNode** state and submit RBAC-guarded **BoardCommand** writes through `loro` CRDT.
+_Avoid_: AI plugin, MCP client

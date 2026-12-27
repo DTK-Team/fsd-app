@@ -7,6 +7,11 @@ export interface Bounds {
   bottom: number;
 }
 
+export interface BoxBounds extends Bounds {
+  width: number;
+  height: number;
+}
+
 /** Hộp bao của khối, có tính góc xoay quanh góc trên-trái. */
 export function nodeBounds(node: ShapeNode): Bounds {
   const angle = (node.rotation * Math.PI) / 180;
@@ -19,6 +24,35 @@ export function nodeBounds(node: ShapeNode): Bounds {
     top: node.y + Math.min(...ys),
     right: node.x + Math.max(...xs),
     bottom: node.y + Math.max(...ys),
+  };
+}
+
+/** Hộp bao hợp nhất của tập khối, kèm width/height >= 1. Trả về fallback nếu tập rỗng. */
+export function unionBounds(
+  nodes: Iterable<ShapeNode>,
+  fallback: BoxBounds = { left: 0, top: 0, right: 1, bottom: 1, width: 1, height: 1 }
+): BoxBounds {
+  let left = Infinity;
+  let top = Infinity;
+  let right = -Infinity;
+  let bottom = -Infinity;
+  for (const node of nodes) {
+    const b = nodeBounds(node);
+    if (b.left < left) left = b.left;
+    if (b.top < top) top = b.top;
+    if (b.right > right) right = b.right;
+    if (b.bottom > bottom) bottom = b.bottom;
+  }
+  if (!Number.isFinite(left)) {
+    return fallback;
+  }
+  return {
+    left,
+    top,
+    right,
+    bottom,
+    width: Math.max(1, right - left),
+    height: Math.max(1, bottom - top),
   };
 }
 

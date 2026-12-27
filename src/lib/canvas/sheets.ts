@@ -127,12 +127,17 @@ export function createSheetView(adapter: BackendAdapter, sheetId: string): Backe
     ...snapshot,
     nodes: pick(snapshot.nodes),
   });
-  const viewDelta = (delta: BoardDelta): BoardDelta => ({
-    ...delta,
-    added: pick(delta.added),
-    updated: pick(delta.updated),
-    removedIds: delta.removedIds.filter(isMine).map((id) => toLocalId(sheetId, id)),
-  });
+  const viewDelta = (delta: BoardDelta): BoardDelta => {
+    const added = Array.isArray(delta?.added) ? delta.added : [];
+    const updated = Array.isArray(delta?.updated) ? delta.updated : [];
+    const removedIds = Array.isArray(delta?.removedIds) ? delta.removedIds : [];
+    return {
+      ...delta,
+      added: pick(added),
+      updated: pick(updated),
+      removedIds: removedIds.filter(isMine).map((id) => toLocalId(sheetId, id)),
+    };
+  };
 
   const overrides: Pick<BackendAdapter, "openBoard" | "dispatchCommand" | "subscribeDelta"> = {
     openBoard: async (boardId) => viewSnapshot(await adapter.openBoard(boardId)),

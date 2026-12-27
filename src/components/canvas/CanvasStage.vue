@@ -9,6 +9,7 @@ import { useBoard } from "../../composables/useBoard";
 import { useTextEditor } from "../../composables/useTextEditor";
 import { useSelection } from "../../composables/useSelection";
 import { useViewport } from "../../composables/useViewport";
+import { useTheme } from "../../composables/useTheme";
 import { useConnectors } from "../../composables/useConnectors";
 import { useClipboard } from "../../composables/useClipboard";
 import { useKeyPan } from "../../composables/useKeyPan";
@@ -83,7 +84,11 @@ const props = withDefaults(
   // TODO(DRA-4): nối cờ quyền thật từ nhóm (Chí Trọng/adapter); hiện chỉ đọc cờ.
   { canEdit: true }
 );
-const emit = defineEmits<{ (e: "selection-change", ids: string[]): void }>();
+const emit = defineEmits<{
+  (e: "selection-change", ids: string[]): void;
+  (e: "undo"): void;
+  (e: "redo"): void;
+}>();
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
 const MOD = isMac ? "⌘" : "Ctrl+";
@@ -220,37 +225,42 @@ function onDoubleClick(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
   if (nodeId) textEditor.open(nodeId);
 }
 
+const { isDark } = useTheme();
+
 // ---------- Lưới chấm (chỉ vẽ phần nhìn thấy, không tạo node) ----------
 let gridView: GridView | null = null;
 let gridOffset = { x: 0, y: 0 };
 // Vẽ theo điểm ảnh màn hình nên khoảng cách và cỡ chấm không đổi theo mức zoom.
-const gridConfig = computed(() => ({
-  listening: false,
-  visible: viewport.gridVisible.value,
-  sceneFunc(ctx: Context) {
-    const stage = getStage();
-    if (!stage) return;
-    const view = { x: stage.x(), y: stage.y(), scale: stage.scaleX() };
-    gridOffset = gridView ? nextGridOffset(gridOffset, gridView, view) : { x: view.x, y: view.y };
-    gridView = view;
-    const ratio = ctx.getCanvas().getPixelRatio();
-    const radius = GRID_DOT_RADIUS * ratio;
-    const xs = gridPositions(gridOffset.x, stage.width(), GRID_SIZE, ratio);
-    const ys = gridPositions(gridOffset.y, stage.height(), GRID_SIZE, ratio);
-    ctx.save();
-    ctx.setTransform(1, 0, 0, 1, 0, 0);
-    ctx.beginPath();
-    for (const y of ys) {
-      for (const x of xs) {
-        ctx.moveTo(x + radius, y);
-        ctx.arc(x, y, radius, 0, Math.PI * 2);
+const gridConfig = computed(() => {
+  const dotColor = isDark.value ? "#3f3f46" : CANVAS_COLORS.gridDot;
+  return {
+    listening: false,
+    visible: viewport.gridVisible.value,
+    sceneFunc(ctx: Context) {
+      const stage = getStage();
+      if (!stage) return;
+      const view = { x: stage.x(), y: stage.y(), scale: stage.scaleX() };
+      gridOffset = gridView ? nextGridOffset(gridOffset, gridView, view) : { x: view.x, y: view.y };
+      gridView = view;
+      const ratio = ctx.getCanvas().getPixelRatio();
+      const radius = GRID_DOT_RADIUS * ratio;
+      const xs = gridPositions(gridOffset.x, stage.width(), GRID_SIZE, ratio);
+      const ys = gridPositions(gridOffset.y, stage.height(), GRID_SIZE, ratio);
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.beginPath();
+      for (const y of ys) {
+        for (const x of xs) {
+          ctx.moveTo(x + radius, y);
+          ctx.arc(x, y, radius, 0, Math.PI * 2);
+        }
       }
-    }
-    ctx.fillStyle = CANVAS_COLORS.gridDot;
-    ctx.fill();
-    ctx.restore();
-  },
-}));
+      ctx.fillStyle = dotColor;
+      ctx.fill();
+      ctx.restore();
+    },
+  };
+});
 
 // ---------- Vòng đời ----------
 let resizeObserver: ResizeObserver | null = null;
@@ -627,6 +637,12 @@ useShortcuts({
   ...actions,
   paste: () => void actions.paste(),
   duplicate: () => void actions.duplicate(),
+  undo: () => {
+    if (props.canEdit) emit("undo");
+  },
+  redo: () => {
+    if (props.canEdit) emit("redo");
+  },
   escape: () => {
     if (
       stamp.cancel() ||
@@ -654,28 +670,29 @@ const menuItems = computed<MenuItem[]>(() => {
   const hasSelection = selection.ids.value.length > 0;
   const copyItem: MenuItem = {
     id: "copy",
-    label: "Copy",
+    label: "Sao chép",
     hint: `${MOD}C`,
     disabled: !hasSelection,
   };
-  if (!props.canEdit) return [copyItem]; // Can view: chỉ còn Copy
+  if (!props.canEdit) return [copyItem]; // Can view: chỉ còn Sao chép
   const needsSelection = !hasSelection;
   return [
     copyItem,
-    { id: "paste", label: "Paste", hint: `${MOD}V`, disabled: !clipboard.hasClipboard.value },
-    { id: "duplicate", label: "Duplicate", hint: `${MOD}D`, disabled: needsSelection },
-    // TODO(DRA-24): nối Group/Ungroup, Lock/Unlock, Hide/Show. TODO(DRA-19): Export Selected.
-    { id: "group", label: "Group / Ungroup", disabled: true, separatorBefore: true },
-    { id: "lock", label: "Lock / Unlock", disabled: true },
-    { id: "hide", label: "Hide / Show", disabled: true },
-    { id: "forward", label: "Bring Forward", hint: `${MOD}]`, disabled: needsSelection },
-    { id: "backward", label: "Send Backward", hint: `${MOD}[`, disabled: needsSelection },
-    { id: "front", label: "Bring to Front", disabled: needsSelection },
-    { id: "back", label: "Send to Back", disabled: needsSelection },
-    { id: "export", label: "Export Selected", disabled: true, separatorBefore: true },
+    { id: "paste", label: "Dán", hint: `${MOD}V`, disabled: !clipboard.hasClipboard.value },
+    { id: "duplicate", label: "Nhân bản", hint: `${MOD}D`, disabled: needsSelection },
+    {
+      id: "forward",
+      label: "Đưa lên một lớp",
+      hint: `${MOD}]`,
+      disabled: needsSelection,
+      separatorBefore: true,
+    },
+    { id: "backward", label: "Đẩy xuống một lớp", hint: `${MOD}[`, disabled: needsSelection },
+    { id: "front", label: "Đưa lên trên cùng", disabled: needsSelection },
+    { id: "back", label: "Đẩy xuống dưới cùng", disabled: needsSelection },
     {
       id: "delete",
-      label: "Delete",
+      label: "Xóa",
       hint: "Del",
       disabled: needsSelection,
       danger: true,
@@ -847,7 +864,6 @@ defineExpose({
       @zoom-to="viewport.zoomTo"
       @zoom-fit="zoomToFit"
     />
-    <div v-if="guard.toast.value" class="canvas-toast" role="status">{{ guard.toast.value }}</div>
   </div>
 </template>
 
@@ -858,7 +874,7 @@ defineExpose({
   height: 100%;
   min-height: 0;
   overflow: hidden;
-  background: v-bind("CANVAS_COLORS.background");
+  background: var(--bg-canvas);
 }
 .canvas-host.is-drawing :deep(canvas) {
   cursor: crosshair;
@@ -867,19 +883,6 @@ defineExpose({
   position: absolute;
   z-index: 1;
   margin: 8px;
-  color: v-bind("CANVAS_COLORS.danger");
-}
-.canvas-toast {
-  position: absolute;
-  bottom: 80px; /* trên thanh công cụ */
-  left: 50%;
-  transform: translateX(-50%);
-  padding: 8px 14px;
-  border-radius: 8px;
-  background: #18181b;
-  color: #fff;
-  font:
-    13px system-ui,
-    sans-serif;
+  color: var(--danger);
 }
 </style>

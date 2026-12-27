@@ -15,6 +15,23 @@ const isFiniteNumber = (value: unknown): value is number =>
   typeof value === "number" && Number.isFinite(value);
 
 const FIT_PADDING = 80; // px màn hình, chừa chỗ cho thanh công cụ
+const GRID_VISIBLE_STORAGE_KEY = "fsd.canvas.gridVisible";
+
+function readGridVisible(): boolean {
+  try {
+    return localStorage.getItem(GRID_VISIBLE_STORAGE_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+function saveGridVisible(visible: boolean): void {
+  try {
+    localStorage.setItem(GRID_VISIBLE_STORAGE_KEY, String(visible));
+  } catch {
+    // localStorage bị chặn/đầy: bỏ qua.
+  }
+}
 
 /** Pan/zoom thao tác thẳng trên stage; `scale` và `position` được đồng bộ sang Vue (qua rAF). */
 export function useViewport(
@@ -25,7 +42,8 @@ export function useViewport(
 ) {
   const scale = ref(1);
   const position = ref({ x: 0, y: 0 });
-  const gridVisible = ref(false); // bật trong Property khi cần
+  const gridVisible = ref(readGridVisible()); // bật trong Property khi cần, lưu trên app
+  watch(gridVisible, saveGridVisible);
   const spaceHeld = ref(false);
   /** Công cụ Bàn tay đang bật: kéo nền để dời khung nhìn mà không cần giữ Space. */
   const handActive = ref(false);

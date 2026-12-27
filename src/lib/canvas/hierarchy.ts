@@ -118,10 +118,6 @@ export function buildHierarchy(nodes: Iterable<ShapeNode>): Hierarchy {
 export const unitOf = (node: ShapeNode, hierarchy: Hierarchy): Unit | undefined =>
   hierarchy.get(node.id) ?? hierarchy.get(refOf(node));
 
-export function descendantsOf(unit: Unit): Unit[] {
-  return unit.children.flatMap((child) => [child, ...descendantsOf(child)]);
-}
-
 /** Thêm các khối nằm trong những khối đã cho; bỏ qua khối đang khóa (và những gì nằm trong nó). */
 export function withFollowers(ids: readonly string[], nodes: Map<string, ShapeNode>): string[] {
   const hierarchy = buildHierarchy(nodes.values());

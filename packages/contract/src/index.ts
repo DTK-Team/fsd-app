@@ -198,3 +198,37 @@ export interface ContractError {
   message: string;
   detail: string;
 }
+
+export type ConflictKind = "field_modified" | "edit_vs_delete" | "delete_vs_edit";
+
+export interface NodeConflict {
+  id: string;
+  nodeId: string;
+  nodeName: string;
+  field: string;
+  kind: ConflictKind;
+  localValue?: unknown;
+  remoteValue?: unknown;
+  tabId?: string | null;
+}
+
+export type ConflictResolution = "keep_local" | "keep_remote" | "auto_merge_all";
+
+export interface ConflictResolutionEntry {
+  conflictId: string;
+  choice: ConflictResolution;
+}
+
+export type StorageWarningKind =
+  | "manifest_corrupt"
+  | "recovered_from_backup"
+  | "recovered_from_wal"
+  | "wal_truncated"
+  | "corrupt_quarantined";
+
+export interface StorageWarning {
+  boardId: string;
+  kind: StorageWarningKind;
+  message: string;
+  detail?: string | null;
+}

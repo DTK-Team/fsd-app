@@ -2,11 +2,17 @@ use iroh::EndpointId;
 use iroh_gossip::TopicId;
 use serde::{Deserialize, Serialize};
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PeerPresence {
     pub peer_id: String,
     pub display_name: String,
     pub color: String,
+    #[serde(default = "default_true")]
+    pub in_editor: bool,
 }
 
 use serde_json::Value as JsonValue;
@@ -22,6 +28,8 @@ pub struct CursorUpdate {
     pub peer_id: String,
     pub x: f64,
     pub y: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sheet_id: Option<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -63,6 +71,25 @@ pub enum CoreEvent {
         topic_id: TopicId,
         peer_id: String,
         new_role: RoomRole,
+    },
+    ConflictsDetected {
+        topic_id: TopicId,
+        conflicts: Vec<fsd_contract::NodeConflict>,
+    },
+    ConflictsResolved {
+        topic_id: TopicId,
+        remaining: Vec<fsd_contract::NodeConflict>,
+        resolved_count: usize,
+        resolved_by: String,
+        resolver_name: String,
+        concurrent: bool,
+    },
+    RoomRecovered {
+        topic_id: TopicId,
+        source: String,
+        wal_frames_replayed: usize,
+        wal_truncated: bool,
+        quarantined_files: Vec<String>,
     },
 }
 

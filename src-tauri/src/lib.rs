@@ -1,18 +1,21 @@
 #![recursion_limit = "256"]
 
 use std::path::PathBuf;
+#[cfg(target_os = "macos")]
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem, Submenu};
 use tauri::{Emitter, Manager};
 
 mod commands;
 
 pub use commands::fsd::{
-    export_fsd_archive, get_linked_fsd_path, open_fsd_archive, pick_open_fsd_path,
-    pick_save_fsd_path, AppState, FsdBundle, FsdSyncEvent, StoredBoardRecord,
+    dismiss_storage_warning, export_fsd_archive, get_linked_fsd_path, get_storage_warnings,
+    open_fsd_archive, pick_open_fsd_path, pick_save_fsd_path, AppState, FsdBundle, FsdSyncEvent,
+    StoredBoardRecord, UndoRedoResult, UndoRedoState,
 };
 pub use commands::p2p::{
-    close_p2p_room, create_p2p_invite, get_p2p_room_state, join_p2p_room, set_p2p_peer_role,
-    sync_p2p_tabs, update_p2p_cursor, P2pRoomState, RoomPeerPresence, RoomShareState, RoomTabMeta,
+    close_p2p_room, create_p2p_invite, get_merge_conflicts, get_p2p_room_state, join_p2p_room,
+    resolve_merge_conflicts, set_p2p_peer_role, set_p2p_room_active, sync_p2p_tabs,
+    update_p2p_cursor, P2pRoomState, RoomPeerPresence, RoomShareState, RoomTabMeta,
 };
 
 pub fn list_boards_impl(state: &AppState) -> Result<Vec<fsd_contract::BoardMeta>, String> {
@@ -48,13 +51,29 @@ async fn open_board(
 }
 
 #[tauri::command]
-fn rename_board(
+async fn rename_board(
     app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     board_id: String,
     title: String,
 ) -> Result<fsd_contract::BoardMeta, String> {
-    let meta = state.rename_board_sync(&board_id, &title)?;
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
+    let (meta, linked_path) = state
+        .rename_board_and_linked_file(&board_id, &title)
+        .await?;
+    if let Some(path) = linked_path {
+        let event = FsdSyncEvent {
+            board_id: board_id.clone(),
+            path: path.to_string_lossy().into_owned(),
+            ok: true,
+            error: None,
+            title: Some(meta.title.clone()),
+            renamed_from_finder: None,
+        };
+        let _ = app.emit(&format!("fsd://board/{board_id}/fsd-sync"), event);
+    }
     state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
     if let Some(room_state) = app.try_state::<P2pRoomState>() {
         let room_state = room_state.inner().clone();
@@ -67,8 +86,16 @@ fn rename_board(
 }
 
 #[tauri::command]
-fn delete_board(state: tauri::State<'_, AppState>, board_id: String) -> Result<(), String> {
-    state.delete_board_sync(&board_id)
+async fn delete_board(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+) -> Result<(), String> {
+    state.delete_board_sync(&board_id)?;
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.remove_board_room(&board_id).await;
+    }
+    Ok(())
 }
 
 pub fn dispatch_command_with_persist(
@@ -77,6 +104,9 @@ pub fn dispatch_command_with_persist(
     board_id: String,
     command: fsd_contract::BoardCommand,
 ) -> Result<fsd_contract::BoardSnapshot, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit_sync(&board_id)?;
+    }
     let (snapshot, delta) = state.dispatch_command_with_delta(&board_id, command)?;
     let has_changes =
         !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
@@ -96,8 +126,15 @@ pub fn dispatch_command_with_persist(
         state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
         if let Some(room_state) = app.try_state::<P2pRoomState>() {
             let room_state = room_state.inner().clone();
+            let app_state = state.clone();
             tauri::async_runtime::spawn(async move {
-                commands::p2p::broadcast_board_delta(room_state, board_id, delta).await;
+                commands::p2p::broadcast_board_delta_and_ack(
+                    room_state,
+                    Some(app_state),
+                    board_id,
+                    delta,
+                )
+                .await;
             });
         }
     }
@@ -111,6 +148,9 @@ async fn dispatch_command(
     board_id: String,
     command: fsd_contract::BoardCommand,
 ) -> Result<fsd_contract::BoardSnapshot, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
     let (snapshot, delta, persist_args) = state
         .dispatch_command_with_delta_async(&board_id, command)
         .await?;
@@ -120,14 +160,239 @@ async fn dispatch_command(
         state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
         if let Some(room_state) = app.try_state::<P2pRoomState>() {
             let room_state = room_state.inner().clone();
+            let app_state = state.inner().clone();
             tauri::async_runtime::spawn(async move {
-                commands::p2p::broadcast_board_delta(room_state, board_id, delta).await;
+                commands::p2p::broadcast_board_delta_and_ack(
+                    room_state,
+                    Some(app_state),
+                    board_id,
+                    delta,
+                )
+                .await;
             });
         }
     }
     Ok(snapshot)
 }
 
+#[tauri::command]
+async fn get_undo_redo_state(
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+) -> Result<UndoRedoState, String> {
+    state.get_undo_redo_state_async(&board_id).await
+}
+
+async fn apply_undo_or_redo_command(
+    app: &tauri::AppHandle,
+    state: &AppState,
+    board_id: String,
+    is_redo: bool,
+) -> Result<UndoRedoResult, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
+    let (result, delta, persist_args) = if is_redo {
+        state.redo_board_async(&board_id).await?
+    } else {
+        state.undo_board_async(&board_id).await?
+    };
+    if let Some((board_dir, meta, document, doc)) = persist_args {
+        let has_delta =
+            !delta.added.is_empty() || !delta.updated.is_empty() || !delta.removed_ids.is_empty();
+        if has_delta {
+            let _ = app.emit(&format!("fsd://board/{board_id}/delta"), &delta);
+        }
+        state.schedule_persist(board_id.clone(), board_dir, meta, document, doc);
+        state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
+        if has_delta {
+            if let Some(room_state) = app.try_state::<P2pRoomState>() {
+                let room_state = room_state.inner().clone();
+                let app_state = state.clone();
+                tauri::async_runtime::spawn(async move {
+                    commands::p2p::broadcast_board_delta_and_ack(
+                        room_state,
+                        Some(app_state),
+                        board_id,
+                        delta,
+                    )
+                    .await;
+                });
+            }
+        }
+    }
+    Ok(result)
+}
+
+#[tauri::command]
+async fn undo_board(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+) -> Result<UndoRedoResult, String> {
+    apply_undo_or_redo_command(&app, state.inner(), board_id, false).await
+}
+
+#[tauri::command]
+async fn redo_board(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+) -> Result<UndoRedoResult, String> {
+    apply_undo_or_redo_command(&app, state.inner(), board_id, true).await
+}
+
+#[tauri::command]
+async fn list_snapshots(
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+) -> Result<Vec<commands::fsd::SnapshotSummary>, String> {
+    state.list_snapshots_async(&board_id).await
+}
+
+#[tauri::command]
+async fn create_snapshot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+    label: Option<String>,
+    is_auto: Option<bool>,
+) -> Result<Option<commands::fsd::SnapshotSummary>, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
+    let (summary, room_record, pruned_ids, persist_args) = state
+        .create_snapshot_async(&board_id, label, is_auto.unwrap_or(false))
+        .await?;
+    if let Some((board_dir, meta, document, doc)) = persist_args {
+        state.schedule_persist(board_id.clone(), board_dir, meta, document, doc);
+        state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
+    }
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        let upserted: Vec<_> = room_record.into_iter().collect();
+        if !upserted.is_empty() || !pruned_ids.is_empty() {
+            let committed = commands::p2p::broadcast_snapshot_changes(
+                room_state.inner().clone(),
+                board_id.clone(),
+                upserted,
+                pruned_ids,
+            )
+            .await;
+            if !committed {
+                state.mark_board_dirty_offline(&board_id, true).await;
+            }
+        }
+    }
+    Ok(summary)
+}
+
+#[tauri::command]
+async fn restore_snapshot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+    snapshot_id: String,
+) -> Result<fsd_contract::BoardSnapshot, String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
+    let (snapshot, delta, backup_room_record, persist_args) = state
+        .restore_snapshot_async(&board_id, &snapshot_id)
+        .await?;
+    if let Some((board_dir, meta, document, doc)) = persist_args {
+        let _ = app.emit(&format!("fsd://board/{board_id}/delta"), &delta);
+        state.schedule_persist(board_id.clone(), board_dir, meta, document, doc);
+        state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
+        if let Some(room_state) = app.try_state::<P2pRoomState>() {
+            let room_state = room_state.inner().clone();
+            // Commit mốc dự phòng trước khi broadcast_board_delta_and_ack gỡ cờ dirty_offline.
+            let backup_committed = if let Some(backup) = backup_room_record {
+                commands::p2p::broadcast_snapshot_changes(
+                    room_state.clone(),
+                    board_id.clone(),
+                    vec![backup],
+                    Vec::new(),
+                )
+                .await
+            } else {
+                true
+            };
+            let ack_state = if backup_committed {
+                Some(state.inner().clone())
+            } else {
+                None
+            };
+            commands::p2p::broadcast_board_delta_and_ack(room_state, ack_state, board_id, delta)
+                .await;
+        }
+    }
+    Ok(snapshot)
+}
+
+#[tauri::command]
+async fn delete_snapshot(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+    snapshot_id: String,
+) -> Result<(), String> {
+    if let Some(room_state) = app.try_state::<P2pRoomState>() {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
+    if let Some((board_dir, meta, document, doc)) = state
+        .delete_snapshot_async(&board_id, &snapshot_id)
+        .await?
+    {
+        state.schedule_persist(board_id.clone(), board_dir, meta, document, doc);
+        state.schedule_sync_linked_fsd(board_id.clone(), Some(app.clone()));
+        if let Some(room_state) = app.try_state::<P2pRoomState>() {
+            let committed = commands::p2p::broadcast_snapshot_changes(
+                room_state.inner().clone(),
+                board_id.clone(),
+                Vec::new(),
+                vec![snapshot_id],
+            )
+            .await;
+            if !committed {
+                state.mark_board_dirty_offline(&board_id, true).await;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn window_minimize(window: tauri::Window) {
+    let _ = window.minimize();
+}
+
+#[tauri::command]
+fn window_toggle_maximize(window: tauri::Window) -> bool {
+    let next = !window.is_maximized().unwrap_or(false);
+    if next {
+        let _ = window.maximize();
+    } else {
+        let _ = window.unmaximize();
+    }
+    window.is_maximized().unwrap_or(next)
+}
+
+#[tauri::command]
+fn window_is_maximized(window: tauri::Window) -> bool {
+    window.is_maximized().unwrap_or(false)
+}
+
+#[tauri::command]
+fn window_close(window: tauri::Window) {
+    let _ = window.close();
+}
+
+#[tauri::command]
+fn window_start_dragging(window: tauri::Window) {
+    let _ = window.start_dragging();
+}
+
+#[cfg(target_os = "macos")]
 fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
     let file_new = MenuItem::with_id(app, "file_new", "New", true, Some("CmdOrCtrl+N"))?;
     let file_open = MenuItem::with_id(app, "file_open", "Open...", true, Some("CmdOrCtrl+O"))?;
@@ -139,7 +404,10 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
         true,
         Some("CmdOrCtrl+Shift+S"),
     )?;
-    let file_close = MenuItem::with_id(app, "file_close", "Close Board", true, Some("CmdOrCtrl+W"))?;
+    let file_export =
+        MenuItem::with_id(app, "file_export", "Export...", true, Some("CmdOrCtrl+E"))?;
+    let file_close =
+        MenuItem::with_id(app, "file_close", "Close Board", true, Some("CmdOrCtrl+W"))?;
     let file_menu = Submenu::with_items(
         app,
         "File",
@@ -151,63 +419,117 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
             &PredefinedMenuItem::separator(app)?,
             &file_save,
             &file_save_as,
+            &file_export,
             &PredefinedMenuItem::separator(app)?,
             &file_close,
             &PredefinedMenuItem::close_window(app, Some("Close Window"))?,
         ],
     )?;
 
-    let edit_menu = Submenu::with_items(
+    let settings_theme = MenuItem::with_id(
         app,
-        "Edit",
+        "settings_theme",
+        "Chuyển giao diện sáng / tối",
+        true,
+        None::<&str>,
+    )?;
+    let settings_shortcuts = MenuItem::with_id(
+        app,
+        "settings_shortcuts",
+        "Phím tắt",
+        true,
+        Some("CmdOrCtrl+/"),
+    )?;
+    let settings_menu = Submenu::with_items(
+        app,
+        "Settings",
         true,
         &[
-            &PredefinedMenuItem::undo(app, None)?,
-            &PredefinedMenuItem::redo(app, None)?,
+            &settings_theme,
             &PredefinedMenuItem::separator(app)?,
-            &PredefinedMenuItem::cut(app, None)?,
-            &PredefinedMenuItem::copy(app, None)?,
-            &PredefinedMenuItem::paste(app, None)?,
-            &PredefinedMenuItem::select_all(app, None)?,
+            &settings_shortcuts,
         ],
     )?;
 
-    #[cfg(target_os = "macos")]
-    {
-        let app_menu = Submenu::with_items(
-            app,
-            "DrawTeam",
-            true,
-            &[
-                &PredefinedMenuItem::about(app, None, None)?,
-                &PredefinedMenuItem::separator(app)?,
-                &PredefinedMenuItem::hide(app, None)?,
-                &PredefinedMenuItem::hide_others(app, None)?,
-                &PredefinedMenuItem::show_all(app, None)?,
-                &PredefinedMenuItem::separator(app)?,
-                &PredefinedMenuItem::quit(app, None)?,
-            ],
-        )?;
-        Menu::with_items(app, &[&app_menu, &file_menu, &edit_menu])
-    }
+    let app_menu = Submenu::with_items(
+        app,
+        "FSD",
+        true,
+        &[
+            &PredefinedMenuItem::about(app, None, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::hide(app, None)?,
+            &PredefinedMenuItem::hide_others(app, None)?,
+            &PredefinedMenuItem::show_all(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::quit(app, None)?,
+        ],
+    )?;
+    Menu::with_items(app, &[&app_menu, &file_menu, &settings_menu])
+}
 
-    #[cfg(not(target_os = "macos"))]
-    {
-        Menu::with_items(app, &[&file_menu, &edit_menu])
-    }
+#[derive(Clone, serde::Serialize)]
+struct FileDropEvent {
+    kind: &'static str,
+    paths: Vec<String>,
 }
 
 pub fn run() {
-    let app = tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
-        .menu(build_app_menu)
+        .plugin(tauri_plugin_notification::init());
+    #[cfg(target_os = "macos")]
+    let builder = builder.menu(build_app_menu);
+
+    let app = builder
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::DragDrop(drag_event) = event {
+                let payload = match drag_event {
+                    tauri::DragDropEvent::Enter { paths, .. } => Some(FileDropEvent {
+                        kind: "enter",
+                        paths: paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect(),
+                    }),
+                    tauri::DragDropEvent::Drop { paths, .. } => Some(FileDropEvent {
+                        kind: "drop",
+                        paths: paths
+                            .iter()
+                            .map(|p| p.to_string_lossy().into_owned())
+                            .collect(),
+                    }),
+                    tauri::DragDropEvent::Leave => Some(FileDropEvent {
+                        kind: "leave",
+                        paths: Vec::new(),
+                    }),
+                    _ => None,
+                };
+                if let Some(payload) = payload {
+                    fsd_core::utils::log_info(&format!(
+                        "[drag-drop] window={} kind={} paths={:?}",
+                        window.label(),
+                        payload.kind,
+                        payload.paths
+                    ));
+                    if let Err(err) = window.emit("fsd://file-drop", payload) {
+                        fsd_core::utils::log_error(&format!(
+                            "[drag-drop] emit fsd://file-drop thất bại: {err}"
+                        ));
+                    }
+                }
+            }
+        })
         .on_menu_event(|app, event| {
             let action = match event.id().as_ref() {
                 "file_new" => Some("new"),
                 "file_open" => Some("open"),
                 "file_save" => Some("save"),
                 "file_save_as" => Some("save_as"),
+                "file_export" => Some("export"),
                 "file_close" => Some("close"),
+                "settings_theme" => Some("toggle_theme"),
+                "settings_shortcuts" => Some("shortcuts"),
                 _ => None,
             };
             if let Some(action) = action {
@@ -215,24 +537,50 @@ pub fn run() {
             }
         })
         .setup(|app| {
+            #[cfg(not(target_os = "macos"))]
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_decorations(false);
+                let _ = window.set_shadow(true);
+            }
             let data_root = app
                 .path()
                 .app_data_dir()
                 .unwrap_or_else(|_| PathBuf::from(".fsd-data"));
-            app.manage(AppState::new(data_root.clone()));
-            app.manage(P2pRoomState::default());
+            if let Err(err) = fsd_core::utils::init_file_logger(
+                &data_root.join("logs"),
+                fsd_core::utils::DEFAULT_MAX_LOG_BYTES,
+                fsd_core::utils::DEFAULT_MAX_BACKUP_FILES,
+            ) {
+                eprintln!("[logger] không khởi tạo được file log: {err}");
+            }
+            let app_state = AppState::new(data_root.clone());
+            app.manage(app_state.clone());
+            app_state.spawn_linked_fsd_watcher(app.handle().clone());
+            let room_state = P2pRoomState::with_data_root(&data_root);
+            app.manage(room_state.clone());
             let core_root = data_root.join("p2p");
             let handle = app.handle().clone();
-            let room_state = app.state::<P2pRoomState>().inner().clone();
             tauri::async_runtime::spawn(async move {
-                match fsd_core::core::FSDCore::init(None, core_root).await {
+                let secret_key = match fsd_core::core::FSDCore::load_or_create_secret_key(&core_root) {
+                    Ok(key) => Some(key),
+                    Err(err) => {
+                        fsd_core::utils::log_error(&format!(
+                            "[p2p] không tải được secret.key ({err}); bỏ qua khởi tạo để tránh đổi EndpointId."
+                        ));
+                        return;
+                    }
+                };
+                match fsd_core::core::FSDCore::init(secret_key, core_root).await {
                     Ok(core) => {
                         let arc = std::sync::Arc::new(core);
                         room_state.set_core(arc.clone()).await;
                         handle.manage(arc);
+                        room_state.restore_persisted_rooms(handle, app_state).await;
                     }
                     Err(err) => {
-                        eprintln!("[p2p] khởi tạo FSDCore thất bại: {err}");
+                        fsd_core::utils::log_error(&format!(
+                            "[p2p] khởi tạo FSDCore thất bại: {err}"
+                        ));
                     }
                 }
             });
@@ -244,6 +592,13 @@ pub fn run() {
             rename_board,
             delete_board,
             dispatch_command,
+            get_undo_redo_state,
+            undo_board,
+            redo_board,
+            list_snapshots,
+            create_snapshot,
+            restore_snapshot,
+            delete_snapshot,
             get_linked_fsd_path,
             pick_save_fsd_path,
             pick_open_fsd_path,
@@ -253,12 +608,43 @@ pub fn run() {
             join_p2p_room,
             update_p2p_cursor,
             get_p2p_room_state,
+            set_p2p_room_active,
             set_p2p_peer_role,
             sync_p2p_tabs,
-            close_p2p_room
+            close_p2p_room,
+            get_merge_conflicts,
+            resolve_merge_conflicts,
+            get_storage_warnings,
+            dismiss_storage_warning,
+            window_minimize,
+            window_toggle_maximize,
+            window_is_maximized,
+            window_close,
+            window_start_dragging
         ])
-        .run(tauri::generate_context!());
-    if let Err(err) = app {
-        eprintln!("Failed to run Tauri application: {err}");
+        .build(tauri::generate_context!());
+    match app {
+        Ok(built) => {
+            built.run(|app_handle, event| {
+                if matches!(event, tauri::RunEvent::Exit) {
+                    if let Some(app_state) = app_handle.try_state::<AppState>() {
+                        app_state.flush_all_sync();
+                    }
+                    if let Some(core) = app_handle.try_state::<std::sync::Arc<fsd_core::core::FSDCore>>() {
+                        let core = core.inner().clone();
+                        tauri::async_runtime::block_on(async move {
+                            let _ = tokio::time::timeout(
+                                std::time::Duration::from_secs(2),
+                                core.shutdown(),
+                            )
+                            .await;
+                        });
+                    }
+                }
+            });
+        }
+        Err(err) => {
+            eprintln!("Failed to run Tauri application: {err}");
+        }
     }
 }

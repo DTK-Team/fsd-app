@@ -77,6 +77,71 @@ function onSelect(e: MouseEvent, item: LayerItem) {
   emit("select", item.nodeIds, e.shiftKey || e.ctrlKey || e.metaKey);
 }
 
+const focusedId = ref<string | null>(null);
+
+const rovingTabIndex = (item: LayerItem, index: number) => {
+  if (focusedId.value && rows.value.some((r) => r.item.id === focusedId.value)) {
+    return item.id === focusedId.value ? 0 : -1;
+  }
+  const firstSelected = rows.value.find((r) => r.selected);
+  if (firstSelected) return item.id === firstSelected.item.id ? 0 : -1;
+  return index === 0 ? 0 : -1;
+};
+
+async function focusTreeRow(index: number) {
+  const row = rows.value[index];
+  if (!row) return;
+  focusedId.value = row.item.id;
+  await nextTick();
+  const el = listRef.value?.querySelector<HTMLElement>(
+    `[data-layer-id="${CSS.escape(row.item.id)}"]`
+  );
+  el?.focus();
+}
+
+function onTreeKeydown(e: KeyboardEvent, item: LayerItem, index: number) {
+  if (e.target !== e.currentTarget) return;
+  const key = e.key;
+  if (key === "ArrowDown") {
+    e.preventDefault();
+    void focusTreeRow(Math.min(rows.value.length - 1, index + 1));
+  } else if (key === "ArrowUp") {
+    e.preventDefault();
+    void focusTreeRow(Math.max(0, index - 1));
+  } else if (key === "Home") {
+    e.preventDefault();
+    void focusTreeRow(0);
+  } else if (key === "End") {
+    e.preventDefault();
+    void focusTreeRow(rows.value.length - 1);
+  } else if (key === "ArrowRight" && item.children.length > 0) {
+    e.preventDefault();
+    if (!expanded.value.has(item.id)) {
+      toggle(item.id);
+    } else if (index + 1 < rows.value.length) {
+      void focusTreeRow(index + 1);
+    }
+  } else if (key === "ArrowLeft") {
+    e.preventDefault();
+    if (item.children.length > 0 && expanded.value.has(item.id)) {
+      toggle(item.id);
+    } else {
+      const currentDepth = rows.value[index]?.depth ?? 0;
+      if (currentDepth > 0) {
+        for (let i = index - 1; i >= 0; i--) {
+          if (rows.value[i].depth < currentDepth) {
+            void focusTreeRow(i);
+            break;
+          }
+        }
+      }
+    }
+  } else if (key === "Enter" || key === " ") {
+    e.preventDefault();
+    emit("select", item.nodeIds, e.shiftKey || e.ctrlKey || e.metaKey);
+  }
+}
+
 // ---------- Kéo dòng tới chỗ khác ----------
 const dragged = ref<LayerItem | null>(null);
 const drop = ref<{ targetId: string; position: DropPosition } | null>(null);
@@ -200,11 +265,13 @@ function rowClass(index: number) {
       <li
         v-for="({ item, depth, selected, inSelected }, index) in rows"
         :key="item.id"
+        :data-layer-id="item.id"
         role="treeitem"
+        :tabindex="rovingTabIndex(item, index)"
         :aria-level="depth + 1"
         :aria-selected="selected"
         :aria-expanded="item.children.length > 0 ? expanded.has(item.id) : undefined"
-        class="group relative flex h-8 cursor-default items-center gap-1 pr-1.5 text-xs select-none"
+        class="group relative flex h-8 cursor-default items-center gap-1 pr-1.5 text-xs select-none focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent-primary)]"
         :class="[rowClass(index), dropClass(item), { 'opacity-40': dragged?.id === item.id }]"
         :style="{
           paddingLeft: `${ROW_START + depth * INDENT}px`,
@@ -213,6 +280,8 @@ function rowClass(index: number) {
         :draggable="canEdit"
         @dragstart="onDragStart($event, item)"
         @dragover="onDragOver($event, item)"
+        @focus="focusedId = item.id"
+        @keydown="onTreeKeydown($event, item, index)"
         @click="onSelect($event, item)"
       >
         <button

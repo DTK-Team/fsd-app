@@ -101,17 +101,6 @@ export function addBoardTab(
   return { tab, tabs: next };
 }
 
-export function renameBoardTab(boardId: string, tabId: string, title: string): BoardTabEntry[] {
-  const clean = title.trim();
-  const map = readMap();
-  const current = normalizeTabs(boardId, map[boardId]);
-  if (!clean) return current;
-  const next = current.map((tab) => (tab.id === tabId ? { ...tab, title: clean } : tab));
-  map[boardId] = next;
-  writeMap(map);
-  return next;
-}
-
 export function removeBoardTab(boardId: string, tabId: string): BoardTabEntry[] {
   const map = readMap();
   const current = normalizeTabs(boardId, map[boardId]);

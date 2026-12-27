@@ -471,6 +471,71 @@ pub struct EphemeralPayload {
     pub dragging_ghost: Option<Vec<DraggingGhost>>,
 }
 
+/// Classification of a true 3-way CRDT merge conflict after common ancestor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictKind {
+    FieldModified,
+    EditVsDelete,
+    DeleteVsEdit,
+}
+
+/// Single node/field conflict surfaced in the GitHub-style Diff View (`TC-18`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NodeConflict {
+    pub id: String,
+    pub node_id: String,
+    pub node_name: String,
+    pub field: String,
+    pub kind: ConflictKind,
+    #[serde(default)]
+    pub local_value: Option<serde_json::Value>,
+    #[serde(default)]
+    pub remote_value: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tab_id: Option<String>,
+}
+
+/// User choice for resolving a merge conflict in Diff View.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ConflictResolution {
+    KeepLocal,
+    KeepRemote,
+    AutoMergeAll,
+}
+
+/// Resolution entry pairing a conflict ID with the user's chosen resolution.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConflictResolutionEntry {
+    pub conflict_id: String,
+    pub choice: ConflictResolution,
+}
+
+/// Category of storage recovery or corruption warning emitted by the backend.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageWarningKind {
+    ManifestCorrupt,
+    RecoveredFromBackup,
+    RecoveredFromWal,
+    WalTruncated,
+    CorruptQuarantined,
+}
+
+/// User-visible storage diagnostic warning shown on HomeView / EditorView.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StorageWarning {
+    pub board_id: String,
+    pub kind: StorageWarningKind,
+    pub message: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
 /// Parses and validates `manifest.json` (`BoardMeta`).
 ///
 /// Rejects missing `schemaVersion`, version `0`, unknown fields, or empty/malformed metadata

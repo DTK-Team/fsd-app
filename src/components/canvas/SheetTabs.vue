@@ -1,10 +1,10 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { Plus } from "lucide-vue-next";
-import { toast } from "vue-sonner";
 import type { BackendAdapter } from "../../adapters/backendAdapter";
 import { useSheets } from "../../composables/useSheets";
 import { SHEET_TITLE_MAX, validateSheetTitle, type Sheet } from "../../lib/canvas/sheets";
+import { notify } from "../../lib/notify";
 import CanvasContextMenu, { type MenuItem } from "./CanvasContextMenu.vue";
 
 const props = defineProps<{
@@ -20,7 +20,7 @@ const DRAG_TYPE = "application/x-fsd-sheet";
 const { sheets, ready, add, rename, remove, move, countNodes } = useSheets(
   props.adapter,
   props.boardId,
-  (message) => toast.error(message)
+  (message) => notify.error("Không thể cập nhật sheet", { description: message, id: "sheet-error" })
 );
 
 const stripRef = ref<HTMLElement | null>(null);
@@ -72,8 +72,14 @@ function commitRename() {
     edit.title,
     sheets.value.filter((item) => item.id !== edit.id)
   );
-  if (error) toast.error(error);
-  else void rename(edit.id, edit.title.trim());
+  if (error) {
+    notify.warning("Tên sheet không hợp lệ", {
+      description: error,
+      id: "sheet-title-error",
+    });
+  } else {
+    void rename(edit.id, edit.title.trim());
+  }
 }
 
 function onRenameKey(e: KeyboardEvent) {
@@ -85,6 +91,7 @@ function onRenameKey(e: KeyboardEvent) {
 // ---------- Menu chuột phải và xóa ----------
 const menu = ref<{ x: number; y: number; sheet: Sheet } | null>(null);
 const deleting = ref<Sheet | null>(null);
+const cancelDeleteBtnRef = ref<HTMLButtonElement | null>(null);
 const menuItems = computed<MenuItem[]>(() => [
   { id: "rename", label: "Đổi tên", disabled: !props.canEdit },
   {
@@ -95,6 +102,27 @@ const menuItems = computed<MenuItem[]>(() => [
     disabled: !props.canEdit || sheets.value.length === 1,
   },
 ]);
+
+function onDeleteKeydown(e: KeyboardEvent) {
+  if (e.key !== "Escape") return;
+  e.preventDefault();
+  e.stopPropagation();
+  deleting.value = null;
+}
+
+watch(deleting, async (next) => {
+  if (next) {
+    window.addEventListener("keydown", onDeleteKeydown, true);
+    await nextTick();
+    cancelDeleteBtnRef.value?.focus();
+  } else {
+    window.removeEventListener("keydown", onDeleteKeydown, true);
+  }
+});
+
+onBeforeUnmount(() => {
+  window.removeEventListener("keydown", onDeleteKeydown, true);
+});
 
 function onMenuAction(id: string) {
   const sheet = menu.value?.sheet;
@@ -233,26 +261,28 @@ function onWheel(e: WheelEvent) {
       aria-modal="true"
       aria-labelledby="delete-sheet-title"
       @click.self="deleting = null"
-      @keydown.esc.stop="deleting = null"
     >
       <div
         class="w-full max-w-sm rounded-xl border border-[var(--border-default)] bg-[var(--bg-app)] p-5 shadow-lg"
       >
-        <h3 id="delete-sheet-title" class="text-base font-semibold">Xóa "{{ deleting.title }}"?</h3>
+        <h3 id="delete-sheet-title" class="break-words text-base font-semibold">
+          Xóa "{{ deleting.title }}"?
+        </h3>
         <p class="mt-1 text-xs text-[var(--text-secondary)]">
           Mọi khối trong sheet này sẽ bị xóa và không hoàn tác được.
         </p>
         <div class="mt-4 flex justify-end gap-2">
           <button
+            ref="cancelDeleteBtnRef"
             type="button"
-            class="cursor-pointer rounded-md border border-[var(--border-default)] px-3 py-1.5 text-sm"
+            class="cursor-pointer rounded-md border border-[var(--border-default)] px-3 py-1.5 text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
             @click="deleting = null"
           >
             Hủy
           </button>
           <button
             type="button"
-            class="cursor-pointer rounded-md bg-[var(--danger)] px-3 py-1.5 text-sm font-medium text-white"
+            class="cursor-pointer rounded-md bg-[var(--danger-solid)] px-3 py-1.5 text-sm font-medium text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger)] focus-visible:ring-offset-1"
             @click="confirmDelete"
           >
             Xóa sheet

@@ -4,13 +4,23 @@ import type {
   BoardDelta,
   BoardMeta,
   BoardSnapshot,
+  ConflictResolutionEntry,
   EphemeralPayload,
+  NodeConflict,
   OpenFsdResult,
+  StorageWarning,
+  StorageWarningKind,
 } from "@drawteam/contract";
 
+export type EphemeralEvent = EphemeralPayload & { sheetId?: string | null };
 export type BoardDeltaListener = (delta: BoardDelta) => void;
-export type EphemeralListener = (payload: EphemeralPayload) => void;
-export type FileMenuAction = "new" | "open" | "save" | "save_as" | "close";
+export type EphemeralListener = (payload: EphemeralEvent) => void;
+export type FileMenuAction =
+  "new" | "open" | "save" | "save_as" | "export" | "close" | "shortcuts" | "toggle_theme";
+export interface FileDropEvent {
+  kind: "enter" | "drop" | "leave";
+  paths: string[];
+}
 export type Unsubscribe = () => void;
 
 export interface FsdSyncEvent {
@@ -18,6 +28,8 @@ export interface FsdSyncEvent {
   path: string;
   ok: boolean;
   error?: string;
+  title?: string;
+  renamedFromFinder?: boolean;
 }
 
 export interface RoomTabMeta {
@@ -31,6 +43,15 @@ export interface RoomPeerPresence {
   displayName: string;
   role: BoardAccessRole;
   online: boolean;
+  isOwner?: boolean;
+}
+
+export interface MergeConflictsResolvedEvent {
+  resolvedCount: number;
+  resolvedBy: string;
+  resolverName: string;
+  resolvedByIsLocal: boolean;
+  concurrent: boolean;
 }
 
 export interface RoomShareState {
@@ -38,8 +59,10 @@ export interface RoomShareState {
   role: BoardAccessRole;
   peers: RoomPeerPresence[];
   isShared?: boolean;
+  isOwner?: boolean;
   boardTitle?: string;
   tabs?: RoomTabMeta[];
+  connectedPeerCount?: number;
 }
 
 export interface BackendAdapter {
@@ -58,8 +81,22 @@ export interface BackendAdapter {
   ): Promise<Unsubscribe>;
   subscribeFsdSync?(boardId: string, listener: (event: FsdSyncEvent) => void): Promise<Unsubscribe>;
   subscribeFileMenu?(listener: (action: FileMenuAction) => void): Promise<Unsubscribe>;
+  subscribeFileDrop?(listener: (event: FileDropEvent) => void): Promise<Unsubscribe>;
+  subscribeMergeConflicts?(
+    boardId: string,
+    listener: (conflicts: NodeConflict[]) => void
+  ): Promise<Unsubscribe>;
+  subscribeMergeConflictsResolved?(
+    boardId: string,
+    listener: (event: MergeConflictsResolvedEvent) => void
+  ): Promise<Unsubscribe>;
+  subscribeStorageWarnings?(listener: (warnings: StorageWarning[]) => void): Promise<Unsubscribe>;
+  subscribeSnapshots?(
+    boardId: string,
+    listener: (items: SnapshotSummary[]) => void
+  ): Promise<Unsubscribe>;
   getLinkedFsdPath?(boardId: string): Promise<string | null>;
-  pickSaveFsdPath?(defaultName: string): Promise<string | null>;
+  pickSaveFsdPath?(defaultName: string, boardId?: string): Promise<string | null>;
   pickOpenFsdPath?(): Promise<string | null>;
   exportFsdArchive?(boardId: string, destPath: string): Promise<void>;
   openFsdArchive?(archivePath: string): Promise<OpenFsdResult>;
@@ -73,7 +110,44 @@ export interface BackendAdapter {
   ): Promise<void>;
   syncRoomTabs?(boardId: string, tabs: RoomTabMeta[]): Promise<void>;
   closeRoom?(boardId: string): Promise<RoomShareState>;
-  publishCursor?(boardId: string, payload: EphemeralPayload): Promise<void>;
+  publishCursor?(boardId: string, payload: EphemeralEvent): Promise<void>;
   getRoomShareState?(boardId: string): Promise<RoomShareState>;
+  setRoomActive?(boardId: string, active: boolean, displayName?: string): Promise<void>;
   setPeerRole?(boardId: string, peerId: string, role: BoardAccessRole): Promise<RoomShareState>;
+  getMergeConflicts?(boardId: string): Promise<NodeConflict[]>;
+  resolveMergeConflicts?(boardId: string, choices: ConflictResolutionEntry[]): Promise<number>;
+  getStorageWarnings?(): Promise<StorageWarning[]>;
+  dismissStorageWarning?(boardId: string, kind: StorageWarningKind): Promise<boolean>;
+  listSnapshots?(boardId: string): Promise<SnapshotSummary[]>;
+  createSnapshot?(
+    boardId: string,
+    label?: string | null,
+    isAuto?: boolean
+  ): Promise<SnapshotSummary | null>;
+  restoreSnapshot?(boardId: string, snapshotId: string): Promise<BoardSnapshot>;
+  deleteSnapshot?(boardId: string, snapshotId: string): Promise<void>;
+  getUndoRedoState?(boardId: string): Promise<UndoRedoState>;
+  undoBoard?(boardId: string): Promise<UndoRedoResult>;
+  redoBoard?(boardId: string): Promise<UndoRedoResult>;
+}
+
+export interface UndoRedoState {
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
+export interface UndoRedoResult {
+  snapshot: BoardSnapshot;
+  applied: boolean;
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
+export interface SnapshotSummary {
+  id: string;
+  createdAt: string;
+  label: string | null;
+  nodeCount: number;
+  isAuto: boolean;
+  hasPayload: boolean;
 }

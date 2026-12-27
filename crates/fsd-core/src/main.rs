@@ -1,6 +1,3 @@
-mod core;
-mod utils;
-
 use anyhow::Result;
 use iroh::{EndpointId, SecretKey};
 use iroh_gossip::TopicId;
@@ -11,7 +8,7 @@ use tokio::{
     sync::{RwLock, mpsc},
 };
 
-use crate::core::{ComponentInput, CoreEvent, FSDCore, PeerPresence, RoomRole};
+use fsd_core::core::{ComponentInput, CoreEvent, FSDCore, PeerPresence, RoomRole};
 
 const FIXED_TOPIC_BYTES: [u8; 32] = [42u8; 32];
 const NODE_A_KEY: [u8; 32] = [1u8; 32];
@@ -126,6 +123,49 @@ async fn main() -> Result<()> {
                 CoreEvent::SyncError { message, .. } => {
                     eprintln!("\n[SYNC ERROR] {}", message);
                 }
+                CoreEvent::ConflictsDetected {
+                    topic_id,
+                    conflicts,
+                } => {
+                    println!(
+                        "\n[CONFLICT] topic={} count={}",
+                        topic_id,
+                        conflicts.len()
+                    );
+                }
+                CoreEvent::ConflictsResolved {
+                    topic_id,
+                    remaining,
+                    resolved_count,
+                    resolver_name,
+                    concurrent,
+                    ..
+                } => {
+                    println!(
+                        "\n[CONFLICT RESOLVED] topic={} resolved={} remaining={} by={} concurrent={}",
+                        topic_id,
+                        resolved_count,
+                        remaining.len(),
+                        resolver_name,
+                        concurrent
+                    );
+                }
+                CoreEvent::RoomRecovered {
+                    topic_id,
+                    source,
+                    wal_frames_replayed,
+                    wal_truncated,
+                    quarantined_files,
+                } => {
+                    eprintln!(
+                        "\n[RECOVERED] topic={} source={} wal_frames={} truncated={} quarantined={}",
+                        topic_id,
+                        source,
+                        wal_frames_replayed,
+                        wal_truncated,
+                        quarantined_files.len()
+                    );
+                }
             }
         }
     });
@@ -134,6 +174,7 @@ async fn main() -> Result<()> {
         peer_id: my_peer_id.to_string(),
         display_name: display_name.to_string(),
         color: color.to_string(),
+        in_editor: true,
     };
 
     // open_room tự nạp snapshot cũ từ core_dir/room(s)/<topic_id>.fsd nếu có
