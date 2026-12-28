@@ -4,6 +4,9 @@ import { History, Layers, SlidersHorizontal } from "lucide-vue-next";
 import type { BoardMeta } from "@fsd/contract";
 import { formatDateTime } from "../../lib/format";
 import ResizableAside from "./ResizableAside.vue";
+import { useLocale } from "../../composables/useLocale";
+
+const { t } = useLocale();
 
 export type SidebarTab = "properties" | "layers" | "history";
 
@@ -27,12 +30,17 @@ const currentTab = computed<SidebarTab>({
   },
 });
 
-const TABS: { key: SidebarTab; label: string; title?: string; icon: Component }[] = [
-  { key: "properties", label: "Properties", icon: SlidersHorizontal },
-  { key: "layers", label: "Layers", icon: Layers },
-  { key: "history", label: "History", title: "Lịch sử phiên bản (Snapshot)", icon: History },
-];
-const currentIndex = computed(() => TABS.findIndex((tab) => tab.key === currentTab.value));
+const TABS = computed<{ key: SidebarTab; label: string; title?: string; icon: Component }[]>(() => [
+  { key: "properties", label: t("sidebar.properties"), icon: SlidersHorizontal },
+  { key: "layers", label: t("sidebar.layers"), icon: Layers },
+  {
+    key: "history",
+    label: t("sidebar.history"),
+    title: t("sidebar.historyTitle"),
+    icon: History,
+  },
+]);
+const currentIndex = computed(() => TABS.value.findIndex((tab) => tab.key === currentTab.value));
 </script>
 
 <template>
@@ -88,11 +96,11 @@ const currentIndex = computed(() => TABS.findIndex((tab) => tab.key === currentT
           <p
             class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase"
           >
-            Thông tin Board
+            {{ t("sidebar.boardInfo") }}
           </p>
           <p class="text-sm font-semibold">{{ board.title }}</p>
           <p class="text-xs text-[var(--text-secondary)]">
-            Cập nhật: {{ formatDateTime(board.updatedAt) }}
+            {{ t("sidebar.updated") }}: {{ formatDateTime(board.updatedAt) }}
           </p>
         </div>
 

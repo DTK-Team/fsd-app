@@ -35,7 +35,13 @@ export function formatRelativeTime(iso: string, nowMs = Date.now()): string {
 }
 
 export function toColorPickerHex(value: string, fallback: string): string {
-  return HEX_COLOR_RE.test(value) ? value : fallback;
+  const trimmed = value.trim();
+  if (HEX_COLOR_RE.test(trimmed)) return trimmed.toUpperCase();
+  if (VALID_HEX_RE.test(trimmed) && trimmed.length === 4) {
+    const [, r, g, b] = trimmed;
+    return `#${r}${r}${g}${g}${b}${b}`.toUpperCase();
+  }
+  return fallback;
 }
 
 export function normalizeHexColor(raw: string): string | null {

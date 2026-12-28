@@ -1,7 +1,7 @@
 import { computed, ref } from "vue";
 import type { BoardMeta } from "@fsd/contract";
 import type { BackendAdapter, RoomPeerPresence, RoomShareState } from "../adapters/backendAdapter";
-import { validateBoardName } from "../lib/home/boardValidation";
+import { normalizeBoardBaseName, validateBoardName } from "../lib/home/boardValidation";
 import {
   addBoardTab,
   clearBoardTabs,
@@ -363,7 +363,10 @@ export function useBoards(adapter: BackendAdapter) {
     space: SpaceKind,
     targetSpaceLabel?: string
   ): { ok: true; item: WorkspaceBoardItem } | { ok: false; message: string } {
-    const validationError = validateBoardName(rawName);
+    const validationError = validateBoardName(
+      rawName,
+      items.value.map((i) => i.name)
+    );
     if (validationError) {
       return { ok: false, message: validationError };
     }
@@ -403,15 +406,15 @@ export function useBoards(adapter: BackendAdapter) {
     if (!target) {
       return { ok: false, message: "Không tìm thấy tệp." };
     }
-    const cleanTitle = rawTitle
-      .trim()
-      .replace(/\.fsd$/i, "")
-      .trim();
-    const validationError = validateBoardName(cleanTitle);
+    const cleanTitle = normalizeBoardBaseName(rawTitle);
+    const validationError = validateBoardName(
+      cleanTitle,
+      items.value.filter((i) => i.id !== boardId).map((i) => i.name)
+    );
     if (validationError) {
       return { ok: false, message: validationError };
     }
-    const currentBase = target.name.replace(/\.fsd$/i, "").trim();
+    const currentBase = normalizeBoardBaseName(target.name);
     if (cleanTitle === currentBase) {
       return { ok: true, item: target };
     }
@@ -425,28 +428,31 @@ export function useBoards(adapter: BackendAdapter) {
       if (adapter.renameBoard) {
         try {
           nextMeta = await adapter.renameBoard(boardId, cleanTitle);
-        } catch {
-          if (adapter.createBoard) {
+        } catch (renameErr: unknown) {
+          const errMsg =
+            typeof renameErr === "string"
+              ? renameErr
+              : renameErr instanceof Error
+                ? renameErr.message
+                : "";
+          const isNotFound = /not found|không tìm thấy/i.test(errMsg);
+          if (isNotFound && adapter.createBoard) {
             await adapter.createBoard(target.meta);
             nextMeta = await adapter.renameBoard(boardId, cleanTitle);
           } else {
-            throw new Error("Không thể đổi tên tệp.");
+            throw renameErr;
           }
         }
       }
     } catch (err: unknown) {
+      const msg = typeof err === "string" ? err : err instanceof Error ? err.message : "";
       return {
         ok: false,
-        message:
-          err instanceof Error && err.message.trim() ? err.message : "Không thể đổi tên tệp.",
+        message: msg.trim() || "Không thể đổi tên tệp.",
       };
     }
 
-    const resolvedTitle =
-      nextMeta.title
-        ?.trim()
-        .replace(/\.fsd$/i, "")
-        .trim() || cleanTitle;
+    const resolvedTitle = normalizeBoardBaseName(nextMeta.title ?? "") || cleanTitle;
     const nextFileName = `${resolvedTitle}.fsd`;
     const entries = readSharedSpaces();
     if (boardId in entries) {

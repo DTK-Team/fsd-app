@@ -4,7 +4,7 @@ import SnapGuides from "./SnapGuides.vue";
 import { useSnapping } from "../../composables/useSnapping";
 import { heldNodes, type PeerHold } from "../../lib/canvas/peerHolds";
 import { createNode } from "../../lib/canvas/defaults";
-import { screenToWorld } from "../../lib/canvas/view";
+import { screenToWorld } from "../../lib/canvas/remoteCursor";
 import { provideImageAssets } from "../../composables/useImageAssets";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES } from "../../lib/canvas/imageFile";
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from "vue";
@@ -18,6 +18,10 @@ import { useTextEditor } from "../../composables/useTextEditor";
 import { useSelection } from "../../composables/useSelection";
 import { useViewport } from "../../composables/useViewport";
 import { useTheme } from "../../composables/useTheme";
+import { useLocale } from "../../composables/useLocale";
+import { MAX_FRAME_NAME_LENGTH } from "../../lib/inspector/propertyUtils";
+import { renderKonvaLayerToPngBlob } from "../../lib/export/konvaPngRenderer";
+import type { ExportBackground, ExportRect, ExportScale } from "../../lib/export/pngExport";
 import { useConnectors, type HandleKey } from "../../composables/useConnectors";
 import { useClipboard } from "../../composables/useClipboard";
 import { useKeyPan } from "../../composables/useKeyPan";
@@ -111,6 +115,7 @@ const emit = defineEmits<{
   /** Mở tab Layers ở bảng bên phải; bảng tự cuộn tới khối đang chọn. */
   (e: "show-layers"): void;
   (e: "jump-to-peer", peerId: string): void;
+  (e: "export-selected"): void;
 }>();
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -354,8 +359,11 @@ function geometryOf(id: string) {
 const CONNECTOR_CULL_PAD = 28;
 const NO_SELECTION: string[] = [];
 const lingeringIds = shallowRef<ReadonlySet<string>>(new Set());
+/** Đang xuất PNG: phải vẽ đủ mọi khối, không lọc theo camera hay mức zoom. */
+const exportingCanvas = ref(false);
 const renderedNodes = computed<ShapeNode[]>((previous) => {
   const sorted = board.sorted.value;
+  if (exportingCanvas.value) return sorted;
   const selectedIds = new Set<string>();
   if (selection.ids.value.length > 0) {
     const selectedAndFollowers = withFollowers(
@@ -449,26 +457,93 @@ watch(
   }
 );
 
+interface FrameRenameState {
+  nodeId: string;
+  value: string;
+  left: number;
+  top: number;
+  fontSize: number;
+}
+
+const frameRename = ref<FrameRenameState | null>(null);
+const frameRenameComposing = ref(false);
+const frameRenameInputRef = ref<HTMLInputElement | null>(null);
+
+function openFrameRename(nodeId: string, labelNode: Konva.Node) {
+  if (!guard.ensureCanEdit()) return;
+  const node = board.nodes.value.get(nodeId);
+  if (!node || node.kind !== "frame" || node.locked) return;
+  const stage = getStage();
+  if (!stage) return;
+  const rect = stage.container().getBoundingClientRect();
+  const origin = labelNode.getAbsoluteTransform().point({ x: 0, y: 0 });
+  const scale = stage.scaleX();
+  frameRename.value = {
+    nodeId,
+    value: node.name,
+    left: rect.left + origin.x,
+    top: rect.top + origin.y - 3,
+    fontSize: Math.max(11, Math.min(18, 12 * scale)),
+  };
+  frameRenameComposing.value = false;
+  void nextTick(() => {
+    frameRenameInputRef.value?.focus();
+    frameRenameInputRef.value?.select();
+  });
+}
+
+function cancelFrameRename() {
+  frameRename.value = null;
+  frameRenameComposing.value = false;
+}
+
+function commitFrameRename() {
+  const current = frameRename.value;
+  if (!current) return;
+  frameRename.value = null;
+  frameRenameComposing.value = false;
+  void renameLayer(current.nodeId, current.value);
+}
+
+function onFrameRenameKeydown(e: KeyboardEvent) {
+  e.stopPropagation();
+  if (e.isComposing || frameRenameComposing.value) return;
+  if (e.key === "Enter") {
+    e.preventDefault();
+    commitFrameRename();
+  } else if (e.key === "Escape") {
+    e.preventDefault();
+    cancelFrameRename();
+  }
+}
+
 function editingFieldOf(nodeId: string): number | null {
+  if (frameRename.value?.nodeId === nodeId) return 0;
   const state = textEditor.editing.value;
   return state?.nodeId === nodeId ? state.fieldIndex : null;
 }
 
 function onDoubleClick(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
-  const nodeId = isSelecting.value ? nodeIdOf(e.target) : null;
+  if (!isSelecting.value) return;
+  const nodeId = nodeIdOf(e.target);
   if (!nodeId || isHeld(nodeId)) return;
+  if (e.target.name() === "frame-label") {
+    openFrameRename(nodeId, e.target);
+    return;
+  }
   if (board.nodes.value.get(nodeId)?.kind === "image") pickImage(nodeId);
   else textEditor.open(nodeId);
 }
 
 const { isDark } = useTheme();
+const { t } = useLocale();
 
 // ---------- Lưới chấm (chỉ vẽ phần nhìn thấy, không tạo node) ----------
 let gridView: GridView | null = null;
 let gridOffset = { x: 0, y: 0 };
 // Vẽ theo điểm ảnh màn hình nên khoảng cách và cỡ chấm không đổi theo mức zoom.
 const gridConfig = computed(() => {
-  const dotColor = isDark.value ? "#3f3f46" : CANVAS_COLORS.gridDot;
+  const dotColor = isDark.value ? "#3f3f3f" : CANVAS_COLORS.gridDot;
   return {
     listening: false,
     visible: viewport.gridVisible.value,
@@ -1000,18 +1075,29 @@ const menuItems = computed<MenuItem[]>(() => {
   const hasSelection = selection.ids.value.length > 0;
   const copyItem: MenuItem = {
     id: "copy",
-    label: "Sao chép",
+    label: t("ctx.copy"),
     hint: `${MOD}C`,
     disabled: !hasSelection,
   };
   const layersItem: MenuItem = { id: "showLayers", label: "Xem trong Layers" };
+  const exportSelectedItem: MenuItem = {
+    id: "export-selected",
+    label: t("export.contextSelected"),
+    disabled: !hasSelection,
+    separatorBefore: true,
+  };
   // Can view: chỉ còn các thao tác không ghi dữ liệu.
-  if (!props.canEdit) return [copyItem, layersItem];
+  if (!props.canEdit) return [copyItem, layersItem, exportSelectedItem];
   const needsSelection = !hasSelection;
   return [
     copyItem,
-    { id: "paste", label: "Dán", hint: `${MOD}V`, disabled: !clipboard.hasClipboard.value },
-    { id: "duplicate", label: "Nhân bản", hint: `${MOD}D`, disabled: needsSelection },
+    {
+      id: "paste",
+      label: t("ctx.paste"),
+      hint: `${MOD}V`,
+      disabled: !clipboard.hasClipboard.value,
+    },
+    { id: "duplicate", label: t("ctx.duplicate"), hint: `${MOD}D`, disabled: needsSelection },
     {
       id: "group",
       label: "Gom nhóm",
@@ -1034,17 +1120,18 @@ const menuItems = computed<MenuItem[]>(() => {
     layersItem,
     {
       id: "forward",
-      label: "Đưa lên một lớp",
+      label: t("ctx.bringForward"),
       hint: `${MOD}]`,
       disabled: needsSelection,
       separatorBefore: true,
     },
-    { id: "backward", label: "Đẩy xuống một lớp", hint: `${MOD}[`, disabled: needsSelection },
-    { id: "front", label: "Đưa lên trên cùng", disabled: needsSelection },
-    { id: "back", label: "Đẩy xuống dưới cùng", disabled: needsSelection },
+    { id: "backward", label: t("ctx.sendBackward"), hint: `${MOD}[`, disabled: needsSelection },
+    { id: "front", label: t("ctx.toFront"), disabled: needsSelection },
+    { id: "back", label: t("ctx.toBack"), disabled: needsSelection },
+    exportSelectedItem,
     {
       id: "delete",
-      label: "Xóa",
+      label: t("ctx.delete"),
       hint: "Del",
       disabled: needsSelection,
       danger: true,
@@ -1063,6 +1150,7 @@ function onMenuAction(id: string) {
     backward: actions.backward,
     front: actions.toFront,
     back: actions.toBack,
+    "export-selected": () => emit("export-selected"),
     delete: actions.remove,
     group: actions.group,
     ungroup: actions.ungroup,
@@ -1115,7 +1203,7 @@ function onHostPointerLeave() {
   rulerPointer.value = null;
 }
 
-const { layers, selectLayer, setLayerFlags, moveLayer } = useLayers({
+const { layers, selectLayer, setLayerFlags, moveLayer, renameLayer } = useLayers({
   isHeld,
   board,
   selection,
@@ -1126,6 +1214,50 @@ const { layers, selectLayer, setLayerFlags, moveLayer } = useLayers({
 
 /** Khung nhìn hiện tại, để quy đổi con trỏ của người trong phòng. */
 const view = computed(() => ({ scale: viewport.scale.value, ...viewport.position.value }));
+async function setExportingCanvas(active: boolean): Promise<void> {
+  if (exportingCanvas.value === active) return;
+  exportingCanvas.value = active;
+  if (active) {
+    await nextTick();
+  }
+}
+
+async function exportPngBlob(options: {
+  rect: ExportRect;
+  scale: ExportScale;
+  background: ExportBackground;
+  includeGrid: boolean;
+  includeNodeIds: ReadonlySet<string> | null;
+}): Promise<Blob> {
+  const stage = getStage();
+  const layer = getContentLayer();
+  if (!stage || !layer) {
+    throw new Error("PNG_STAGE_NOT_READY");
+  }
+  const toggledHere = !exportingCanvas.value;
+  if (toggledHere) {
+    exportingCanvas.value = true;
+    await nextTick();
+  }
+  try {
+    return await renderKonvaLayerToPngBlob({ stage, layer, ...options });
+  } finally {
+    if (toggledHere) {
+      exportingCanvas.value = false;
+    }
+  }
+}
+
+function focusWorldPoint(worldX: number, worldY: number): void {
+  const stage = getStage();
+  if (!stage) return;
+  const currentScale = stage.scaleX() || 1;
+  const nextX = size.value.width / 2 - worldX * currentScale;
+  const nextY = size.value.height / 2 - worldY * currentScale;
+  stage.position({ x: nextX, y: nextY });
+  stage.batchDraw();
+  viewport.persist();
+}
 
 defineExpose({
   view,
@@ -1133,14 +1265,20 @@ defineExpose({
   panToCenter: viewport.panToCenter,
   createBlockAt,
   layers,
+  nodes: board.sorted,
+  setExportingCanvas,
+  exportPngBlob,
+  focusWorldPoint,
   selectLayer,
   setLayerFlags,
   moveLayer,
+  renameLayer,
   zoomIn: viewport.zoomIn,
   zoomOut: viewport.zoomOut,
   zoomTo: viewport.zoomTo,
   resetView: viewport.resetView,
   scale: viewport.scale,
+  viewportPosition: viewport.position,
   gridVisible: viewport.gridVisible,
   rulerVisible: viewport.rulerVisible,
 });
@@ -1272,6 +1410,24 @@ defineExpose({
       :state="textEditor.editing.value"
       :commit="textEditor.commit"
       @cancel="textEditor.cancel"
+    />
+    <input
+      v-if="frameRename"
+      ref="frameRenameInputRef"
+      v-model="frameRename.value"
+      type="text"
+      :maxlength="MAX_FRAME_NAME_LENGTH"
+      :aria-label="t('props.renameFrame')"
+      class="fixed z-50 min-w-[120px] rounded border border-[var(--accent-primary)] bg-[var(--bg-app)] px-1.5 py-0.5 font-medium text-[var(--text-primary)] shadow-sm outline-none"
+      :style="{
+        left: `${frameRename.left}px`,
+        top: `${frameRename.top}px`,
+        fontSize: `${frameRename.fontSize}px`,
+      }"
+      @compositionstart="frameRenameComposing = true"
+      @compositionend="frameRenameComposing = false"
+      @keydown="onFrameRenameKeydown"
+      @blur="commitFrameRename"
     />
     <CanvasContextMenu
       v-if="menuPosition"

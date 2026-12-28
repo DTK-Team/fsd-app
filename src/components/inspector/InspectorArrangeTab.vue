@@ -7,7 +7,7 @@ import {
   ArrowUpToLine,
   FlipHorizontal2,
   FlipVertical2,
-  RotateCcw,
+  RotateCw,
 } from "lucide-vue-next";
 import type { ShapeNode, ShapeStylePatch } from "@fsd/contract";
 import type { ZOrderOp } from "../../lib/canvas/zorder";
@@ -21,6 +21,9 @@ import {
 } from "../../lib/inspector/propertyUtils";
 import { NUDGE_SHIFT_STEP, NUDGE_STEP } from "../../lib/format";
 import NumericStepper from "../ui/NumericStepper.vue";
+import { useLocale } from "../../composables/useLocale";
+
+const { t } = useLocale();
 
 const props = defineProps<{
   nodes: ShapeNode[];
@@ -148,10 +151,10 @@ function stepField(key: TransformField, dir: 1 | -1) {
   applyDelta(key, dir * NUDGE_STEP);
 }
 
-function rotate90CounterClockwise() {
+function rotate90Clockwise() {
   if (props.disabled) return;
   const base = shared.value.rotation.mixed ? 0 : shared.value.rotation.value;
-  const next = (((base - 90) % 360) + 360) % 360;
+  const next = (((base + 90) % 360) + 360) % 360;
   drafts.rotation = String(next);
   fieldError.value = null;
   emit("commit", "rotation", next);
@@ -162,7 +165,9 @@ function rotate90CounterClockwise() {
   <div class="divide-y divide-[var(--border-default)]">
     <!-- Layer Order (Z-Order) -->
     <section class="space-y-2 px-3.5 py-3">
-      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Layer Order</span>
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">{{
+        t("props.layerOrder")
+      }}</span>
       <div class="grid grid-cols-2 gap-1.5">
         <button
           type="button"
@@ -171,7 +176,7 @@ function rotate90CounterClockwise() {
           @click="emit('reorder', 'front')"
         >
           <ArrowUpToLine class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          To Front
+          {{ t("props.toFront") }}
         </button>
         <button
           type="button"
@@ -180,7 +185,7 @@ function rotate90CounterClockwise() {
           @click="emit('reorder', 'back')"
         >
           <ArrowDownToLine class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          To Back
+          {{ t("props.toBack") }}
         </button>
         <button
           type="button"
@@ -189,7 +194,7 @@ function rotate90CounterClockwise() {
           @click="emit('reorder', 'forward')"
         >
           <ArrowUp class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          Bring Forward
+          {{ t("props.bringForward") }}
         </button>
         <button
           type="button"
@@ -198,14 +203,16 @@ function rotate90CounterClockwise() {
           @click="emit('reorder', 'backward')"
         >
           <ArrowDown class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          Send Backward
+          {{ t("props.sendBackward") }}
         </button>
       </div>
     </section>
 
     <!-- Size -->
     <section class="space-y-2 px-3.5 py-3">
-      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Size</span>
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">{{
+        t("props.size")
+      }}</span>
 
       <!-- Size W / H -->
       <div class="grid grid-cols-2 gap-1.5">
@@ -255,7 +262,9 @@ function rotate90CounterClockwise() {
 
     <!-- Position -->
     <section class="space-y-2 px-3.5 py-3">
-      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Position</span>
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">{{
+        t("props.position")
+      }}</span>
 
       <!-- Position X / Y -->
       <div class="grid grid-cols-2 gap-1.5">
@@ -304,10 +313,10 @@ function rotate90CounterClockwise() {
     <!-- Rotation & Flip -->
     <section class="space-y-2 px-3.5 py-3">
       <span class="block text-[11px] font-medium text-[var(--text-secondary)]">
-        Rotation &amp; Flip
+        {{ t("props.rotationFlip") }}
       </span>
 
-      <!-- Row 1: Rotation numeric + auto -90° CCW -->
+      <!-- Row 1: Rotation numeric + auto +90° CW -->
       <div class="grid grid-cols-2 gap-1.5">
         <label
           class="flex h-7 items-center gap-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 pr-1 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
@@ -332,13 +341,13 @@ function rotate90CounterClockwise() {
 
         <button
           type="button"
-          title="Rotate 90° counter-clockwise"
+          :title="t('props.rotateCw')"
           :disabled="disabled"
           class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
-          @click="rotate90CounterClockwise"
+          @click="rotate90Clockwise"
         >
-          <RotateCcw class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          <span>-90°</span>
+          <RotateCw class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
+          <span>90°</span>
         </button>
       </div>
 
@@ -346,7 +355,7 @@ function rotate90CounterClockwise() {
       <div class="grid grid-cols-2 gap-1.5">
         <button
           type="button"
-          title="Flip Horizontal"
+          :title="t('props.flipHorizontal')"
           :aria-pressed="isFlipH"
           :disabled="disabled"
           class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] px-2 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
@@ -358,12 +367,12 @@ function rotate90CounterClockwise() {
           @click="emit('update-style', { flipH: !isFlipH })"
         >
           <FlipHorizontal2 class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          <span>Horizontal</span>
+          <span>{{ t("props.horizontal") }}</span>
         </button>
 
         <button
           type="button"
-          title="Flip Vertical"
+          :title="t('props.flipVertical')"
           :aria-pressed="isFlipV"
           :disabled="disabled"
           class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] px-2 text-[11px] font-medium transition disabled:cursor-not-allowed disabled:opacity-50"
@@ -375,7 +384,7 @@ function rotate90CounterClockwise() {
           @click="emit('update-style', { flipV: !isFlipV })"
         >
           <FlipVertical2 class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          <span>Vertical</span>
+          <span>{{ t("props.vertical") }}</span>
         </button>
       </div>
 

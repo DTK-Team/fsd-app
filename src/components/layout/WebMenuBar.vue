@@ -6,6 +6,7 @@ import {
   Download,
   FilePlus2,
   FolderOpen,
+  Globe,
   Grid3x3,
   Keyboard,
   LogOut,
@@ -21,9 +22,11 @@ import {
 } from "lucide-vue-next";
 import type { FileMenuAction } from "../../adapters/backendAdapter";
 import { useTheme } from "../../composables/useTheme";
+import { useLocale, type Locale } from "../../composables/useLocale";
 import { useGrid, useRuler } from "../../composables/useViewport";
 
 const { isDark, toggleTheme } = useTheme();
+const { locale, setLocale, t } = useLocale();
 const { gridVisible } = useGrid();
 const { rulerVisible } = useRuler();
 
@@ -44,7 +47,7 @@ const emit = defineEmits<{
   (e: "action", action: FileMenuAction): void;
 }>();
 
-type OpenMenu = "file" | "settings" | "view" | "preferences" | null;
+type OpenMenu = "file" | "settings" | "view" | "preferences" | "language" | null;
 const openMenu = ref<OpenMenu>(null);
 const isMaximized = ref(false);
 const barRef = ref<HTMLElement | null>(null);
@@ -115,8 +118,13 @@ function toggleMenu(menu: Exclude<OpenMenu, null>): void {
   openMenu.value = openMenu.value === menu ? null : menu;
 }
 
-function handleMenuHover(menu: Exclude<OpenMenu, null>): void {
-  if (openMenu.value && openMenu.value !== menu) {
+function chooseLocale(next: Locale): void {
+  setLocale(next);
+  openMenu.value = null;
+}
+
+function handleMenuHover(menu: "file" | "settings" | "view" | "preferences"): void {
+  if (openMenu.value && openMenu.value !== menu && openMenu.value !== "language") {
     openMenu.value = menu;
   }
 }
@@ -191,7 +199,7 @@ onBeforeUnmount(() => {
           @click="toggleMenu('file')"
           @mouseenter="handleMenuHover('file')"
         >
-          File
+          {{ t("menu.file") }}
         </button>
 
         <Transition name="fsd-menu">
@@ -209,7 +217,7 @@ onBeforeUnmount(() => {
             >
               <span class="inline-flex items-center gap-2">
                 <FilePlus2 class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>New</span>
+                <span>{{ t("menu.new") }}</span>
               </span>
               <kbd class="fsd-menu-kbd">{{ shortcuts.new }}</kbd>
             </button>
@@ -222,7 +230,7 @@ onBeforeUnmount(() => {
             >
               <span class="inline-flex items-center gap-2">
                 <FolderOpen class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>Open…</span>
+                <span>{{ t("menu.open") }}</span>
               </span>
               <kbd class="fsd-menu-kbd">{{ shortcuts.open }}</kbd>
             </button>
@@ -238,7 +246,7 @@ onBeforeUnmount(() => {
             >
               <span class="inline-flex items-center gap-2">
                 <Save class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>Save</span>
+                <span>{{ t("menu.save") }}</span>
               </span>
               <kbd class="fsd-menu-kbd">{{ shortcuts.save }}</kbd>
             </button>
@@ -251,7 +259,7 @@ onBeforeUnmount(() => {
             >
               <span class="inline-flex items-center gap-2">
                 <SaveAll class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>Save As…</span>
+                <span>{{ t("menu.saveAs") }}</span>
               </span>
               <kbd class="fsd-menu-kbd">{{ shortcuts.saveAs }}</kbd>
             </button>
@@ -264,7 +272,7 @@ onBeforeUnmount(() => {
             >
               <span class="inline-flex items-center gap-2">
                 <Download class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>Export…</span>
+                <span>{{ t("menu.export") }}</span>
               </span>
               <kbd class="fsd-menu-kbd">{{ shortcuts.export }}</kbd>
             </button>
@@ -280,7 +288,7 @@ onBeforeUnmount(() => {
             >
               <span class="inline-flex items-center gap-2">
                 <X class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>Close Board</span>
+                <span>{{ t("menu.closeBoard") }}</span>
               </span>
               <kbd class="fsd-menu-kbd">{{ shortcuts.close }}</kbd>
             </button>
@@ -293,7 +301,7 @@ onBeforeUnmount(() => {
             >
               <span class="inline-flex items-center gap-2">
                 <LogOut class="h-3.5 w-3.5 opacity-80" aria-hidden="true" />
-                <span>Exit</span>
+                <span>{{ t("menu.closeWindow") }}</span>
               </span>
               <kbd class="fsd-menu-kbd">{{ shortcuts.exit }}</kbd>
             </button>
@@ -316,7 +324,7 @@ onBeforeUnmount(() => {
           @click="toggleMenu('settings')"
           @mouseenter="handleMenuHover('settings')"
         >
-          Settings
+          {{ t("menu.settings") }}
         </button>
 
         <Transition name="fsd-menu">
@@ -334,7 +342,7 @@ onBeforeUnmount(() => {
             >
               <span class="inline-flex items-center gap-2">
                 <Keyboard class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>Keyboard Shortcuts…</span>
+                <span>{{ t("menu.shortcuts") }}</span>
               </span>
               <kbd class="fsd-menu-kbd">{{ shortcuts.help }}</kbd>
             </button>
@@ -357,7 +365,7 @@ onBeforeUnmount(() => {
           @click="toggleMenu('view')"
           @mouseenter="handleMenuHover('view')"
         >
-          View
+          {{ t("menu.view") }}
         </button>
 
         <Transition name="fsd-menu">
@@ -376,7 +384,7 @@ onBeforeUnmount(() => {
             >
               <span class="inline-flex items-center gap-2">
                 <Grid3x3 class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>Grid</span>
+                <span>{{ t("sidebar.grid") }}</span>
               </span>
               <Check
                 v-if="gridVisible"
@@ -394,7 +402,7 @@ onBeforeUnmount(() => {
             >
               <span class="inline-flex items-center gap-2">
                 <Ruler class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>Ruler</span>
+                <span>{{ t("menu.ruler") }}</span>
               </span>
               <Check
                 v-if="rulerVisible"
@@ -412,7 +420,7 @@ onBeforeUnmount(() => {
             >
               <span class="inline-flex items-center gap-2">
                 <Moon class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
-                <span>Dark Mode</span>
+                <span>{{ t("menu.darkMode") }}</span>
               </span>
               <Check
                 v-if="isDark"
@@ -439,7 +447,7 @@ onBeforeUnmount(() => {
           @click="toggleMenu('preferences')"
           @mouseenter="handleMenuHover('preferences')"
         >
-          <span>Preferences</span>
+          <span>{{ t("menu.preferences") }}</span>
           <span
             v-if="mcpActive"
             class="h-1.5 w-1.5 rounded-full bg-[var(--success)]"
@@ -466,7 +474,7 @@ onBeforeUnmount(() => {
                   class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]"
                   aria-hidden="true"
                 />
-                <span class="truncate">MCP Server…</span>
+                <span class="truncate">{{ t("menu.mcpServer") }}</span>
               </span>
               <span
                 class="inline-flex shrink-0 items-center gap-1 rounded-full px-1.5 py-0.5 text-[10px] font-medium leading-none"
@@ -509,7 +517,7 @@ onBeforeUnmount(() => {
       </span>
     </div>
 
-    <!-- Right: drag filler + theme toggle + caption controls -->
+    <!-- Right: drag filler + language switcher + theme toggle + caption controls -->
     <div class="flex h-full min-w-0 items-center justify-end">
       <div
         class="h-full min-w-[12px] flex-1"
@@ -517,10 +525,58 @@ onBeforeUnmount(() => {
         @dblclick="handleToggleMaximize"
       />
 
+      <!-- Language switcher (Globe) -->
+      <div class="relative mr-0.5 flex h-full items-center">
+        <button
+          type="button"
+          :aria-expanded="openMenu === 'language'"
+          :aria-label="t('menu.language')"
+          :title="`${t('menu.language')}: ${locale === 'vi' ? 'Tiếng Việt' : 'English'}`"
+          class="inline-flex h-6.5 w-6.5 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors"
+          :class="
+            openMenu === 'language'
+              ? 'bg-[var(--text-primary)]/[0.09] text-[var(--text-primary)]'
+              : 'text-[var(--text-secondary)] hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]'
+          "
+          @click="toggleMenu('language')"
+        >
+          <Globe class="h-3.5 w-3.5" />
+        </button>
+
+        <div
+          v-if="openMenu === 'language'"
+          role="menu"
+          class="absolute top-full right-0 mt-1 w-40 rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1 text-[12.5px] text-[var(--text-primary)] shadow-[0_12px_32px_-8px_rgba(9,9,11,0.16),0_2px_6px_-2px_rgba(9,9,11,0.06)] dark:shadow-[0_16px_36px_-8px_rgba(0,0,0,0.55)]"
+        >
+          <button
+            type="button"
+            role="menuitemradio"
+            :aria-checked="locale === 'vi'"
+            class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)]"
+            :class="locale === 'vi' ? 'font-semibold' : ''"
+            @click="chooseLocale('vi')"
+          >
+            <span>Tiếng Việt</span>
+            <Check v-if="locale === 'vi'" class="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+          </button>
+          <button
+            type="button"
+            role="menuitemradio"
+            :aria-checked="locale === 'en'"
+            class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)]"
+            :class="locale === 'en' ? 'font-semibold' : ''"
+            @click="chooseLocale('en')"
+          >
+            <span>English</span>
+            <Check v-if="locale === 'en'" class="h-3.5 w-3.5 text-[var(--accent-primary)]" />
+          </button>
+        </div>
+      </div>
+
       <button
         type="button"
-        :aria-label="isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'"
-        :title="isDark ? 'Chuyển sang giao diện sáng' : 'Chuyển sang giao diện tối'"
+        :aria-label="isDark ? t('menu.switchToLight') : t('menu.switchToDark')"
+        :title="isDark ? t('menu.switchToLight') : t('menu.switchToDark')"
         class="mr-2 inline-flex h-6.5 w-6.5 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition-colors hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         @click="toggleTheme"
       >
@@ -533,7 +589,7 @@ onBeforeUnmount(() => {
         <div class="flex h-full items-stretch">
           <button
             type="button"
-            aria-label="Thu nhỏ cửa sổ"
+            :aria-label="t('menu.minimize')"
             class="inline-flex w-11 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition-colors duration-100 hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]"
             @click="handleMinimize"
           >
@@ -541,7 +597,7 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            :aria-label="isMaximized ? 'Khôi phục cửa sổ' : 'Phóng to cửa sổ'"
+            :aria-label="isMaximized ? t('menu.restore') : t('menu.maximize')"
             class="inline-flex w-11 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition-colors duration-100 hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)]"
             @click="handleToggleMaximize"
           >
@@ -550,7 +606,7 @@ onBeforeUnmount(() => {
           </button>
           <button
             type="button"
-            aria-label="Đóng ứng dụng"
+            :aria-label="t('menu.closeApp')"
             class="inline-flex w-11 cursor-pointer items-center justify-center text-[var(--text-secondary)] transition-colors duration-100 hover:bg-[#c42b1c] hover:text-white"
             @click="handleCloseWindow"
           >

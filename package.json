@@ -8,7 +8,7 @@
     "build": "vue-tsc --noEmit && vite build",
     "lint": "eslint src packages/contract/src packages/contract/tests",
     "format:check": "prettier --check src packages/contract/src packages/contract/tests README.md",
-    "test": "npm --prefix packages/contract test",
+    "test": "npm --prefix packages/contract test && node scripts/run-frontend-tests.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

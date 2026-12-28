@@ -26,6 +26,7 @@ import type {
   UndoRedoState,
   Unsubscribe,
 } from "./backendAdapter";
+import { normalizeBoardBaseName, validateBoardName } from "../lib/home/boardValidation";
 
 const DEFAULT_BOARD_ID = "board-starter";
 const MAX_MOCK_UNDO_STEPS = 100;
@@ -189,14 +190,15 @@ export class MockAdapter implements BackendAdapter {
   }
 
   async renameBoard(boardId: string, title: string): Promise<BoardMeta> {
-    const clean = title
-      .trim()
-      .replace(/\.fsd$/i, "")
-      .trim();
-    if (!clean) {
-      throw new Error("Tên board không được để trống");
-    }
     const existing = await this.openBoard(boardId);
+    const otherNames = Array.from(this.snapshots.values())
+      .filter((s) => s.meta.id !== boardId)
+      .map((s) => s.meta.title);
+    const validationError = validateBoardName(title, otherNames);
+    if (validationError) {
+      throw new Error(validationError);
+    }
+    const clean = normalizeBoardBaseName(title);
     const nextMeta: BoardMeta = {
       ...existing.meta,
       title: clean,
