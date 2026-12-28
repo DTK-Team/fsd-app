@@ -185,14 +185,22 @@ export function useProperties(
   }
 
   async function updateName(rawName: string, targetId?: string): Promise<void> {
-    const board = ensureWritable();
+    if (!canEdit.value) {
+      notify.readOnly();
+      return;
+    }
+    const board = boardRef.value;
     if (!board) return;
     const target = targetId
       ? board.nodes.value.get(targetId)
       : selectedNodes.value.length === 1
         ? selectedNodes.value[0]
         : undefined;
-    if (!target || target.locked) return;
+    if (!target) return;
+    if (target.locked) {
+      notify.locked();
+      return;
+    }
     const trimmed = rawName.trim().slice(0, MAX_FRAME_NAME_LENGTH);
     if (!trimmed || trimmed === target.name) return;
     try {
