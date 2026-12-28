@@ -100,7 +100,12 @@ fn is_same_target_file(
 
 fn strip_fsd_suffix(raw: &str) -> &str {
     let trimmed = raw.trim();
-    if trimmed.len() >= 4 && trimmed[trimmed.len() - 4..].eq_ignore_ascii_case(".fsd") {
+    if trimmed
+        .as_bytes()
+        .len()
+        .checked_sub(4)
+        .is_some_and(|idx| trimmed.as_bytes()[idx..].eq_ignore_ascii_case(b".fsd"))
+    {
         trimmed[..trimmed.len() - 4].trim()
     } else {
         trimmed
@@ -3624,6 +3629,18 @@ mod tests {
             .rename_board_sync("b2", "Trang đăng nhập (v2)")
             .expect("valid rename should succeed");
         assert_eq!(ok.title, "Trang đăng nhập (v2)");
+
+        // Tên tiếng Việt nhiều byte tại vị trí len - 4 không được panic
+        for utf8_title in ["Bản vẽ 1", "Tiếng", "Mẫu 1"] {
+            let renamed = state
+                .rename_board_sync("b2", utf8_title)
+                .expect("Vietnamese UTF-8 title should succeed without panic");
+            assert_eq!(renamed.title, utf8_title);
+        }
+        let with_upper_ext = state
+            .rename_board_sync("b2", "Bản vẽ 1.FSD")
+            .expect("UTF-8 title with uppercase .FSD suffix should strip cleanly");
+        assert_eq!(with_upper_ext.title, "Bản vẽ 1");
 
         let _ = fs::remove_dir_all(&root);
     }

@@ -69,8 +69,11 @@ fn sanitize_png_filename(raw: &str) -> Result<String, ExportError> {
         return Err(ExportError::InvalidPath);
     }
 
-    let has_png_ext = base_trimmed.len() >= 4
-        && base_trimmed[base_trimmed.len() - 4..].eq_ignore_ascii_case(".png");
+    let has_png_ext = base_trimmed
+        .as_bytes()
+        .len()
+        .checked_sub(4)
+        .is_some_and(|idx| base_trimmed.as_bytes()[idx..].eq_ignore_ascii_case(b".png"));
     let stem = if has_png_ext {
         base_trimmed[..base_trimmed.len() - 4].trim_end_matches('.')
     } else {
@@ -286,6 +289,31 @@ mod tests {
             save_png_batch_sync(&dir, &bad).unwrap_err(),
             ExportError::InvalidPath
         );
+
+        // Tên tiếng Việt nhiều byte tại vị trí len - 4 không được panic
+        let utf8_files = vec![
+            ExportPngFile {
+                filename: "Tiếng".to_string(),
+                bytes: fake_png_bytes(),
+            },
+            ExportPngFile {
+                filename: "Bản vẽ 1".to_string(),
+                bytes: fake_png_bytes(),
+            },
+            ExportPngFile {
+                filename: "Tiếng...".to_string(),
+                bytes: fake_png_bytes(),
+            },
+            ExportPngFile {
+                filename: "Bản vẽ 1.PNG".to_string(),
+                bytes: fake_png_bytes(),
+            },
+        ];
+        let utf8_saved = save_png_batch_sync(&dir, &utf8_files).unwrap();
+        assert_eq!(utf8_saved.len(), 4);
+        assert!(dir.join("Tiếng.png").is_file());
+        assert!(dir.join("Bản vẽ 1.png").is_file());
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

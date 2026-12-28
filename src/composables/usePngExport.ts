@@ -8,6 +8,7 @@ import { useLocale } from "./useLocale";
 const BLOB_REVOKE_DELAY_MS = 1000;
 
 export interface ExportStageApi {
+  setExportingCanvas?(active: boolean): Promise<void>;
   exportPngBlob(options: {
     rect: ExportRect;
     scale: ExportScale;
@@ -67,15 +68,20 @@ export function usePngExport(options: {
     exportPngError.value = null;
     try {
       const rendered: Array<{ filename: string; blob: Blob }> = [];
-      for (const target of request.targets) {
-        const blob = await stageApi.exportPngBlob({
-          rect: target.rect,
-          scale: request.scale,
-          background: request.background,
-          includeGrid: request.includeGrid,
-          includeNodeIds: target.includeNodeIds,
-        });
-        rendered.push({ filename: target.filename, blob });
+      await stageApi.setExportingCanvas?.(true);
+      try {
+        for (const target of request.targets) {
+          const blob = await stageApi.exportPngBlob({
+            rect: target.rect,
+            scale: request.scale,
+            background: request.background,
+            includeGrid: request.includeGrid,
+            includeNodeIds: target.includeNodeIds,
+          });
+          rendered.push({ filename: target.filename, blob });
+        }
+      } finally {
+        await stageApi.setExportingCanvas?.(false);
       }
 
       if (rendered.length === 1) {

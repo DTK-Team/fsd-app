@@ -188,7 +188,7 @@ export function useProperties(
     const board = ensureWritable();
     if (!board) return;
     const target = targetId
-      ? selectedNodes.value.find((n) => n.id === targetId)
+      ? board.nodes.value.get(targetId)
       : selectedNodes.value.length === 1
         ? selectedNodes.value[0]
         : undefined;

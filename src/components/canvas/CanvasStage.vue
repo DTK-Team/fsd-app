@@ -96,6 +96,7 @@ const emit = defineEmits<{
   (e: "selection-change", ids: string[]): void;
   (e: "undo"): void;
   (e: "redo"): void;
+  (e: "export-selected"): void;
 }>();
 
 const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
@@ -235,9 +236,10 @@ const clipFuncs = computed(() => {
 });
 
 const CONNECTOR_CULL_PAD = 28;
+const exportingCanvas = ref(false);
 const renderedNodes = computed<ShapeNode[]>(() => {
   const sorted = board.sorted.value;
-  if (sorted.length < VIEWPORT_CULL_THRESHOLD) return sorted;
+  if (exportingCanvas.value || sorted.length < VIEWPORT_CULL_THRESHOLD) return sorted;
 
   const alwaysIncludeIds = new Set<string>();
   if (selection.ids.value.length > 0) {
@@ -860,29 +862,41 @@ const menuItems = computed<MenuItem[]>(() => {
   const hasSelection = selection.ids.value.length > 0;
   const copyItem: MenuItem = {
     id: "copy",
-    label: "Sao chép",
+    label: t("ctx.copy"),
     hint: `${MOD}C`,
     disabled: !hasSelection,
   };
-  if (!props.canEdit) return [copyItem]; // Can view: chỉ còn Sao chép
+  const exportSelectedItem: MenuItem = {
+    id: "export-selected",
+    label: t("export.contextSelected"),
+    disabled: !hasSelection,
+    separatorBefore: true,
+  };
+  if (!props.canEdit) return [copyItem, exportSelectedItem];
   const needsSelection = !hasSelection;
   return [
     copyItem,
-    { id: "paste", label: "Dán", hint: `${MOD}V`, disabled: !clipboard.hasClipboard.value },
-    { id: "duplicate", label: "Nhân bản", hint: `${MOD}D`, disabled: needsSelection },
+    {
+      id: "paste",
+      label: t("ctx.paste"),
+      hint: `${MOD}V`,
+      disabled: !clipboard.hasClipboard.value,
+    },
+    { id: "duplicate", label: t("ctx.duplicate"), hint: `${MOD}D`, disabled: needsSelection },
     {
       id: "forward",
-      label: "Đưa lên một lớp",
+      label: t("ctx.bringForward"),
       hint: `${MOD}]`,
       disabled: needsSelection,
       separatorBefore: true,
     },
-    { id: "backward", label: "Đẩy xuống một lớp", hint: `${MOD}[`, disabled: needsSelection },
-    { id: "front", label: "Đưa lên trên cùng", disabled: needsSelection },
-    { id: "back", label: "Đẩy xuống dưới cùng", disabled: needsSelection },
+    { id: "backward", label: t("ctx.sendBackward"), hint: `${MOD}[`, disabled: needsSelection },
+    { id: "front", label: t("ctx.toFront"), disabled: needsSelection },
+    { id: "back", label: t("ctx.toBack"), disabled: needsSelection },
+    exportSelectedItem,
     {
       id: "delete",
-      label: "Xóa",
+      label: t("ctx.delete"),
       hint: "Del",
       disabled: needsSelection,
       danger: true,
@@ -901,6 +915,7 @@ function onMenuAction(id: string) {
     backward: actions.backward,
     front: actions.toFront,
     back: actions.toBack,
+    "export-selected": () => emit("export-selected"),
     delete: actions.remove,
   };
   map[id]?.();
@@ -949,6 +964,14 @@ const { layers, selectLayer, setLayerFlags, moveLayer, renameLayer } = useLayers
   notify: guard.notify,
 });
 
+async function setExportingCanvas(active: boolean): Promise<void> {
+  if (exportingCanvas.value === active) return;
+  exportingCanvas.value = active;
+  if (active) {
+    await nextTick();
+  }
+}
+
 async function exportPngBlob(options: {
   rect: ExportRect;
   scale: ExportScale;
@@ -961,14 +984,38 @@ async function exportPngBlob(options: {
   if (!stage || !layer) {
     throw new Error("PNG_STAGE_NOT_READY");
   }
-  return renderKonvaLayerToPngBlob({ stage, layer, ...options });
+  const toggledHere = !exportingCanvas.value;
+  if (toggledHere) {
+    exportingCanvas.value = true;
+    await nextTick();
+  }
+  try {
+    return await renderKonvaLayerToPngBlob({ stage, layer, ...options });
+  } finally {
+    if (toggledHere) {
+      exportingCanvas.value = false;
+    }
+  }
+}
+
+function focusWorldPoint(worldX: number, worldY: number): void {
+  const stage = getStage();
+  if (!stage) return;
+  const currentScale = stage.scaleX() || 1;
+  const nextX = size.value.width / 2 - worldX * currentScale;
+  const nextY = size.value.height / 2 - worldY * currentScale;
+  stage.position({ x: nextX, y: nextY });
+  stage.batchDraw();
+  viewport.persist();
 }
 
 defineExpose({
   createBlockAt,
   layers,
   nodes: board.sorted,
+  setExportingCanvas,
   exportPngBlob,
+  focusWorldPoint,
   selectLayer,
   setLayerFlags,
   moveLayer,
@@ -978,6 +1025,7 @@ defineExpose({
   zoomTo: viewport.zoomTo,
   resetView: viewport.resetView,
   scale: viewport.scale,
+  viewportPosition: viewport.position,
   gridVisible: viewport.gridVisible,
   rulerVisible: viewport.rulerVisible,
 });

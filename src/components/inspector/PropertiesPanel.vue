@@ -93,11 +93,15 @@ const selectedFrame = computed(() => {
 const frameNameDisabled = computed(() => isReadOnly.value || Boolean(selectedFrame.value?.locked));
 const frameNameDraft = ref("");
 const frameNameFocused = ref(false);
+const editingFrameId = ref<string | null>(null);
 const frameNameComposing = ref(false);
 
 watch(
   () => [selectedFrame.value?.id, selectedFrame.value?.name] as const,
-  ([, name]) => {
+  ([nextId, name]) => {
+    if (frameNameFocused.value && editingFrameId.value && editingFrameId.value !== nextId) {
+      commitFrameName();
+    }
     if (!frameNameFocused.value) {
       frameNameDraft.value = name ?? "";
     }
@@ -105,22 +109,32 @@ watch(
   { immediate: true }
 );
 
+function startFrameNameEdit() {
+  frameNameFocused.value = true;
+  editingFrameId.value = selectedFrame.value?.id ?? null;
+}
+
 function commitFrameName() {
+  const targetId = editingFrameId.value ?? selectedFrame.value?.id ?? null;
   frameNameFocused.value = false;
-  if (!selectedFrame.value) return;
-  if (frameNameDisabled.value) {
-    frameNameDraft.value = selectedFrame.value.name;
+  editingFrameId.value = null;
+  if (!targetId) return;
+
+  const isSameFrame = selectedFrame.value?.id === targetId;
+  if (isSameFrame && frameNameDisabled.value) {
+    frameNameDraft.value = selectedFrame.value?.name ?? "";
     return;
   }
+
   const trimmed = frameNameDraft.value.trim().slice(0, MAX_FRAME_NAME_LENGTH);
-  if (!trimmed) {
-    frameNameDraft.value = selectedFrame.value.name;
-    return;
+  if (trimmed) {
+    if (!isSameFrame || trimmed !== selectedFrame.value?.name) {
+      void updateName(trimmed, targetId);
+    }
   }
-  frameNameDraft.value = trimmed;
-  if (trimmed !== selectedFrame.value.name) {
-    void updateName(trimmed, selectedFrame.value.id);
-  }
+  frameNameDraft.value = isSameFrame
+    ? trimmed || (selectedFrame.value?.name ?? "")
+    : (selectedFrame.value?.name ?? "");
 }
 
 function onFrameNameKeydown(e: KeyboardEvent) {
@@ -132,6 +146,7 @@ function onFrameNameKeydown(e: KeyboardEvent) {
     e.preventDefault();
     frameNameDraft.value = selectedFrame.value?.name ?? "";
     frameNameFocused.value = false;
+    editingFrameId.value = null;
     (e.target as HTMLInputElement).blur();
   }
 }
@@ -218,7 +233,7 @@ function onFrameNameKeydown(e: KeyboardEvent) {
           :disabled="frameNameDisabled"
           :placeholder="t('props.frameNamePlaceholder')"
           class="h-7 w-full rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-xs font-medium text-[var(--text-primary)] outline-none transition hover:border-[var(--border-strong)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-app)] disabled:cursor-not-allowed disabled:opacity-55"
-          @focus="frameNameFocused = true"
+          @focus="startFrameNameEdit"
           @compositionstart="frameNameComposing = true"
           @compositionend="frameNameComposing = false"
           @blur="commitFrameName"
