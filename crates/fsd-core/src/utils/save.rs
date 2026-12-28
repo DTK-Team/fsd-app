@@ -121,6 +121,8 @@ fn write_bytes_atomic_durable_unlocked(
             use std::os::unix::fs::PermissionsExt;
             let _ = file.set_permissions(fs::Permissions::from_mode(0o600));
         }
+        #[cfg(not(unix))]
+        let _ = mode_0600;
         file.sync_all()?;
         drop(file);
         fs::rename(&tmp_path, path)?;
