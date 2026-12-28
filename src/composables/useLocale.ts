@@ -209,6 +209,11 @@ const MESSAGES = {
     "ctx.toFront": "Đưa lên trên cùng",
     "ctx.toBack": "Đẩy xuống dưới cùng",
     "ctx.delete": "Xóa",
+    "ctx.showLayers": "Xem trong Layers",
+    "ctx.group": "Gom nhóm",
+    "ctx.ungroup": "Tách nhóm",
+    "ctx.lock": "Khóa",
+    "ctx.unlock": "Mở khóa",
   },
   en: {
     "menu.file": "File",
@@ -411,6 +416,11 @@ const MESSAGES = {
     "ctx.toFront": "Bring to Front",
     "ctx.toBack": "Send to Back",
     "ctx.delete": "Delete",
+    "ctx.showLayers": "Show in Layers",
+    "ctx.group": "Group",
+    "ctx.ungroup": "Ungroup",
+    "ctx.lock": "Lock",
+    "ctx.unlock": "Unlock",
   },
 } as const;
 

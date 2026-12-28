@@ -4,10 +4,15 @@ import { slotForKey } from "../lib/canvas/quickBar";
 import { toolForKey, type ToolId } from "../lib/canvas/tools";
 
 export interface ShortcutActions {
+  selectAll(): void;
   copy(): void;
   paste(): void;
+  pasteImage(file: File): void;
   duplicate(): void;
   remove(): void;
+  group(): void;
+  ungroup(): void;
+  toggleLock(): void;
   forward(): void;
   backward(): void;
   undo?(): void;
@@ -60,13 +65,27 @@ export function useShortcuts(actions: ShortcutActions) {
       if (actions.redo) run(e, actions.redo);
       return;
     }
+    if (e.code === "KeyG") return run(e, e.shiftKey ? actions.ungroup : actions.group);
+    if (e.shiftKey && e.code === "KeyL") return run(e, actions.toggleLock);
     // Bring to Front / Send to Back chưa có phím tắt (chỉ ở menu).
     if (e.shiftKey) return;
     if (e.code === "BracketRight") return run(e, actions.forward);
     if (e.code === "BracketLeft") return run(e, actions.backward);
-    if (e.code === "KeyC") run(e, actions.copy);
-    else if (e.code === "KeyV") run(e, actions.paste);
+    // Ctrl+A cũng chặn luôn việc trình duyệt bôi đen cả trang.
+    if (e.code === "KeyA") run(e, actions.selectAll);
+    else if (e.code === "KeyC") run(e, actions.copy);
+    // Ctrl+V không chặn ở đây: trình duyệt phải phát `paste` thì mới đọc được ảnh trong clipboard.
     else if (e.code === "KeyD") run(e, actions.duplicate); // chặn "bookmark" của trình duyệt
+  }
+
+  /** Clipboard hệ thống có ảnh thì dán ảnh, không thì dán khối đã sao chép trong app. */
+  function onPaste(e: ClipboardEvent) {
+    if (isEditableTarget(e.target)) return;
+    e.preventDefault();
+    const items = Array.from(e.clipboardData?.items ?? []);
+    const image = items.find((item) => item.type.startsWith("image/"))?.getAsFile();
+    if (image) actions.pasteImage(image);
+    else actions.paste();
   }
 
   /** Bộ gõ thay "a1" bằng Backspace + "á": chờ xem có chữ đi liền sau Backspace không rồi mới xóa. */
@@ -80,9 +99,13 @@ export function useShortcuts(actions: ShortcutActions) {
     action();
   }
 
-  onMounted(() => window.addEventListener("keydown", onKeyDown));
+  onMounted(() => {
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("paste", onPaste);
+  });
   onBeforeUnmount(() => {
     window.removeEventListener("keydown", onKeyDown);
+    window.removeEventListener("paste", onPaste);
     clearTimeout(removeTimer);
   });
 }

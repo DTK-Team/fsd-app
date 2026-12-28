@@ -3,6 +3,7 @@ import { computed, ref, type Component } from "vue";
 import { History, Layers, SlidersHorizontal } from "lucide-vue-next";
 import type { BoardMeta } from "@fsd/contract";
 import { formatDateTime } from "../../lib/format";
+import ResizableAside from "./ResizableAside.vue";
 import { useLocale } from "../../composables/useLocale";
 
 const { t } = useLocale();
@@ -43,16 +44,20 @@ const currentIndex = computed(() => TABS.value.findIndex((tab) => tab.key === cu
 </script>
 
 <template>
-  <aside
+  <ResizableAside
     v-if="!collapsed"
-    class="flex w-[300px] shrink-0 flex-col border-l border-[var(--border-default)] bg-[var(--bg-app)]"
+    side="right"
+    :default-width="300"
+    :min-width="260"
+    :max-width="520"
   >
     <div
-      class="relative flex h-10 shrink-0 items-center gap-1 border-b border-[var(--border-default)] px-2"
+      class="@container relative grid h-10 shrink-0 grid-cols-3 items-center gap-1 border-b border-[var(--border-default)] px-2"
       role="tablist"
       aria-label="Bảng bên phải"
     >
-      <!-- Nền của tab đang chọn: một khối trượt giữa 3 tab (px-2 = 16px, hai gap-1 = 8px). -->
+      <!-- Nền của tab đang chọn trượt giữa 3 cột bằng nhau (px-2 = 16px, hai gap-1 = 8px). Thanh hẹp thì chỉ
+           còn icon để chữ không tràn khỏi cột. -->
       <span
         class="pointer-events-none absolute inset-y-0 left-2 my-auto h-7 w-[calc((100%-24px)/3)] rounded-md bg-[var(--bg-canvas)] transition-transform duration-350 ease-in-out motion-reduce:transition-none"
         :style="{ transform: `translateX(calc(${currentIndex} * (100% + 4px)))` }"
@@ -63,9 +68,9 @@ const currentIndex = computed(() => TABS.value.findIndex((tab) => tab.key === cu
         :key="tab.key"
         type="button"
         role="tab"
-        :title="tab.title"
+        :title="tab.title ?? tab.label"
         :aria-selected="currentTab === tab.key"
-        class="relative inline-flex h-7 flex-1 cursor-pointer items-center justify-center gap-1.5 rounded-md px-2 text-xs transition-colors duration-350 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
+        class="relative inline-flex h-7 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md px-1 text-xs transition-colors duration-350 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
         :class="
           currentTab === tab.key
             ? 'font-semibold text-[var(--text-primary)]'
@@ -74,7 +79,7 @@ const currentIndex = computed(() => TABS.value.findIndex((tab) => tab.key === cu
         @click="currentTab = tab.key"
       >
         <component :is="tab.icon" class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-        <span class="truncate">{{ tab.label }}</span>
+        <span class="truncate @max-[272px]:sr-only">{{ tab.label }}</span>
       </button>
     </div>
 
@@ -109,5 +114,5 @@ const currentIndex = computed(() => TABS.value.findIndex((tab) => tab.key === cu
 
       <slot v-else />
     </div>
-  </aside>
+  </ResizableAside>
 </template>

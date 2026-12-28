@@ -28,6 +28,7 @@ export const LAYER_MOVE_ERRORS = {
   locked: "Khối đang bị khóa. Mở khóa trước khi di chuyển.",
   lockedFrame: "Frame đang bị khóa, không thể thêm khối vào.",
   lockedPart: "Phần này đang khóa trong component. Mở khóa nó trước khi di chuyển.",
+  nestedFrame: "Frame không thể nằm trong frame hay nhóm khác.",
 } as const;
 
 interface Located {
@@ -91,6 +92,12 @@ export function planLayerMove(
   if (item.locked) return item.isPart ? LAYER_MOVE_ERRORS.lockedPart : LAYER_MOVE_ERRORS.locked;
   if (isNewParent && parent?.locked) {
     return parent.isFrame ? LAYER_MOVE_ERRORS.lockedFrame : LAYER_MOVE_ERRORS.locked;
+  }
+
+  const holdsFrame = (layer: LayerItem): boolean =>
+    layer.isFrame || layer.children.some(holdsFrame);
+  if (isNewParent && parent && !item.isPart && holdsFrame(item)) {
+    return LAYER_MOVE_ERRORS.nestedFrame;
   }
 
   const byId = new Map(nodes.map((node) => [node.id, node]));

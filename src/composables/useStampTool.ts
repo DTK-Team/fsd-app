@@ -1,7 +1,9 @@
 import { computed, shallowRef, watch, type Ref } from "vue";
 import type Konva from "konva";
 import type { ShapeNode } from "@fsd/contract";
-import { buildBlockNodes } from "../lib/canvas/blocks/build";
+import { buildBlockNodes, centeredOrigin } from "../lib/canvas/blocks/build";
+import { getBlock } from "../lib/canvas/library";
+import { draggedBlockId } from "./useBlockDrag";
 import type { BlockPreset } from "../lib/canvas/blocks/parts";
 import {
   indexByRef,
@@ -39,6 +41,11 @@ export function useStampTool({ getStage, view, ensureCanEdit, create }: Options)
   function leave() {
     point.value = null;
   }
+  /** Kéo từ thư viện: sự kiện kéo không cập nhật con trỏ của Konva nên phải nạp tay. */
+  function dragOver(e: DragEvent) {
+    getStage()?.setPointersPositions(e);
+    track();
+  }
   // Cuộn hoặc zoom lúc chuột đứng yên: con trỏ đã nằm ở chỗ khác trên canvas.
   watch(view, () => {
     if (point.value) track();
@@ -67,9 +74,13 @@ export function useStampTool({ getStage, view, ensureCanEdit, create }: Options)
     return true;
   }
 
+  /** Khối đang hiện hình mờ: đang kéo từ thư viện, hoặc đang cầm sẵn. */
+  const preview = computed(
+    () => (draggedBlockId.value ? getBlock(draggedBlockId.value) : null) ?? block.value
+  );
   const ghostParts = computed(() => {
-    if (!block.value) return [];
-    const nodes = buildBlockNodes(block.value, { x: 0, y: 0 }, []);
+    if (!preview.value) return [];
+    const nodes = buildBlockNodes(preview.value, { x: 0, y: 0 }, []);
     const index = indexByRef(nodes);
     return nodes.map((node) => ({
       node,
@@ -77,10 +88,13 @@ export function useStampTool({ getStage, view, ensureCanEdit, create }: Options)
     }));
   });
   const ghost = computed<StampGhost | null>(() =>
-    block.value && point.value
-      ? { config: { ...point.value, opacity: GHOST_OPACITY }, parts: ghostParts.value }
+    preview.value && point.value
+      ? {
+          config: { ...centeredOrigin(preview.value, point.value), opacity: GHOST_OPACITY },
+          parts: ghostParts.value,
+        }
       : null
   );
 
-  return { block, ghost, toggle, place, cancel, track, leave };
+  return { block, ghost, toggle, place, cancel, track, leave, dragOver };
 }

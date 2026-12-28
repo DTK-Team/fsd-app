@@ -1,5 +1,14 @@
 export const RULER_SIZE = 20; // px màn hình, giống draw.io / Figma
 
+/** Con trỏ của một người khác trong phòng, theo toạ độ vùng canvas (cùng hệ với hình con trỏ). */
+export interface PeerPointer {
+  id: string;
+  name: string;
+  x: number;
+  y: number;
+  color: string;
+}
+
 const MAJOR_STEPS = [10, 20, 25, 50, 100, 200, 250, 500, 1000, 2000, 2500, 5000] as const;
 const MIN_MAJOR_SCREEN_PX = 64;
 const MIN_MINOR_SCREEN_PX = 6;

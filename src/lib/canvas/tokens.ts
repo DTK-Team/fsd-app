@@ -23,7 +23,7 @@ export const CANVAS_COLORS = {
 
 export const GRID_DOT_RADIUS = 1; // px màn hình
 export const GRID_SIZE = 24; // px màn hình, giữ nguyên ở mọi mức zoom
-export const ZOOM_MIN = 0.1;
+export const ZOOM_MIN = 0.05;
 export const ZOOM_MAX = 8;
 export const ZOOM_STEP = 1.08;
 /** borderRadius từ mức này trở lên: vẽ khối thành hình elip (contract v1 chưa có loại khối elip). */

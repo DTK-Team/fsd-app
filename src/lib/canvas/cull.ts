@@ -1,4 +1,5 @@
 import type { ShapeNode, ShapeStyle } from "@fsd/contract";
+import { isConnector } from "./connector";
 import { nodeBounds, type Bounds } from "./frame";
 
 function sameStyle(a: ShapeStyle, b: ShapeStyle): boolean {
@@ -35,14 +36,41 @@ export function sameShapeNode(a: ShapeNode, b: ShapeNode): boolean {
   );
 }
 
-/** Minimum node count before viewport culling activates (keeps small boards zero-overhead). */
-export const VIEWPORT_CULL_THRESHOLD = 80;
+/** Khối chiếm ít hơn chừng này px² trên màn hình (cỡ ô 6×6) coi như không nhìn thấy. */
+export const MIN_DRAWN_AREA_PX2 = 36;
+/** Đường kẻ và dây nối gần như không có bề dày nên đo theo chiều dài (px trên màn hình). */
+export const MIN_DRAWN_LINE_PX = 6;
+/** Cạnh ngắn từ mức này trở xuống (đơn vị bản vẽ) thì coi là đường kẻ. */
+const LINE_THICKNESS = 4;
+/** Chữ cao dưới mức này (px) chỉ còn là vệt mờ, dù khung chữ còn rộng. */
+export const MIN_DRAWN_TEXT_PX = 3;
 
-/** Screen-space overscan margin (px) around the visible stage so fast panning never flashes. */
-export const VIEWPORT_CULL_MARGIN_PX = 320;
+export function isTooSmall(node: ShapeNode, bounds: Bounds, scale: number): boolean {
+  if (node.kind === "text" && node.style.fontSize * scale < MIN_DRAWN_TEXT_PX) return true;
+  const width = (bounds.right - bounds.left) * scale;
+  const height = (bounds.bottom - bounds.top) * scale;
+  if (isConnector(node) || Math.min(node.width, node.height) <= LINE_THICKNESS) {
+    return Math.max(width, height) < MIN_DRAWN_LINE_PX;
+  }
+  return width * height < MIN_DRAWN_AREA_PX2;
+}
 
 export function boundsIntersect(a: Bounds, b: Bounds): boolean {
   return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
+}
+
+/** Khối chạm hộp quét chọn. Tính trên dữ liệu nên gồm cả khối đang không được vẽ. */
+export function nodesInBox(
+  nodes: readonly ShapeNode[],
+  box: Bounds,
+  connectorBounds?: ReadonlyMap<string, Bounds>
+): string[] {
+  return nodes
+    .filter(
+      (node) =>
+        node.visible && boundsIntersect(connectorBounds?.get(node.id) ?? nodeBounds(node), box)
+    )
+    .map((node) => node.id);
 }
 
 export interface ViewportCullInput {
@@ -53,14 +81,17 @@ export interface ViewportCullInput {
   offsetX: number;
   offsetY: number;
   alwaysIncludeIds?: ReadonlySet<string>;
+  /** Vùng đang chọn: còn một khối trong camera thì giữ cả cụm, kể cả khối quá nhỏ. */
+  selectedIds?: ReadonlySet<string>;
   parentOf?: ReadonlyMap<string, string>;
   connectorBounds?: ReadonlyMap<string, Bounds>;
 }
 
 /**
  * Filters `sorted` to nodes visible in the current viewport (plus selected, editing,
- * parent frames needed for clipping, and intersecting connectors) when board size reaches
- * `VIEWPORT_CULL_THRESHOLD`. Preserves original `zIndex` sort order.
+ * parent frames needed for clipping, and intersecting connectors).
+ * Bỏ cả khối quá nhỏ để thấy được ở mức zoom hiện tại, trừ frame.
+ * Preserves original `zIndex` sort order. Chỉ bỏ vẽ trên máy này, không đổi dữ liệu.
  */
 export function filterVisibleNodes(input: ViewportCullInput): ShapeNode[] {
   const {
@@ -71,36 +102,42 @@ export function filterVisibleNodes(input: ViewportCullInput): ShapeNode[] {
     offsetX,
     offsetY,
     alwaysIncludeIds,
+    selectedIds,
     parentOf,
     connectorBounds,
   } = input;
 
-  if (
-    sorted.length < VIEWPORT_CULL_THRESHOLD ||
-    viewportWidth <= 0 ||
-    viewportHeight <= 0 ||
-    scale <= 0
-  ) {
+  // Chưa đo được khung nhìn thì vẽ hết.
+  if (viewportWidth <= 0 || viewportHeight <= 0 || scale <= 0) {
     return sorted;
   }
 
-  const marginWorld = VIEWPORT_CULL_MARGIN_PX / scale;
+  // Khung camera đúng bằng stage: khối nào không chạm vào thì không vẽ.
   const viewBounds: Bounds = {
-    left: -offsetX / scale - marginWorld,
-    top: -offsetY / scale - marginWorld,
-    right: (viewportWidth - offsetX) / scale + marginWorld,
-    bottom: (viewportHeight - offsetY) / scale + marginWorld,
+    left: -offsetX / scale,
+    top: -offsetY / scale,
+    right: (viewportWidth - offsetX) / scale,
+    bottom: (viewportHeight - offsetY) / scale,
   };
+
+  const boundsOf = (node: ShapeNode) => connectorBounds?.get(node.id) ?? nodeBounds(node);
+  const isSelectionInView =
+    selectedIds !== undefined &&
+    selectedIds.size > 0 &&
+    sorted.some((node) => selectedIds.has(node.id) && boundsIntersect(boundsOf(node), viewBounds));
 
   const keepIds = new Set<string>();
   for (let i = 0; i < sorted.length; i += 1) {
     const node = sorted[i];
-    if (alwaysIncludeIds?.has(node.id)) {
+    if (alwaysIncludeIds?.has(node.id) || (isSelectionInView && selectedIds.has(node.id))) {
       keepIds.add(node.id);
       continue;
     }
-    const bounds = connectorBounds?.get(node.id) ?? nodeBounds(node);
-    if (boundsIntersect(bounds, viewBounds)) {
+    const bounds = boundsOf(node);
+    if (
+      (node.kind === "frame" || !isTooSmall(node, bounds, scale)) &&
+      boundsIntersect(bounds, viewBounds)
+    ) {
       keepIds.add(node.id);
     }
   }

@@ -10,12 +10,15 @@ import {
   type Unit,
 } from "../lib/canvas/hierarchy";
 import { groupCommands, withParent } from "../lib/canvas/membership";
-import { withGroupMembers } from "../lib/canvas/group";
+import { addsFrameOverlap, FRAME_OVERLAP_MESSAGE, freeShift } from "../lib/canvas/frameRules";
+import { nodeBounds, type BoxBounds } from "../lib/canvas/frame";
+import { scaleParts, withGroupMembers } from "../lib/canvas/group";
 import { MIN_NODE_SIZE } from "../lib/canvas/tokens";
 import { isConnector } from "../lib/canvas/connector";
 import type { Board } from "./useBoard";
 import type { Connectors } from "./useConnectors";
 import type { Selection } from "./useSelection";
+import type { Snapping } from "./useSnapping";
 
 interface Options {
   board: Board;
@@ -25,6 +28,9 @@ interface Options {
   nodeById: (id: string) => Konva.Node | undefined;
   ensureCanEdit: () => boolean;
   notify: (message: string) => void;
+  /** Khối người khác đang chọn: không đi theo, không bị đổi. */
+  isHeld: (id: string) => boolean;
+  snapping: Snapping;
 }
 
 interface DragSession {
@@ -53,6 +59,8 @@ export function useNodeTransform({
   nodeById,
   ensureCanEdit,
   notify,
+  isHeld,
+  snapping,
 }: Options) {
   let session: DragSession | null = null;
   let dragged = false;
@@ -81,7 +89,9 @@ export function useNodeTransform({
   /** true nếu lệnh đã được gửi và backend chấp nhận; false nếu bị chặn hoặc lỗi. */
   async function commit(transforms: ShapeTransform[]): Promise<boolean> {
     // Hàng rào cuối: không bao giờ commit khối locked hoặc khi chỉ xem.
-    const writable = transforms.filter((t) => board.nodes.value.get(t.id)?.locked === false);
+    const writable = transforms.filter(
+      (t) => board.nodes.value.get(t.id)?.locked === false && !isHeld(t.id)
+    );
     if (writable.length === 0 || !ensureCanEdit()) return false;
     const before = new Map(
       writable.flatMap(({ id }) => {
@@ -108,7 +118,7 @@ export function useNodeTransform({
     const ids = withFollowers(
       withGroupMembers([...new Set([e.target.id(), ...writableSelectedIds()])], board.nodes.value),
       board.nodes.value
-    );
+    ).filter((id) => !isHeld(id));
     const positions = new Map<string, { x: number; y: number }>();
     for (const id of ids) {
       // Dây nối tự tính theo khối; chỉ dây đang được kéo trực tiếp mới do Konva dời.
@@ -123,14 +133,18 @@ export function useNodeTransform({
     );
     session = { targetId: e.target.id(), positions, roots, limits: dragLimits(roots) };
     connectors.shift.value = { ids: new Set(ids), dx: 0, dy: 0 };
+    snapping.begin(ids);
   }
 
   function onDragMove(e: Konva.KonvaEventObject<DragEvent>) {
     const start = session?.positions.get(e.target.id());
     if (!session || !start) return;
-    const { minX, maxX, minY, maxY } = session.limits;
-    const dx = Math.min(maxX, Math.max(minX, e.target.x() - start.x));
-    const dy = Math.min(maxY, Math.max(minY, e.target.y() - start.y));
+    const { dx, dy } = snapping.move(
+      e.target.x() - start.x,
+      e.target.y() - start.y,
+      session.limits,
+      e.evt.ctrlKey || e.evt.metaKey
+    );
     e.target.position({ x: start.x + dx, y: start.y + dy }); // chạm mép khối cha thì dừng lại
     if (connectors.shift.value) connectors.shift.value = { ...connectors.shift.value, dx, dy };
     for (const [id, pos] of session.positions) {
@@ -140,14 +154,23 @@ export function useNodeTransform({
 
   async function onDragEnd(e: Konva.KonvaEventObject<DragEvent>) {
     if (e.target === getStage() || !session) return;
+    snapping.end();
     const { roots } = session;
     const ids = [...session.positions.keys()];
-    const shift = connectors.shift.value;
+    let shift = connectors.shift.value;
     session = null;
-    const moved = collectTransforms(
+    let moved = collectTransforms(
       ids.filter((id) => !isConnector(board.nodes.value.get(id))),
       false
     );
+    const push = keepFramesApart(moved);
+    if (push.dx || push.dy) {
+      moved = moved.map((item) => ({ ...item, x: item.x + push.dx, y: item.y + push.dy }));
+      // Đặt thẳng lên node Konva: đẩy về đúng chỗ cũ thì dữ liệu không đổi nên không tự vẽ lại.
+      for (const item of moved) nodeById(item.id)?.position({ x: item.x, y: item.y });
+      if (shift) shift = { ...shift, dx: shift.dx + push.dx, dy: shift.dy + push.dy };
+      getStage()?.batchDraw();
+    }
     const followed = connectors.followTransforms(moved, shift);
     connectors.shift.value = null;
     // Khối đang thuộc Frame theo vị trí: ghi hẳn Frame làm cha, để kéo quá mép cũng không thoát ra.
@@ -168,6 +191,29 @@ export function useNodeTransform({
     );
     await stayed.save();
     await entered.save();
+  }
+
+  /** Thả frame đè lên frame khác thì đẩy cả cụm đang kéo ra chỗ trống gần nhất. */
+  function keepFramesApart(moved: ShapeTransform[]) {
+    const nodes = board.nodes.value;
+    const moving = new Map(
+      moved.filter((t) => nodes.get(t.id)?.locked === false).map((t) => [t.id, t])
+    );
+    const frames = [...nodes.values()].filter((node) => node.kind === "frame");
+    return freeShift(
+      frames
+        .filter((node) => moving.has(node.id))
+        .map((node) => nodeBounds({ ...node, ...moving.get(node.id) })),
+      frames.filter((node) => !moving.has(node.id)).map(nodeBounds)
+    );
+  }
+
+  /** Đổi cỡ làm hai frame đè nhau thì không nhận; trả khối về như cũ. */
+  function rejectOverlap(transforms: ShapeTransform[], ids: string[]): boolean {
+    if (!addsFrameOverlap(board.nodes.value, transforms)) return false;
+    notify(FRAME_OVERLAP_MESSAGE);
+    revert(ids);
+    return true;
   }
 
   /** Đổi khối cha trên màn hình ngay; `save` gửi lệnh, `undo` trả lại như cũ. */
@@ -202,6 +248,7 @@ export function useNodeTransform({
     if (!session) return false;
     const { targetId, positions } = session;
     session = null;
+    snapping.end();
     connectors.shift.value = null;
     nodeById(targetId)?.stopDrag();
     restore(positions);
@@ -228,7 +275,9 @@ export function useNodeTransform({
 
   /** Resize không kéo khối con theo; gộp scale vào width/height rồi reset scale = 1. */
   async function onTransformEnd(id: string) {
+    snapping.end();
     const resizedNode = collectTransforms([id], true);
+    if (rejectOverlap(resizedNode, [id])) return;
     // Trước khi đổi cỡ, ghi lại cha con đang suy từ vị trí: thu nhỏ Frame không làm rơi khối bên trong.
     const data = board.nodes.value.get(id);
     const unit = data && unitOf(data, buildHierarchy(board.nodes.value.values()));
@@ -252,6 +301,35 @@ export function useNodeTransform({
     getStage()?.batchDraw();
   }
 
+  /** Đổi cỡ cả component: mọi phần co giãn theo khung chung. */
+  async function onGroupResize(ids: string[], from: BoxBounds, to: BoxBounds) {
+    snapping.end();
+    const parts = ids.flatMap((id) => board.nodes.value.get(id) ?? []);
+    const scaled = scaleParts(parts, from, to);
+    if (rejectOverlap(scaled, ids)) return;
+    const hierarchy = buildHierarchy(board.nodes.value.values());
+    const units = new Set(parts.flatMap((node) => unitOf(node, hierarchy) ?? []));
+    const parents = storeParents(
+      [...units]
+        .flatMap((unit) => [unit, ...unit.children])
+        .flatMap((item) =>
+          item.parent && !item.isParentStored && !item.isConnector
+            ? [{ unit: item, parent: item.parent }]
+            : []
+        )
+    );
+    // Dây bên trong component có thể nằm ở cả hai danh sách; bản tính theo khối mới được giữ.
+    const transforms = new Map(
+      [...scaled, ...connectors.followTransforms(scaled, null)].map((item) => [item.id, item])
+    );
+    if (await commit([...transforms.values()])) await parents.save();
+    else {
+      parents.undo();
+      revert(ids);
+    }
+    getStage()?.batchDraw();
+  }
+
   /** Mouseup không kéo trong nhóm đang chọn: dùng ở CanvasStage để thu hẹp về 1 khối. */
   const wasDragged = () => dragged;
   const resetDragged = () => {
@@ -263,6 +341,7 @@ export function useNodeTransform({
     onDragMove,
     onDragEnd,
     onTransformEnd,
+    onGroupResize,
     cancelDrag,
     wasDragged,
     resetDragged,

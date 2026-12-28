@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useImageAssets } from "../../composables/useImageAssets";
+import { coverCrop } from "../../lib/canvas/imageFile";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import Konva from "konva";
 import type { Context } from "konva/lib/Context";
@@ -18,6 +20,8 @@ import { nodeText, TEXT_FIELD_NAME } from "../../lib/canvas/textEdit";
 const props = defineProps<{
   node: ShapeNode;
   draggable: boolean;
+  /** Đang đổi cỡ: vẽ ngay đúng chỗ, không lướt tới. */
+  instant?: boolean;
   /** Chữ đang sửa bằng ô nhập DOM: ẩn trên canvas để không vẽ chồng hai lần. */
   editingField?: number | null;
   /** Cắt phần tràn ra ngoài khối cha. */
@@ -84,7 +88,10 @@ function stopTween() {
 onMounted(() => {
   const group = groupRef.value?.getNode();
   const box = boxRef.value?.getNode();
-  if (!group || !box) return;
+  if (!group) return;
+  // Gắn thẳng vào Konva: dùng @dragstart trên v-group thì bản dev cảnh báo ở từng khối, từng lần vẽ lại.
+  group.on("dragstart", stopTween);
+  if (!box) return;
   group.getClientRect = (config) => box.getClientRect(config);
 });
 
@@ -102,7 +109,8 @@ watch(
   () => [props.node.x, props.node.y, props.node.rotation] as const,
   ([toX, toY, toR]) => {
     const group = groupRef.value?.getNode();
-    if (!group || group.isDragging()) {
+    if (!group || group.isDragging() || props.instant) {
+      if (props.instant) stopTween();
       pendingGlide = null;
       return;
     }
@@ -501,7 +509,30 @@ const frameLabelConfig = computed(() => ({
   perfectDrawEnabled: false,
 }));
 
-// TODO(DRA-4): tải ảnh thật từ assetRef qua adapter; hiện vẽ khung kèm hai đường chéo (placeholder).
+const imageAssets = useImageAssets();
+const picture = computed(() => {
+  const { kind, assetRef } = props.node;
+  return kind === "image" && assetRef ? (imageAssets?.get(assetRef) ?? null) : null;
+});
+const pictureConfig = computed(() => {
+  const image = picture.value;
+  if (!image) return null;
+  const { width, height, style } = props.node;
+  return {
+    image,
+    width,
+    height,
+    crop: coverCrop(image, { width, height }),
+    cornerRadius: style.borderRadius,
+    stroke: style.stroke ?? undefined,
+    strokeWidth: style.strokeWidth,
+    strokeScaleEnabled: false,
+    listening: false,
+    perfectDrawEnabled: false,
+  };
+});
+
+// Chưa có ảnh (hoặc máy này thiếu tệp): khung kèm hai đường chéo.
 const imageDiagonalConfigs = computed(() => {
   const { width, height } = props.node;
   const common = {
@@ -519,7 +550,7 @@ const imageDiagonalConfigs = computed(() => {
 </script>
 
 <template>
-  <v-group ref="groupRef" :config="groupConfig" @dragstart="stopTween">
+  <v-group ref="groupRef" :config="groupConfig">
     <v-group :config="flipGroupConfig">
       <v-rect ref="boxRef" :config="boxConfig" />
       <v-text v-if="node.kind === 'frame'" :config="frameLabelConfig" />
@@ -532,7 +563,10 @@ const imageDiagonalConfigs = computed(() => {
         <v-line v-if="node.style.strokeWidth > 0" :config="navbarParts.divider" />
       </template>
       <template v-else-if="node.kind === 'image'">
-        <v-line v-for="(line, index) in imageDiagonalConfigs" :key="index" :config="line" />
+        <v-image v-if="pictureConfig" :config="pictureConfig" />
+        <template v-else>
+          <v-line v-for="(line, index) in imageDiagonalConfigs" :key="index" :config="line" />
+        </template>
       </template>
       <template v-else>
         <v-rect v-if="textBoxConfig && editingField == null" :config="textBoxConfig" />

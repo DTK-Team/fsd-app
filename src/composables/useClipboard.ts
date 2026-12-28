@@ -4,6 +4,7 @@ import { PASTE_OFFSET } from "../lib/canvas/tokens";
 import { remapConnector } from "../lib/canvas/connector";
 import { findContainedNodes, unionBounds } from "../lib/canvas/frame";
 import { buildHierarchy, unitOf, type Unit } from "../lib/canvas/hierarchy";
+import { newFramesShift } from "../lib/canvas/frameRules";
 import {
   freedomOf,
   groupOf,
@@ -57,6 +58,8 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
     );
     const [unit] = units;
     if (units.size !== 1 || !unit?.isFrame) return null;
+    // Chép cả frame thì không dán vào trong frame khác.
+    if (clipboard.value.some((node) => node.kind === "frame")) return null;
     const copied = new Set(clipboard.value.map((node) => node.id));
     return unit.nodes.some((node) => copied.has(node.id)) ? null : unit;
   }
@@ -140,8 +143,10 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
       locked: false,
       text: remapConnector(node.text, refs),
     }));
-    // TODO(DRA-4): contract chưa có lệnh batch; mỗi bản sao là một CreateShape.
-    for (const node of copies) await board.dispatch({ type: "CreateShape", node });
+    // Bản sao của frame không được đè lên frame đang có.
+    const free = newFramesShift(copies, board.nodes.value.values());
+    const nodes = copies.map((copy) => ({ ...copy, x: copy.x + free.dx, y: copy.y + free.dy }));
+    await board.dispatch({ type: "CreateShapes", nodes });
     selection.select(copies.map((node) => node.id));
   }
 
@@ -149,6 +154,8 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
     const nodes = selectedNodes();
     if (nodes.length === 0) return;
     clipboard.value = nodes;
+    // Xóa ảnh cũ trong clipboard hệ thống, kẻo lần dán sau lấy ảnh thay vì các khối vừa chép.
+    void globalThis.navigator?.clipboard?.writeText("").catch(() => {});
     pasteCount = 0;
     lastTarget = null;
     sourceFrame = frameOf(nodes);

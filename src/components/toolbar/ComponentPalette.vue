@@ -21,8 +21,11 @@ import {
   TextCursorInput,
   Type,
   Workflow,
+  AppWindow,
+  Database,
+  UserRound,
 } from "lucide-vue-next";
-import { DRAG_DATA_TYPE } from "../../lib/canvas/tokens";
+import { startBlockDrag } from "../../composables/useBlockDrag";
 import { notify } from "../../lib/notify";
 import {
   BLOCK_LIBRARIES,
@@ -36,6 +39,12 @@ import { useLocale } from "../../composables/useLocale";
 import { translateBlockLabel, translateCategoryLabel } from "../../lib/i18n/blockLabels";
 
 const { locale, t } = useLocale();
+
+const LIBRARY_ICONS: Record<LibraryId, typeof AppWindow> = {
+  wireframe: AppWindow,
+  usecase: UserRound,
+  cdm: Database,
+};
 
 const props = defineProps<{ canEdit: boolean; hint?: string }>();
 const emit = defineEmits<{ (e: "add-block", blockId: string): void }>();
@@ -116,10 +125,7 @@ function handleDragStart(e: DragEvent, blockId: string) {
     notify.readOnly();
     return;
   }
-  e.dataTransfer?.setData(DRAG_DATA_TYPE, blockId);
-  if (e.dataTransfer) {
-    e.dataTransfer.effectAllowed = "copy";
-  }
+  startBlockDrag(e, blockId);
 }
 </script>
 
@@ -127,7 +133,7 @@ function handleDragStart(e: DragEvent, blockId: string) {
   <div class="flex h-full min-h-0 flex-col">
     <div class="shrink-0 border-b border-[var(--border-default)] px-3 py-2">
       <div
-        class="relative grid grid-cols-3 gap-0.5 rounded-lg bg-[var(--bg-surface)] p-0.5 text-[11px] font-medium"
+        class="@container relative grid grid-cols-3 gap-0.5 rounded-lg bg-[var(--bg-surface)] p-0.5 text-[11px] font-medium"
         role="tablist"
         aria-label="Thư viện khối"
       >
@@ -143,7 +149,8 @@ function handleDragStart(e: DragEvent, blockId: string) {
           type="button"
           role="tab"
           :aria-selected="libraryId === item.id"
-          class="relative cursor-pointer rounded-md py-1.5 text-center transition-colors duration-350"
+          :title="item.label"
+          class="relative inline-flex h-7 min-w-0 cursor-pointer items-center justify-center gap-1 rounded-md transition-colors duration-350"
           :class="
             libraryId === item.id
               ? 'font-semibold text-[var(--text-primary)]'
@@ -151,7 +158,13 @@ function handleDragStart(e: DragEvent, blockId: string) {
           "
           @click="selectLibrary(item.id)"
         >
-          {{ item.label }}
+          <!-- Thanh hẹp chỉ còn icon, đủ rộng thì icon kèm chữ. -->
+          <component
+            :is="LIBRARY_ICONS[item.id]"
+            class="hidden h-3.5 w-3.5 shrink-0 @max-[228px]:block @min-[270px]:block"
+            aria-hidden="true"
+          />
+          <span class="truncate @max-[228px]:sr-only">{{ item.label }}</span>
         </button>
       </div>
     </div>
@@ -224,7 +237,7 @@ function handleDragStart(e: DragEvent, blockId: string) {
       </div>
 
       <div class="min-h-0 flex-1 overflow-y-auto px-3 pt-1 pb-3">
-        <div v-if="pickerOpen" class="grid grid-cols-2 gap-2">
+        <div v-if="pickerOpen" class="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-2">
           <button
             v-for="item in visibleCategories"
             :key="item.id"
@@ -249,7 +262,7 @@ function handleDragStart(e: DragEvent, blockId: string) {
           </button>
         </div>
 
-        <div v-else class="grid grid-cols-2 gap-2">
+        <div v-else class="grid grid-cols-[repeat(auto-fill,minmax(96px,1fr))] gap-2">
           <button
             v-for="block in visibleBlocks"
             :key="block.id"

@@ -34,6 +34,9 @@ pub struct CursorUpdate {
     pub is_ai: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub peer_name: Option<String>,
+    /// Khối người này đang chọn; người khác không được thao tác trên chúng.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub selected_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone)]

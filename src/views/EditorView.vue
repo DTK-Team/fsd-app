@@ -29,6 +29,7 @@ import {
 import {
   projectRemoteCursor,
   screenToWorld,
+  worldToScreen,
   type CursorEdge,
   type ProjectedRemoteCursor,
   type ViewportTransform,
@@ -126,6 +127,8 @@ let lastCursorSentAt = 0;
 let lastCursorSentX = -1;
 let lastCursorSentY = -1;
 let pendingCursorCoords: { x: number; y: number } | null = null;
+/** Vị trí chuột của mình trong vùng canvas lần gần nhất. */
+let lastPointer: { x: number; y: number } | null = null;
 let cursorTrailingTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedViewportRect: DOMRect | null = null;
 let viewportResizeObserver: ResizeObserver | null = null;
@@ -248,6 +251,61 @@ function stopCursorAnimationLoop(): void {
   }
 }
 
+/** Vị trí trong vùng canvas của con trỏ người khác, theo zoom và cuộn của mình. */
+function screenPointOf(motion: CursorMotionState): { x: number; y: number } {
+  return worldToScreen({ x: motion.currentX, y: motion.currentY }, getCurrentViewportTransform());
+}
+
+/** Lựa chọn của người khác trên sheet này, để khoá các khối đó với mình. */
+const peerHolds = computed(() =>
+  visibleRemoteCursors.value.flatMap(({ peerId, label, color }) => {
+    const ids = remoteCursors.value[peerId]?.selectedIds ?? [];
+    return ids.length ? [{ ids, name: label, color }] : [];
+  })
+);
+
+/** Gửi lại lựa chọn dù chuột đứng yên, kẻo bên kia tưởng mình đã rời và nhả khoá. */
+function publishSelection(): void {
+  const at = lastPointer ?? { x: 0, y: 0 };
+  const { x, y } = screenToWorld(at, getCurrentViewportTransform());
+  lastCursorSentX = Number.NaN;
+  sendCursorPosition(x, y);
+}
+watch(selectedIds, publishSelection);
+const selectionHeartbeat = setInterval(() => {
+  if (selectedIds.value.length > 0) publishSelection();
+}, CURSOR_EXPIRY_MS / 3);
+onBeforeUnmount(() => clearInterval(selectionHeartbeat));
+
+/** Đánh dấu chuột của người khác lên thước, đúng chỗ hình con trỏ đang hiện. */
+function syncRulerPeers(): void {
+  canvas.value?.setPeerPointers(
+    visibleRemoteCursors.value.flatMap(({ peerId, label, color }) => {
+      const motion = cursorMotion.get(peerId);
+      return motion ? [{ ...screenPointOf(motion), id: peerId, name: label, color }] : [];
+    })
+  );
+}
+
+/** Đưa chỗ người đó đang trỏ tới (vị trí mới nhất, không phải vị trí đang lướt) vào giữa khung nhìn. */
+function jumpToPeer(peerId: string): void {
+  const motion = cursorMotion.get(peerId);
+  if (!motion) return;
+  const target = { x: motion.targetX, y: motion.targetY };
+  canvas.value?.panToCenter(worldToScreen(target, getCurrentViewportTransform()));
+}
+// Người vào, người rời, hoặc canvas vừa dựng lại khi đổi sheet.
+watch([visibleRemoteCursors, canvas], syncRulerPeers);
+
+// Mình zoom hay cuộn: mốc trên thước bám theo, còn con trỏ mình đã trỏ sang chỗ mới trên bản vẽ.
+watch(
+  () => canvas.value?.view,
+  () => {
+    syncRulerPeers();
+    if (lastPointer) queueCursor(lastPointer);
+  }
+);
+
 function stepCursorAnimation(): void {
   let hasRemaining = false;
   for (const [peerId, motion] of cursorMotion) {
@@ -263,6 +321,7 @@ function stepCursorAnimation(): void {
     }
     applyCursorProjection(peerId, motion);
   }
+  syncRulerPeers();
   if (hasRemaining) {
     cursorRafId = requestAnimationFrame(stepCursorAnimation);
   } else {
@@ -948,7 +1007,8 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
     ensureCursorAnimationLoop();
 
     const prevMeta = remoteCursors.value[payload.peerId];
-    if (!prevMeta || prevMeta.peerName !== payload.peerName) {
+    const isSameSelection = prevMeta?.selectedIds.join() === payload.selectedIds.join();
+    if (!prevMeta || prevMeta.peerName !== payload.peerName || !isSameSelection) {
       remoteCursors.value = {
         ...remoteCursors.value,
         [payload.peerId]: payload,
@@ -965,7 +1025,9 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
 
 function sendCursorPosition(x: number, y: number): void {
   if (!roomIsShared.value || isKicked.value || !props.adapter.publishCursor) return;
-  if (Math.abs(x - lastCursorSentX) < 1 && Math.abs(y - lastCursorSentY) < 1) return;
+  // Toạ độ bản vẽ: nhích chưa tới 1px trên màn hình thì không gửi lại.
+  const step = 1 / (canvas.value?.view.scale ?? 1);
+  if (Math.abs(x - lastCursorSentX) < step && Math.abs(y - lastCursorSentY) < step) return;
   lastCursorSentAt = performance.now();
   lastCursorSentX = x;
   lastCursorSentY = y;
@@ -985,12 +1047,16 @@ function handlePointerMove(e: PointerEvent): void {
   if (!roomIsShared.value || isKicked.value || !props.adapter.publishCursor) return;
   const rect = getViewportRect();
   if (!rect) return;
-  const screenX = e.clientX - rect.left;
-  const screenY = e.clientY - rect.top;
-  if (screenX < 0 || screenY < 0 || screenX > rect.width || screenY > rect.height) return;
-  const world = screenToWorld({ x: screenX, y: screenY }, getCurrentViewportTransform());
-  const x = world.x;
-  const y = world.y;
+  const x = e.clientX - rect.left;
+  const y = e.clientY - rect.top;
+  if (x < 0 || y < 0 || x > rect.width || y > rect.height) return;
+  lastPointer = { x, y };
+  queueCursor(lastPointer);
+}
+
+/** Gửi vị trí chuột (đổi sang toạ độ bản vẽ), tối đa một lần mỗi CURSOR_THROTTLE_MS. */
+function queueCursor(screen: { x: number; y: number }): void {
+  const { x, y } = screenToWorld(screen, getCurrentViewportTransform());
 
   const elapsed = performance.now() - lastCursorSentAt;
   if (elapsed >= CURSOR_THROTTLE_MS) {
@@ -1491,6 +1557,10 @@ function handleRedo(): void {
 }
 
 const rightSidebarTab = ref<SidebarTab>("properties");
+function showLayers() {
+  rightCollapsed.value = false;
+  rightSidebarTab.value = "layers";
+}
 const snapshotsList = ref<SnapshotSummary[]>([]);
 const snapshotsLoading = ref(false);
 const snapshotsCreating = ref(false);
@@ -1822,6 +1892,9 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
             @selection-change="selectedIds = $event"
             @undo="handleUndo"
             @redo="handleRedo"
+            @show-layers="showLayers"
+            @jump-to-peer="jumpToPeer"
+            :peer-holds="peerHolds"
             @export-selected="handleExport"
           />
           <div

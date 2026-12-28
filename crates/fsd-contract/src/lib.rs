@@ -403,6 +403,9 @@ pub struct ShapeTransform {
 pub enum BoardCommand {
     #[serde(rename_all = "camelCase")]
     CreateShape { node: ShapeNode },
+    /// Tạo cả loạt khối (dán, nhân bản, component ghép): một lần ghi, một delta, một bước undo.
+    #[serde(rename_all = "camelCase")]
+    CreateShapes { nodes: Vec<ShapeNode> },
     #[serde(rename_all = "camelCase")]
     CommitTransform { transforms: Vec<ShapeTransform> },
     #[serde(rename_all = "camelCase")]

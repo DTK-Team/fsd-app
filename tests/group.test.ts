@@ -1,0 +1,21 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { buildBlockNodes } from "../src/lib/canvas/blocks/build";
+import { unionBounds } from "../src/lib/canvas/frame";
+import { scaleParts } from "../src/lib/canvas/group";
+import { getBlock } from "../src/lib/canvas/library";
+
+test("đổi cỡ component: các phần co giãn theo khung, đường kẻ giữ độ mảnh", () => {
+  for (const id of ["card", "uc-actor"]) {
+    const parts = buildBlockNodes(getBlock(id)!, { x: 10, y: 20 }, []);
+    const from = unionBounds(parts);
+    const to = { ...from, width: from.width * 2, height: from.height * 3 };
+    const scaled = scaleParts(parts, from, to);
+    const after = unionBounds(parts.map((node, i) => ({ ...node, ...scaled[i] })));
+    assert.ok(Math.abs(after.width - to.width) < 3, id);
+    assert.ok(Math.abs(after.height - to.height) < 3, id);
+    parts.forEach((node, i) => {
+      if (node.height <= 2) assert.equal(scaled[i].height, node.height, id);
+    });
+  }
+});
