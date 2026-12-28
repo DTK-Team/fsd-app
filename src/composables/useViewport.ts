@@ -83,6 +83,8 @@ export function useRuler() {
 }
 
 /** Pan/zoom thao tác thẳng trên stage; `scale` và `position` được đồng bộ sang Vue (qua rAF). */
+const PAN_DURATION_MS = 350;
+
 export function useViewport(
   getStage: () => Konva.Stage | null,
   storageKey: string,
@@ -218,6 +220,31 @@ export function useViewport(
     scrollBy(wheelDelta(e, { width: stage.width(), height: stage.height() }));
   }
 
+  let panFrame = 0;
+
+  /** Trượt khung nhìn để `point` (toạ độ màn hình trong stage) về giữa; tự dừng nếu người dùng cuộn hay zoom. */
+  function panToCenter(point: { x: number; y: number }) {
+    const stage = getStage();
+    if (!stage) return;
+    cancelAnimationFrame(panFrame);
+    const from = stage.position();
+    const center = stageCenter();
+    const delta = { x: center.x - point.x, y: center.y - point.y };
+    let last = from;
+    let startedAt: number | null = null;
+    const step = (now: number) => {
+      if (stage.x() !== last.x || stage.y() !== last.y) return;
+      startedAt ??= now;
+      const t = Math.min(1, (now - startedAt) / PAN_DURATION_MS);
+      const eased = t < 0.5 ? 2 * t * t : 1 - (-2 * t + 2) ** 2 / 2;
+      last = { x: from.x + delta.x * eased, y: from.y + delta.y * eased };
+      stage.position(last);
+      stage.batchDraw();
+      if (t < 1) panFrame = requestAnimationFrame(step);
+    };
+    panFrame = requestAnimationFrame(step);
+  }
+
   const zoomTo = (next: number) => zoomAt(stageCenter(), next);
   const zoomIn = () => zoomTo((getStage()?.scaleX() ?? 1) * ZOOM_STEP * ZOOM_STEP);
   const zoomOut = () => zoomTo((getStage()?.scaleX() ?? 1) / (ZOOM_STEP * ZOOM_STEP));
@@ -300,6 +327,7 @@ export function useViewport(
     persist,
     onWheel,
     zoomTo,
+    panToCenter,
     zoomIn,
     zoomOut,
     resetView,

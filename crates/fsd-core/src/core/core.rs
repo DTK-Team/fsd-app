@@ -857,7 +857,8 @@ impl FSDCore {
     }
 
     pub async fn update_cursor(&self, topic_id: &TopicId, x: f64, y: f64) -> anyhow::Result<()> {
-        self.update_cursor_on_sheet(topic_id, x, y, None).await
+        self.update_cursor_on_sheet(topic_id, x, y, None, Vec::new())
+            .await
     }
 
     pub async fn update_cursor_on_sheet(
@@ -866,8 +867,9 @@ impl FSDCore {
         x: f64,
         y: f64,
         sheet_id: Option<String>,
+        selected_ids: Vec<String>,
     ) -> anyhow::Result<()> {
-        self.broadcast_cursor(topic_id, x, y, sheet_id, false, None)
+        self.broadcast_cursor(topic_id, x, y, sheet_id, false, None, selected_ids)
             .await
     }
 
@@ -879,7 +881,7 @@ impl FSDCore {
         sheet_id: Option<String>,
         peer_name: Option<String>,
     ) -> anyhow::Result<()> {
-        self.broadcast_cursor(topic_id, x, y, sheet_id, true, peer_name)
+        self.broadcast_cursor(topic_id, x, y, sheet_id, true, peer_name, Vec::new())
             .await
     }
 
@@ -891,6 +893,7 @@ impl FSDCore {
         sheet_id: Option<String>,
         is_ai: bool,
         peer_name: Option<String>,
+        selected_ids: Vec<String>,
     ) -> anyhow::Result<()> {
         let sender = {
             let rooms = self.active_rooms.read().await;
@@ -916,6 +919,7 @@ impl FSDCore {
             peer_name: peer_name
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
+            selected_ids,
         })?;
 
         sender.broadcast(pkt).await?;

@@ -37,6 +37,12 @@ export function blockSize(block: BlockPreset) {
   };
 }
 
+/** Góc trên-trái để tâm của element nằm đúng tại `center`. */
+export function centeredOrigin(block: BlockPreset, center: { x: number; y: number }) {
+  const { width, height } = blockSize(block);
+  return { x: center.x - width / 2, y: center.y - height / 2 };
+}
+
 /** Dựng các ShapeNode của element; các phần dính liền dùng chung một groupId. */
 export function buildBlockNodes(
   block: BlockPreset,

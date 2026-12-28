@@ -2,6 +2,7 @@ import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref 
 import type { ShapeNode, ShapeStylePatch } from "@fsd/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
 import { useBoard, type Board } from "./useBoard";
+import { addsFrameOverlap, FRAME_OVERLAP_MESSAGE } from "../lib/canvas/frameRules";
 import { computeReorder, type ZOrderOp } from "../lib/canvas/zorder";
 import {
   buildTransformCommand,
@@ -85,6 +86,13 @@ export function useProperties(
     if (!board) return;
     const command = buildTransformCommand(selectedNodes.value, field, value, constrainProportions);
     if (!command) return;
+    if (
+      command.type === "CommitTransform" &&
+      addsFrameOverlap(board.nodes.value, command.transforms)
+    ) {
+      notify.error(FRAME_OVERLAP_MESSAGE, { id: "props:frame-overlap" });
+      return;
+    }
     try {
       await board.dispatch(command);
     } catch (err: unknown) {

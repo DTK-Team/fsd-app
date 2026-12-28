@@ -1,5 +1,7 @@
+use std::collections::hash_map::DefaultHasher;
 use std::collections::HashMap;
 use std::fs;
+use std::hash::{Hash, Hasher};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -22,6 +24,9 @@ use loro::{CommitOptions, Container, ExportMode, LoroDoc, LoroMap, LoroValue, Un
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 use tokio::sync::RwLock;
+
+const IMAGE_EXTENSIONS: [&str; 4] = ["png", "jpg", "gif", "webp"];
+const MAX_IMAGE_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -436,6 +441,40 @@ impl AppState {
 
     pub fn boards_assets_dir(&self, board_id: &str) -> PathBuf {
         self.data_root.join("boards").join(board_id).join("assets")
+    }
+
+    /// Lưu ảnh người dùng chèn vào thư mục assets của board (nơi export `.fsd` đọc ra).
+    pub fn add_board_asset(
+        &self,
+        board_id: &str,
+        extension: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
+        validate_board_id(board_id)?;
+        if !IMAGE_EXTENSIONS.contains(&extension) {
+            return Err(format!("Định dạng ảnh không hỗ trợ: {extension}"));
+        }
+        if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+            return Err("Ảnh rỗng hoặc lớn hơn 10 MB".to_string());
+        }
+        // Tên theo nội dung: chèn lại cùng một ảnh không tạo thêm tệp.
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let name = format!("{:016x}-{}.{extension}", hasher.finish(), bytes.len());
+        let dir = self.boards_assets_dir(board_id);
+        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        write_bytes_atomic_durable(&dir.join(&name), bytes, false)
+            .map_err(|err| err.to_string())?;
+        Ok(format!("assets/{name}"))
+    }
+
+    pub fn read_board_asset(&self, board_id: &str, asset_ref: &str) -> Result<Vec<u8>, String> {
+        validate_board_id(board_id)?;
+        let name = asset_ref
+            .strip_prefix("assets/")
+            .filter(|name| !name.contains(['/', '\\', '\0']) && !name.contains(".."))
+            .ok_or_else(|| format!("Đường dẫn ảnh không hợp lệ: {asset_ref}"))?;
+        fs::read(self.boards_assets_dir(board_id).join(name)).map_err(|err| err.to_string())
     }
 
     fn persist_linked_paths(&self, map: &HashMap<String, LinkedFsdEntry>) -> Result<(), String> {
@@ -1579,6 +1618,26 @@ fn apply_command_delta_to_record(
             } else {
                 delta.added.push(node.clone());
                 record.document.nodes.push(node);
+            }
+        }
+        fsd_contract::BoardCommand::CreateShapes { nodes } => {
+            // Tra theo id một lần để cả loạt không phải quét lại board cho từng khối.
+            let mut index: HashMap<String, usize> = record
+                .document
+                .nodes
+                .iter()
+                .enumerate()
+                .map(|(at, n)| (n.id.clone(), at))
+                .collect();
+            for node in nodes {
+                if let Some(&at) = index.get(&node.id) {
+                    record.document.nodes[at] = node.clone();
+                    delta.updated.push(node);
+                } else {
+                    index.insert(node.id.clone(), record.document.nodes.len());
+                    delta.added.push(node.clone());
+                    record.document.nodes.push(node);
+                }
             }
         }
         fsd_contract::BoardCommand::CommitTransform { transforms } => {
@@ -3581,6 +3640,36 @@ mod tests {
     }
 
     #[test]
+    fn create_shapes_adds_a_batch_in_one_delta() {
+        let state = AppState::new(std::env::temp_dir().join("fsd-test-create-batch"));
+        let first = sample_node("b1", 0.0, 0.0);
+        let second = sample_node("b2", 10.0, 10.0);
+        let (snapshot, delta) = state
+            .dispatch_command_with_delta(
+                "1",
+                BoardCommand::CreateShapes {
+                    nodes: vec![first, second],
+                },
+            )
+            .expect("batch create should succeed");
+
+        assert_eq!(delta.added.len(), 2);
+        assert!(delta.updated.is_empty());
+        assert!(snapshot.nodes.iter().any(|n| n.id == "b2"));
+
+        let (_, again) = state
+            .dispatch_command_with_delta(
+                "1",
+                BoardCommand::CreateShapes {
+                    nodes: vec![sample_node("b1", 5.0, 5.0)],
+                },
+            )
+            .expect("same id should update");
+        assert!(again.added.is_empty());
+        assert_eq!(again.updated.len(), 1);
+    }
+
+    #[test]
     fn update_props_applies_shadow_direction_and_vertical_align() {
         let state = AppState::new(std::env::temp_dir().join("fsd-test-style-props"));
         let node = sample_node("s1", 0.0, 0.0);
@@ -4171,6 +4260,20 @@ mod tests {
 
         let res = load_board_record_from_disk(&root, "dead1");
         assert!(res.is_err(), "all-corrupt board must return Err instead of blank board");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn board_asset_round_trip_rejects_bad_input() {
+        let root = std::env::temp_dir().join(format!("fsd-asset-{}", std::process::id()));
+        let state = AppState::new(root.clone());
+        let asset_ref = state.add_board_asset("board-1", "png", b"abc").expect("add");
+        assert!(asset_ref.starts_with("assets/") && asset_ref.ends_with(".png"));
+        assert_eq!(state.read_board_asset("board-1", &asset_ref).expect("read"), b"abc");
+        assert!(state.add_board_asset("board-1", "exe", b"abc").is_err());
+        assert!(state.add_board_asset("../x", "png", b"abc").is_err());
+        assert!(state.read_board_asset("board-1", "assets/../manifest.json").is_err());
+        assert!(state.read_board_asset("board-1", "manifest.json").is_err());
         let _ = fs::remove_dir_all(&root);
     }
 

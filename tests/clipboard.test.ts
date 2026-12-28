@@ -25,8 +25,8 @@ function setup() {
   const board = {
     nodes,
     dispatch: async (command: BoardCommand) => {
-      if (command.type !== "CreateShape") return;
-      nodes.value = new Map(nodes.value).set(command.node.id, command.node);
+      if (command.type !== "CreateShapes") return;
+      nodes.value = new Map([...nodes.value, ...command.nodes.map((n) => [n.id, n] as const)]);
     },
   };
   const selection = { ids, select: (next: string[]) => (ids.value = next) };

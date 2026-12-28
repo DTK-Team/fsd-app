@@ -71,6 +71,8 @@ function applyCommand(nodes: ShapeNode[], command: BoardCommand): ShapeNode[] {
   switch (command.type) {
     case "CreateShape":
       return [...nodes, command.node];
+    case "CreateShapes":
+      return [...nodes, ...command.nodes];
     case "CommitTransform": {
       const byId = new Map<string, ShapeTransform>(
         command.transforms.map((item) => [item.id, item])
@@ -134,6 +136,7 @@ export class MockAdapter implements BackendAdapter {
   private readonly snapshotPayloads = new Map<string, { nodes: ShapeNode[]; isAuto: boolean }>();
   private readonly undoStacks = new Map<string, ShapeNode[][]>();
   private readonly redoStacks = new Map<string, ShapeNode[][]>();
+  private readonly assets = new Map<string, Uint8Array>();
 
   constructor(initial?: BoardSnapshot | BoardSnapshot[]) {
     if (Array.isArray(initial)) {
@@ -441,6 +444,26 @@ export class MockAdapter implements BackendAdapter {
     };
     this.emitRoomState(boardId, state);
     return state;
+  }
+
+  async addAsset(boardId: string, bytes: Uint8Array, extension: string): Promise<string> {
+    const assetRef = `assets/${Date.now().toString(36)}-${bytes.length}.${extension}`;
+    this.assets.set(`${boardId}/${assetRef}`, bytes);
+    try {
+      let binary = "";
+      for (const byte of bytes) binary += String.fromCharCode(byte);
+      globalThis.localStorage?.setItem(`fsd:asset:${boardId}/${assetRef}`, btoa(binary));
+    } catch {
+      // Bản web chỉ để phát triển: hết chỗ thì ảnh sống tới khi tải lại trang.
+    }
+    return assetRef;
+  }
+
+  async readAsset(boardId: string, assetRef: string): Promise<Uint8Array | null> {
+    const kept = this.assets.get(`${boardId}/${assetRef}`);
+    if (kept) return kept;
+    const saved = globalThis.localStorage?.getItem(`fsd:asset:${boardId}/${assetRef}`);
+    return saved ? Uint8Array.from(atob(saved), (char) => char.charCodeAt(0)) : null;
   }
 
   async publishCursor(_boardId: string, payload: EphemeralPayload): Promise<void> {

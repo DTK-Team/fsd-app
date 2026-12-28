@@ -3,6 +3,7 @@ import { computed, ref } from "vue";
 import { Blocks, ChevronUp, Plus, X } from "lucide-vue-next";
 import type { BlockPreset } from "../../lib/canvas/blocks/parts";
 import { QUICK_SLOT_MAX, quickKeyLabel } from "../../lib/canvas/quickBar";
+import { startBlockDrag } from "../../composables/useBlockDrag";
 import { DRAG_DATA_TYPE } from "../../lib/canvas/tokens";
 import { useDismiss } from "../../composables/useDismiss";
 import BlockThumbnail from "../toolbar/BlockThumbnail.vue";
@@ -80,12 +81,6 @@ function onMenuAction(id: string) {
 }
 
 // ---------- Kéo thả: từ thư viện vào thanh, đổi chỗ giữa các ô, hoặc từ ô ra canvas ----------
-function onDragStart(e: DragEvent, blockId: string) {
-  if (!e.dataTransfer) return;
-  e.dataTransfer.setData(DRAG_DATA_TYPE, blockId);
-  e.dataTransfer.effectAllowed = "copy";
-}
-
 function onDragOver(e: DragEvent, target: Target) {
   if (!e.dataTransfer?.types.includes(DRAG_DATA_TYPE)) return;
   e.preventDefault();
@@ -178,7 +173,7 @@ function onWheel(e: WheelEvent) {
                   : 'border-[var(--border-default)] bg-[var(--bg-app)] hover:border-[var(--border-strong)] hover:bg-[var(--bg-surface)]'
               "
               @click="emit('select', index)"
-              @dragstart="onDragStart($event, block.id)"
+              @dragstart="startBlockDrag($event, block.id)"
             >
               <BlockThumbnail :block="block" compact />
               <span

@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import type { ScreenBox } from "../../composables/useSnapping";
+import { nodeBounds } from "../../lib/canvas/frame";
+import { clampResize } from "../../lib/canvas/frameRules";
+import { unionBounds, type BoxBounds } from "../../lib/canvas/frame";
 import { computed, nextTick, ref, watch } from "vue";
 import type Konva from "konva";
 import type { Context } from "konva/lib/Context";
@@ -35,6 +39,8 @@ const props = defineProps<{
     attached: boolean;
   }[];
   snapBounds: Bounds | null;
+  /** Chỉnh khung đang đổi cỡ cho hít vào khối khác. */
+  snapResize: (ids: string[], oldBox: ScreenBox, newBox: ScreenBox) => ScreenBox;
   /** Điểm bắt dây của khối sắp được nối. */
   snapPorts: { x: number; y: number; active: boolean }[];
   resolveNode: (id: string) => Konva.Node | undefined;
@@ -42,6 +48,8 @@ const props = defineProps<{
 }>();
 const emit = defineEmits<{
   (e: "transformend", id: string): void;
+  (e: "group-resize", ids: string[], from: BoxBounds, to: BoxBounds): void;
+  (e: "group-preview", ids: string[], from: BoxBounds, to: BoxBounds): void;
   (e: "endpoint-move", id: string, side: HandleKey): void;
   (e: "endpoint-drop"): void;
   (e: "via-remove", id: string, side: HandleKey): void;
@@ -90,6 +98,66 @@ function visibleRect(node: Konva.Node) {
   };
 }
 
+/** Component chọn trọn, không phần nào khóa: có một khung chung với chốt đổi cỡ. */
+const resizableGroups = computed(() =>
+  props.canEdit
+    ? groups.value
+        .filter((ids) => ids.every((id) => props.nodes.get(id)?.locked === false))
+        .map((ids) => ({
+          key: ids.join("|"),
+          ids,
+          box: unionBounds(ids.flatMap((id) => props.nodes.get(id) ?? [])),
+        }))
+    : []
+);
+
+// Khung vô hình để Transformer bám vào; các phần thật được tính lại khi thả chuột.
+const proxyConfig = ({ left, top, width, height }: BoxBounds) => ({
+  x: left,
+  y: top,
+  width,
+  height,
+  scaleX: 1,
+  scaleY: 1,
+  listening: false,
+});
+
+const proxies = new Map<string, VueKonvaRef<Konva.Rect>>();
+const groupTransformers = new Map<string, VueKonvaRef<Konva.Transformer>>();
+function setProxy(key: string, el: unknown) {
+  if (el) proxies.set(key, el as VueKonvaRef<Konva.Rect>);
+  else proxies.delete(key);
+}
+function setGroupTransformer(key: string, el: unknown) {
+  if (el) groupTransformers.set(key, el as VueKonvaRef<Konva.Transformer>);
+  else groupTransformers.delete(key);
+}
+
+type ResizedGroup = { key: string; ids: string[]; box: BoxBounds };
+
+/** Khung đang được kéo tới đâu. */
+function proxyBounds(proxy: Konva.Rect, box: BoxBounds): BoxBounds {
+  const width = box.width * proxy.scaleX();
+  const height = box.height * proxy.scaleY();
+  const left = proxy.x();
+  const top = proxy.y();
+  return { left, top, width, height, right: left + width, bottom: top + height };
+}
+
+function onGroupTransform({ key, ids, box }: ResizedGroup) {
+  const proxy = proxies.get(key)?.getNode();
+  if (proxy) emit("group-preview", ids, box, proxyBounds(proxy, box));
+}
+
+function onGroupTransformEnd({ key, ids, box }: ResizedGroup) {
+  const proxy = proxies.get(key)?.getNode();
+  if (!proxy) return;
+  const to = proxyBounds(proxy, box);
+  // Trả khung về dữ liệu cũ; lưu được thì dữ liệu mới sẽ đẩy nó sang chỗ mới.
+  proxy.setAttrs(proxyConfig(box));
+  emit("group-resize", ids, box, to);
+}
+
 const groupConfig = computed(() => ({
   listening: false,
   stroke: CANVAS_COLORS.accent,
@@ -98,7 +166,9 @@ const groupConfig = computed(() => ({
   // Đọc vị trí từ node Konva lúc vẽ để khung đi theo khi đang kéo.
   sceneFunc(ctx: Context, shape: Shape) {
     ctx.beginPath();
+    const framed = new Set(resizableGroups.value.map((group) => group.ids[0]));
     for (const ids of groups.value) {
+      if (framed.has(ids[0])) continue; // đã có khung của Transformer
       const rects = ids.flatMap((id) => {
         const node = props.resolveNode(id);
         return node ? [visibleRect(node)] : [];
@@ -115,11 +185,30 @@ const groupConfig = computed(() => ({
 }));
 
 const layerRef = ref<VueKonvaRef<Konva.Layer> | null>(null);
-const redraw = () => layerRef.value?.getNode().batchDraw();
+/**
+ * Khung đổi cỡ đi theo các phần đang được kéo, vị trí đọc từ node Konva chứ chưa có trong dữ liệu.
+ * Không kéo thì khung lấy đúng theo dữ liệu: node có thể còn đang lướt dở tới chỗ mới.
+ */
+function followFrames(dragging: boolean) {
+  for (const { key, ids, box } of resizableGroups.value) {
+    const proxy = proxies.get(key)?.getNode();
+    const data = props.nodes.get(ids[0]);
+    const node = props.resolveNode(ids[0]);
+    if (!proxy || !data || !node) continue;
+    const dx = dragging ? node.x() - data.x : 0;
+    const dy = dragging ? node.y() - data.y : 0;
+    proxy.position({ x: box.left + dx, y: box.top + dy });
+    groupTransformers.get(key)?.getNode().forceUpdate();
+  }
+}
+const redraw = (dragging = false) => {
+  followFrames(dragging);
+  layerRef.value?.getNode().batchDraw();
+};
 defineExpose({ redraw });
 watch(
   () => props.nodes,
-  () => void nextTick(redraw)
+  () => void nextTick(() => redraw())
 );
 
 let attachRun = 0;
@@ -134,11 +223,25 @@ async function attach() {
     const node = props.resolveNode(id);
     tr.getNode().nodes(node ? [node] : []);
   }
-  transformers.values().next().value?.getNode().getLayer()?.batchDraw();
+  for (const [key, tr] of groupTransformers) {
+    const proxy = proxies.get(key)?.getNode();
+    if (!proxy) continue;
+    tr.getNode().nodes([proxy]);
+  }
+  redraw();
 }
 watch([() => props.ids, () => props.nodes, () => props.canEdit], attach);
 
 const isGrouped = (id: string) => groups.value.some((ids) => ids.includes(id));
+
+/** Thêm snapping trước các ràng buộc cỡ sẵn có. */
+function withSnap(ids: string[], base: typeof config.value) {
+  return {
+    ...base,
+    boundBoxFunc: (oldBox: ScreenBox, newBox: ScreenBox) =>
+      base.boundBoxFunc(oldBox, props.snapResize(ids, oldBox, newBox)),
+  };
+}
 
 const config = computed(() => ({
   rotateEnabled: ROTATE_ENABLED,
@@ -162,19 +265,59 @@ const config = computed(() => ({
   },
 }));
 
+type TransformBox = { x: number; y: number; width: number; height: number; rotation: number };
+
+/** Frame đổi cỡ thì dừng ở mép frame bên cạnh. Hộp của Transformer tính theo màn hình. */
+function stopAtFrames(id: string, oldBox: TransformBox, newBox: TransformBox): TransformBox {
+  const view = layerRef.value?.getNode().getAbsoluteTransform();
+  if (!view || newBox.rotation !== 0) return newBox;
+  const toWorld = view.copy().invert();
+  const boundsOf = ({ x, y, width, height }: TransformBox) => {
+    const start = toWorld.point({ x, y });
+    const end = toWorld.point({ x: x + width, y: y + height });
+    return { left: start.x, top: start.y, right: end.x, bottom: end.y };
+  };
+  const others = [...props.nodes.values()]
+    .filter((node) => node.kind === "frame" && node.id !== id)
+    .map(nodeBounds);
+  const to = boundsOf(newBox);
+  const stopped = clampResize(boundsOf(oldBox), to, others);
+  if (stopped === to) return newBox;
+  const start = view.point({ x: stopped.left, y: stopped.top });
+  const end = view.point({ x: stopped.right, y: stopped.bottom });
+  return { ...newBox, ...start, width: end.x - start.x, height: end.y - start.y };
+}
+
 /** Đường kẻ chỉ kéo dài theo chiều của nó, không kéo dày thành khối đặc. */
 function configFor(id: string) {
   const node = props.nodes.get(id);
   const isUnlocked = node && freedomOf(node);
+  if (node?.locked) return { ...config.value, resizeEnabled: false, rotateEnabled: false };
   if (isGrouped(id) && !isUnlocked) return { ...config.value, resizeEnabled: false };
-  if (!node || node.kind !== "rect") return config.value;
+  if (node?.kind === "frame") {
+    const { boundBoxFunc } = config.value;
+    return {
+      ...config.value,
+      boundBoxFunc: (oldBox: TransformBox, newBox: TransformBox) =>
+        stopAtFrames(id, oldBox, boundBoxFunc(oldBox, newBox) as TransformBox),
+    };
+  }
+  // Khối đã có ảnh giữ tỉ lệ: kéo lệch sẽ cắt mất một phần ảnh.
+  if (node?.kind === "image" && node.assetRef) {
+    return {
+      ...config.value,
+      keepRatio: true,
+      enabledAnchors: ["top-left", "top-right", "bottom-left", "bottom-right"],
+    };
+  }
+  if (!node || node.kind !== "rect") return withSnap([id], config.value);
   if (node.height <= MAX_LINE_THICKNESS) {
     return { ...config.value, enabledAnchors: ["middle-left", "middle-right"] };
   }
   if (node.width <= MAX_LINE_THICKNESS) {
     return { ...config.value, enabledAnchors: ["top-center", "bottom-center"] };
   }
-  return config.value;
+  return withSnap([id], config.value);
 }
 
 const HANDLE_RADIUS = 6;
@@ -283,6 +426,15 @@ const marqueeConfig = computed(() => ({
 <template>
   <v-layer ref="layerRef">
     <v-shape v-if="groups.length > 0" :config="groupConfig" />
+    <template v-for="group in resizableGroups" :key="group.key">
+      <v-rect :ref="(el: unknown) => setProxy(group.key, el)" :config="proxyConfig(group.box)" />
+      <v-transformer
+        :ref="(el: unknown) => setGroupTransformer(group.key, el)"
+        :config="withSnap(group.ids, config)"
+        @transform="onGroupTransform(group)"
+        @transformend="onGroupTransformEnd(group)"
+      />
+    </template>
     <v-transformer
       v-for="id in visibleIds"
       :key="id"

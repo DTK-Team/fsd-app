@@ -150,6 +150,7 @@ export interface ShapeTransform {
 
 export type BoardCommand =
   | { type: "CreateShape"; node: ShapeNode }
+  | { type: "CreateShapes"; nodes: ShapeNode[] }
   | { type: "CommitTransform"; transforms: ShapeTransform[] }
   | { type: "UpdateProps"; id: string; patch: ShapePropsPatch }
   | { type: "DeleteShapes"; ids: string[] }

@@ -132,13 +132,18 @@ export { refOf };
 /** Gom khối theo component để tra nhanh phần tử mà dây đang nối. */
 export function indexByRef(nodes: Iterable<ShapeNode>): Map<string, ShapeNode[]> {
   const index = new Map<string, ShapeNode[]>();
+  const byId = new Map<string, ShapeNode[]>();
   for (const node of nodes) {
     if (isConnector(node)) continue;
     const ref = refOf(node);
     const parts = index.get(ref);
     if (parts) parts.push(node);
     else index.set(ref, [node]);
+    byId.set(node.id, [node]);
   }
+  // Khối đã gom nhóm vẫn tra được theo id, để dây đang bám vào nó không bị tuột.
+  const get = index.get.bind(index);
+  index.get = (ref) => get(ref) ?? byId.get(ref);
   return index;
 }
 
@@ -770,6 +775,23 @@ export function routePath(geometry: ConnectorGeometry, route?: ConnectorRoute): 
     to: { ...end, angle: angleOf(beforeEnd, end) },
     middle: { ...halfway(flat), angle: 0 },
   };
+}
+
+/** Khung bao đường thật sự được vẽ (cong, vòng, gấp), theo toạ độ bản vẽ. */
+export function routeBounds(geometry: ConnectorGeometry, route?: ConnectorRoute) {
+  const radians = (geometry.rotation * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const bounds = { left: Infinity, top: Infinity, right: -Infinity, bottom: -Infinity };
+  for (const { x, y } of routePath(geometry, route).points) {
+    const worldX = geometry.x + x * cos - y * sin;
+    const worldY = geometry.y + x * sin + y * cos;
+    bounds.left = Math.min(bounds.left, worldX);
+    bounds.top = Math.min(bounds.top, worldY);
+    bounds.right = Math.max(bounds.right, worldX);
+    bounds.bottom = Math.max(bounds.bottom, worldY);
+  }
+  return bounds;
 }
 
 /** Ký hiệu từng đầu, vẽ tại gốc toạ độ: đặt vào đầu dây rồi xoay theo hướng dây ở đó. */

@@ -199,6 +199,19 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<RoomShareState>("close_p2p_room", { boardId });
   }
 
+  async addAsset(boardId: string, bytes: Uint8Array, extension: string): Promise<string> {
+    return getTauriInvoke()<string>("add_board_asset", {
+      boardId,
+      extension,
+      bytes: Array.from(bytes),
+    });
+  }
+
+  async readAsset(boardId: string, assetRef: string): Promise<Uint8Array | null> {
+    const buffer = await getTauriInvoke()<ArrayBuffer>("read_board_asset", { boardId, assetRef });
+    return new Uint8Array(buffer);
+  }
+
   async publishCursor(
     boardId: string,
     payload: EphemeralPayload & { sheetId?: string | null }

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { screenToWorld, worldToScreen } from "../lib/canvas/view";
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import { AlertTriangle, ArrowLeft, FileText, ShieldOff, WifiOff, X } from "lucide-vue-next";
 import type {
@@ -116,6 +117,8 @@ let lastCursorSentAt = 0;
 let lastCursorSentX = -1;
 let lastCursorSentY = -1;
 let pendingCursorCoords: { x: number; y: number } | null = null;
+/** Vị trí chuột của mình trong vùng canvas lần gần nhất. */
+let lastPointer: { x: number; y: number } | null = null;
 let cursorTrailingTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedViewportRect: DOMRect | null = null;
 let viewportResizeObserver: ResizeObserver | null = null;
@@ -161,9 +164,7 @@ function setCursorElementRef(peerId: string, el: Element | null): void {
   if (el instanceof HTMLDivElement) {
     cursorElementRefs.set(peerId, el);
     const motion = cursorMotion.get(peerId);
-    if (motion) {
-      el.style.transform = `translate3d(${motion.currentX}px, ${motion.currentY}px, 0)`;
-    }
+    if (motion) placeCursor(el, motion);
   } else {
     cursorElementRefs.delete(peerId);
   }
@@ -175,6 +176,74 @@ function stopCursorAnimationLoop(): void {
     cursorRafId = null;
   }
 }
+
+/* Con trỏ truyền qua phòng theo toạ độ bản vẽ; mỗi máy tự quy đổi theo zoom và cuộn của mình. */
+function screenPointOf(motion: CursorMotionState): { x: number; y: number } | null {
+  const view = canvas.value?.view;
+  return view ? worldToScreen({ x: motion.currentX, y: motion.currentY }, view) : null;
+}
+
+function placeCursor(el: HTMLDivElement, motion: CursorMotionState): void {
+  const point = screenPointOf(motion);
+  if (point) el.style.transform = `translate3d(${point.x}px, ${point.y}px, 0)`;
+}
+
+/** Lựa chọn của người khác trên sheet này, để khoá các khối đó với mình. */
+const peerHolds = computed(() =>
+  visibleRemoteCursors.value.flatMap(({ peerId, label, color }) => {
+    const ids = remoteCursors.value[peerId]?.selectedIds ?? [];
+    return ids.length ? [{ ids, name: label, color }] : [];
+  })
+);
+
+/** Gửi lại lựa chọn dù chuột đứng yên, kẻo bên kia tưởng mình đã rời và nhả khoá. */
+function publishSelection(): void {
+  const view = canvas.value?.view;
+  if (!view) return;
+  const at = lastPointer ?? { x: 0, y: 0 };
+  const { x, y } = screenToWorld(at, view);
+  lastCursorSentX = Number.NaN;
+  sendCursorPosition(x, y);
+}
+watch(selectedIds, publishSelection);
+const selectionHeartbeat = setInterval(() => {
+  if (selectedIds.value.length > 0) publishSelection();
+}, CURSOR_EXPIRY_MS / 3);
+onBeforeUnmount(() => clearInterval(selectionHeartbeat));
+
+/** Đánh dấu chuột của người khác lên thước, đúng chỗ hình con trỏ đang hiện. */
+function syncRulerPeers(): void {
+  canvas.value?.setPeerPointers(
+    visibleRemoteCursors.value.flatMap(({ peerId, label, color }) => {
+      const motion = cursorMotion.get(peerId);
+      const point = motion && screenPointOf(motion);
+      return point ? [{ ...point, id: peerId, name: label, color }] : [];
+    })
+  );
+}
+
+/** Đưa chỗ người đó đang trỏ tới (vị trí mới nhất, không phải vị trí đang lướt) vào giữa khung nhìn. */
+function jumpToPeer(peerId: string): void {
+  const motion = cursorMotion.get(peerId);
+  const view = canvas.value?.view;
+  if (!motion || !view) return;
+  canvas.value?.panToCenter(worldToScreen({ x: motion.targetX, y: motion.targetY }, view));
+}
+// Người vào, người rời, hoặc canvas vừa dựng lại khi đổi sheet.
+watch([visibleRemoteCursors, canvas], syncRulerPeers);
+
+// Mình zoom hay cuộn: con trỏ người khác bám theo bản vẽ, còn con trỏ mình đã trỏ sang chỗ mới.
+watch(
+  () => canvas.value?.view,
+  () => {
+    for (const [peerId, el] of cursorElementRefs) {
+      const motion = cursorMotion.get(peerId);
+      if (motion) placeCursor(el, motion);
+    }
+    syncRulerPeers();
+    if (lastPointer) queueCursor(lastPointer);
+  }
+);
 
 function stepCursorAnimation(): void {
   let hasRemaining = false;
@@ -190,10 +259,9 @@ function stepCursorAnimation(): void {
       hasRemaining = true;
     }
     const el = cursorElementRefs.get(peerId);
-    if (el) {
-      el.style.transform = `translate3d(${motion.currentX}px, ${motion.currentY}px, 0)`;
-    }
+    if (el) placeCursor(el, motion);
   }
+  syncRulerPeers();
   if (hasRemaining) {
     cursorRafId = requestAnimationFrame(stepCursorAnimation);
   } else {
@@ -858,7 +926,8 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
     ensureCursorAnimationLoop();
 
     const prevMeta = remoteCursors.value[payload.peerId];
-    if (!prevMeta || prevMeta.peerName !== payload.peerName) {
+    const isSameSelection = prevMeta?.selectedIds.join() === payload.selectedIds.join();
+    if (!prevMeta || prevMeta.peerName !== payload.peerName || !isSameSelection) {
       remoteCursors.value = {
         ...remoteCursors.value,
         [payload.peerId]: payload,
@@ -875,7 +944,9 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
 
 function sendCursorPosition(x: number, y: number): void {
   if (!roomIsShared.value || isKicked.value || !props.adapter.publishCursor) return;
-  if (Math.abs(x - lastCursorSentX) < 1 && Math.abs(y - lastCursorSentY) < 1) return;
+  // Toạ độ bản vẽ: nhích chưa tới 1px trên màn hình thì không gửi lại.
+  const step = 1 / (canvas.value?.view.scale ?? 1);
+  if (Math.abs(x - lastCursorSentX) < step && Math.abs(y - lastCursorSentY) < step) return;
   lastCursorSentAt = performance.now();
   lastCursorSentX = x;
   lastCursorSentY = y;
@@ -898,6 +969,15 @@ function handlePointerMove(e: PointerEvent): void {
   const x = e.clientX - rect.left;
   const y = e.clientY - rect.top;
   if (x < 0 || y < 0 || x > rect.width || y > rect.height) return;
+  lastPointer = { x, y };
+  queueCursor(lastPointer);
+}
+
+/** Gửi vị trí chuột (đổi sang toạ độ bản vẽ), tối đa một lần mỗi CURSOR_THROTTLE_MS. */
+function queueCursor(screen: { x: number; y: number }): void {
+  const view = canvas.value?.view;
+  if (!view) return;
+  const { x, y } = screenToWorld(screen, view);
 
   const elapsed = performance.now() - lastCursorSentAt;
   if (elapsed >= CURSOR_THROTTLE_MS) {
@@ -1377,6 +1457,10 @@ function handleRedo(): void {
 }
 
 const rightSidebarTab = ref<SidebarTab>("properties");
+function showLayers() {
+  rightCollapsed.value = false;
+  rightSidebarTab.value = "layers";
+}
 const snapshotsList = ref<SnapshotSummary[]>([]);
 const snapshotsLoading = ref(false);
 const snapshotsCreating = ref(false);
@@ -1699,6 +1783,9 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
             @selection-change="selectedIds = $event"
             @undo="handleUndo"
             @redo="handleRedo"
+            @show-layers="showLayers"
+            @jump-to-peer="jumpToPeer"
+            :peer-holds="peerHolds"
           />
           <div
             v-if="roomIsShared && visibleRemoteCursors.length > 0"

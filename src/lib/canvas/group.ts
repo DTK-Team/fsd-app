@@ -1,5 +1,51 @@
-import type { ShapeNode } from "@fsd/contract";
+import type { ShapeNode, ShapeTransform } from "@fsd/contract";
+import { isConnector } from "./connector";
+import type { BoxBounds } from "./frame";
+import { MAX_LINE_THICKNESS } from "./tokens";
 import { bodyOf, freedomOf, groupOf } from "./membership";
+
+/** Vị trí mới của các phần khi khung chung của component đổi từ `from` sang `to`. */
+export function scaleParts(
+  parts: readonly ShapeNode[],
+  from: BoxBounds,
+  to: BoxBounds
+): ShapeTransform[] {
+  const sx = to.width / from.width;
+  const sy = to.height / from.height;
+  // Đường kẻ giữ nguyên bề dày, chỉ dài ra hay ngắn lại.
+  const scaled = (size: number, scale: number) =>
+    size <= MAX_LINE_THICKNESS ? size : Math.max(1, size * scale);
+  return parts.map((node) => {
+    const { id, rotation } = node;
+    const x = to.left + (node.x - from.left) * sx;
+    const y = to.top + (node.y - from.top) * sy;
+    const radians = (rotation * Math.PI) / 180;
+    const isSegment = isConnector(node) || node.height <= MAX_LINE_THICKNESS;
+    if (rotation !== 0 && isSegment) {
+      // Đường xiên: co giãn hai đầu rồi tính lại độ dài và góc.
+      const dx = Math.cos(radians) * node.width * sx;
+      const dy = Math.sin(radians) * node.width * sy;
+      return {
+        id,
+        x,
+        y,
+        width: Math.hypot(dx, dy),
+        height: node.height,
+        rotation: (Math.atan2(dy, dx) * 180) / Math.PI,
+      };
+    }
+    // Khối xoay ngang thì chiều rộng của nó nằm theo trục đứng của khung.
+    const isSideways = Math.abs(Math.sin(radians)) > Math.SQRT1_2;
+    return {
+      id,
+      x,
+      y,
+      width: scaled(node.width, isSideways ? sy : sx),
+      height: scaled(node.height, isSideways ? sx : sy),
+      rotation,
+    };
+  });
+}
 
 function partsByGroup(nodes: Iterable<ShapeNode>): Map<string, ShapeNode[]> {
   const groups = new Map<string, ShapeNode[]>();

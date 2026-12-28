@@ -40,6 +40,27 @@ pub fn dispatch_command_impl(
 }
 
 #[tauri::command]
+fn add_board_asset(
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+    extension: String,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    state.add_board_asset(&board_id, &extension, &bytes)
+}
+
+#[tauri::command]
+fn read_board_asset(
+    state: tauri::State<'_, AppState>,
+    board_id: String,
+    asset_ref: String,
+) -> Result<tauri::ipc::Response, String> {
+    state
+        .read_board_asset(&board_id, &asset_ref)
+        .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
 fn list_boards(state: tauri::State<'_, AppState>) -> Result<Vec<fsd_contract::BoardMeta>, String> {
     list_boards_impl(&state)
 }
@@ -738,6 +759,8 @@ pub fn run() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            add_board_asset,
+            read_board_asset,
             list_boards,
             open_board,
             rename_board,

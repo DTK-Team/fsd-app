@@ -354,6 +354,7 @@ impl McpServer {
 
         let pre_cursor = match &command {
             BoardCommand::CreateShape { node } => Some(node_center(node)),
+            BoardCommand::CreateShapes { nodes } => nodes.first().map(node_center),
             BoardCommand::CommitTransform { transforms } => transforms
                 .first()
                 .map(|t| (t.x + t.width / 2.0, t.y + t.height / 2.0)),
@@ -733,6 +734,9 @@ fn validate_board_command(command: &BoardCommand) -> Result<(), String> {
         BoardCommand::CreateShape { node } => {
             validate_shape_node(node).map_err(|err| err.to_string())
         }
+        BoardCommand::CreateShapes { nodes } => nodes
+            .iter()
+            .try_for_each(|node| validate_shape_node(node).map_err(|err| err.to_string())),
         BoardCommand::CommitTransform { transforms } => {
             for t in transforms {
                 if t.id.trim().is_empty() {
@@ -911,7 +915,7 @@ fn tool_definitions() -> Value {
                     "boardId": board_id_prop,
                     "command": {
                         "type": "object",
-                        "description": "Tagged BoardCommand (CreateShape, CommitTransform, UpdateProps, DeleteShapes, ReorderLayer, Group, Ungroup)",
+                        "description": "Tagged BoardCommand (CreateShape, CreateShapes, CommitTransform, UpdateProps, DeleteShapes, ReorderLayer, Group, Ungroup)",
                         "required": ["type"]
                     }
                 },

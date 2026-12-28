@@ -13,6 +13,7 @@ import type { Selection } from "./useSelection";
 
 const COMPONENT_LOCKED_MESSAGE = "Component đang bị khóa. Mở khóa component trước.";
 const LOCK_ERROR_MESSAGE = "Không thể đổi trạng thái khóa. Vui lòng thử lại.";
+const HELD_MESSAGE = "Người khác đang chọn khối này.";
 const SAVE_ERROR_MESSAGE = "Không thể di chuyển lớp. Vui lòng thử lại.";
 
 interface Options {
@@ -21,10 +22,19 @@ interface Options {
   connectors: Connectors;
   ensureCanEdit: () => boolean;
   notify: (message: string) => void;
+  /** Khối người khác đang chọn. */
+  isHeld: (id: string) => boolean;
 }
 
 /** Dữ liệu và hành động cho bảng Layers. */
-export function useLayers({ board, selection, connectors, ensureCanEdit, notify }: Options) {
+export function useLayers({
+  board,
+  selection,
+  connectors,
+  ensureCanEdit,
+  notify,
+  isHeld,
+}: Options) {
   const layers = computed(() => buildLayerTree(board.nodes.value.values()));
 
   /** Theo cùng luật chọn với canvas: component ghép không tách rời, trừ phần chữ và phần đã mở khóa. */
@@ -67,6 +77,7 @@ export function useLayers({ board, selection, connectors, ensureCanEdit, notify 
 
   async function setLayerFlags(ids: string[], flags: { locked?: boolean; visible?: boolean }) {
     if (!ensureCanEdit()) return;
+    if (ids.some(isHeld)) return notify(HELD_MESSAGE);
     const parts = ids.length === 1 ? partsOf(ids[0]) : [];
     if (flags.locked !== undefined && parts.length > 1) {
       return setPartLocked(ids[0], parts, flags.locked);
@@ -82,6 +93,7 @@ export function useLayers({ board, selection, connectors, ensureCanEdit, notify 
     const plan = planLayerMove([...before.values()], layers.value, move);
     if (typeof plan === "string") return notify(plan);
     if (!plan) return;
+    if (plan.nodeIds.some(isHeld)) return notify(HELD_MESSAGE);
     const { nodeIds, shift, memberships, zChanges } = plan;
 
     const patches = new Map<string, Partial<ShapeNode>>();

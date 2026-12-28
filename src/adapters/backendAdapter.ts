@@ -86,6 +86,10 @@ export interface RoomShareState {
 }
 
 export interface BackendAdapter {
+  /** Lưu tệp ảnh vào board; trả về `assetRef` dạng `assets/<tên>`. */
+  addAsset(boardId: string, bytes: Uint8Array, extension: string): Promise<string>;
+  /** `null` khi máy này không có tệp. */
+  readAsset(boardId: string, assetRef: string): Promise<Uint8Array | null>;
   readonly mode: "tauri" | "mock";
   listBoards(): Promise<BoardMeta[]>;
   openBoard(boardId: string): Promise<BoardSnapshot>;

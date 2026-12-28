@@ -1116,7 +1116,7 @@ fn build_cursor_ephemeral_payload(
         "peerId": peer_id,
         "peerName": peer_name,
         "cursor": { "x": cursor.x, "y": cursor.y },
-        "selectedIds": [],
+        "selectedIds": cursor.selected_ids,
         "draggingGhost": null,
         "sheetId": cursor.sheet_id,
     })
@@ -2122,8 +2122,14 @@ pub async fn update_p2p_cursor(
     let core = room_state.require_core().await?;
     let topic_id = FSDCore::parse_topic_id_hex(&topic_hex).map_err(|e| e.to_string())?;
     let _ = &payload.peer_id;
-    core.update_cursor_on_sheet(&topic_id, payload.x, payload.y, payload.sheet_id)
-        .await
+    core.update_cursor_on_sheet(
+        &topic_id,
+        payload.x,
+        payload.y,
+        payload.sheet_id,
+        payload.selected_ids,
+    )
+    .await
         .map_err(|e| e.to_string())
 }
 
@@ -2918,6 +2924,7 @@ mod tests {
             y: 20.0,
             sheet_id: Some("sheet-1".to_string()),
             is_ai: None,
+            selected_ids: Vec::new(),
             peer_name: None,
         };
         let regular_payload = build_cursor_ephemeral_payload(&regular, "An");
@@ -2931,6 +2938,7 @@ mod tests {
             y: 240.0,
             sheet_id: None,
             is_ai: Some(true),
+            selected_ids: Vec::new(),
             peer_name: Some("  Claude  ".to_string()),
         };
         let ai_payload = build_cursor_ephemeral_payload(&ai, "An");

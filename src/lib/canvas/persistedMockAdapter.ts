@@ -98,6 +98,14 @@ export class PersistedMockAdapter implements BackendAdapter {
     this.inner = new MockAdapter(initial);
   }
 
+  addAsset(boardId: string, bytes: Uint8Array, extension: string): Promise<string> {
+    return this.inner.addAsset(boardId, bytes, extension);
+  }
+
+  readAsset(boardId: string, assetRef: string): Promise<Uint8Array | null> {
+    return this.inner.readAsset(boardId, assetRef);
+  }
+
   private remember(snapshot: BoardSnapshot): void {
     this.cache.set(snapshot.meta.id, snapshot);
     saveSnapshotsMap(this.cache);

@@ -96,6 +96,11 @@ function mapCommand(command: BoardCommand, toStored: (id: string) => string): Bo
   switch (command.type) {
     case "CreateShape":
       return { ...command, node: { ...command.node, id: toStored(command.node.id) } };
+    case "CreateShapes":
+      return {
+        ...command,
+        nodes: command.nodes.map((node) => ({ ...node, id: toStored(node.id) })),
+      };
     case "CommitTransform":
       return {
         ...command,
