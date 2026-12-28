@@ -2895,6 +2895,21 @@ mod tests {
 
         // CanView blocks both primary board and secondary tabs
         assert!(state.ensure_can_edit("board-ro").await.is_err());
+
+        // Ghi ảnh đi qua cùng lớp chặn: Can view không tạo được tệp nào.
+        let app_state = crate::AppState::new(dir.clone());
+        let add = |board: &str| {
+            crate::add_board_asset_impl(
+                app_state.clone(),
+                Some(&state),
+                board.to_string(),
+                "png".to_string(),
+                vec![1, 2, 3],
+            )
+        };
+        assert!(add("board-ro").await.is_err());
+        assert!(!app_state.boards_assets_dir("board-ro").exists());
+        assert!(add("solo-board").await.is_ok());
         assert!(state.ensure_can_edit_sync("board-ro").is_err());
         assert!(state.ensure_can_edit("board-ro-t2").await.is_err());
         assert!(state.ensure_can_edit_sync("board-ro-t2").is_err());

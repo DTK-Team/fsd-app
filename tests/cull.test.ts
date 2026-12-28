@@ -4,7 +4,9 @@ import assert from "node:assert/strict";
 import type { ShapeNode } from "@fsd/contract";
 import { MockAdapter } from "../src/adapters/mockAdapter";
 import { createSheetView, MAIN_SHEET_ID } from "../src/lib/canvas/sheets";
-import { filterVisibleNodes, sameShapeNode } from "../src/lib/canvas/cull";
+import { filterVisibleNodes, isTooSmall, nodesInBox, sameShapeNode } from "../src/lib/canvas/cull";
+import { nodeBounds } from "../src/lib/canvas/frame";
+import { createNode } from "../src/lib/canvas/defaults";
 
 // Chạy: npx esbuild tests/cull.test.ts --bundle --platform=node --format=esm | node --input-type=module
 function makeNode(id: string, x: number, y: number, zIndex: number): ShapeNode {
@@ -206,4 +208,14 @@ test("filterVisibleNodes measures blocks by area but lines by length", () => {
     result.map((node) => node.id),
     ["line"]
   );
+});
+
+test("marquee reaches blocks too small to be drawn at low zoom", () => {
+  const label = { ...createNode("text", { x: 20, y: 20 }, []), id: "label" };
+  const hidden = { ...createNode("rect", { x: 30, y: 30 }, []), id: "hidden", visible: false };
+  const far = { ...createNode("rect", { x: 900, y: 900 }, []), id: "far" };
+  assert.equal(isTooSmall(label, nodeBounds(label), 0.15), true);
+  assert.deepEqual(nodesInBox([label, hidden, far], { left: 0, top: 0, right: 200, bottom: 200 }), [
+    "label",
+  ]);
 });

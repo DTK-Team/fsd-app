@@ -42,14 +42,39 @@ pub fn dispatch_command_impl(
     state.dispatch_command_sync(&board_id, command)
 }
 
+/// Chặn Can view / Kicked trước khi ghi tệp vào assets của board.
+pub(crate) async fn add_board_asset_impl(
+    state: AppState,
+    room_state: Option<&P2pRoomState>,
+    board_id: String,
+    extension: String,
+    bytes: Vec<u8>,
+) -> Result<String, String> {
+    if let Some(room_state) = room_state {
+        room_state.ensure_can_edit(&board_id).await?;
+    }
+    tokio::task::spawn_blocking(move || state.add_board_asset(&board_id, &extension, &bytes))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
 #[tauri::command]
-fn add_board_asset(
+async fn add_board_asset(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     board_id: String,
     extension: String,
     bytes: Vec<u8>,
 ) -> Result<String, String> {
-    state.add_board_asset(&board_id, &extension, &bytes)
+    let room_state = app.try_state::<P2pRoomState>();
+    add_board_asset_impl(
+        state.inner().clone(),
+        room_state.as_deref(),
+        board_id,
+        extension,
+        bytes,
+    )
+    .await
 }
 
 #[tauri::command]

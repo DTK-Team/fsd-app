@@ -55,7 +55,7 @@ import {
 import { findContainedNodes, nodeBounds, type Bounds } from "../../lib/canvas/frame";
 import { newFramesShift } from "../../lib/canvas/frameRules";
 import { useZoomReveal } from "../../composables/useZoomReveal";
-import { filterVisibleNodes } from "../../lib/canvas/cull";
+import { filterVisibleNodes, nodesInBox } from "../../lib/canvas/cull";
 import { scaleParts, withGroupMembers } from "../../lib/canvas/group";
 import { canEditText } from "../../lib/canvas/textEdit";
 import { getBlock } from "../../lib/canvas/library";
@@ -253,7 +253,14 @@ const guard = useEditGuard(() => props.canEdit);
 const clipboard = useClipboard(board, selection, guard.ensureCanEdit);
 const layerOrder = useLayerOrder(board, selection, guard.ensureCanEdit);
 const withGroup = (ids: string[]) => withGroupMembers(ids, board.nodes.value);
-const marqueeTool = useMarquee(getContentLayer, selection, withGroup);
+const marqueeTool = useMarquee(getContentLayer, selection, withGroup, (box) => {
+  const sorted = board.sorted.value;
+  return nodesInBox(
+    sorted,
+    { left: box.x, top: box.y, right: box.x + box.width, bottom: box.y + box.height },
+    connectorBoundsOf(sorted)
+  );
+});
 const connectors = useConnectors({
   board,
   selectedIds: selection.ids,
@@ -361,6 +368,23 @@ const NO_SELECTION: string[] = [];
 const lingeringIds = shallowRef<ReadonlySet<string>>(new Set());
 /** Đang xuất PNG: phải vẽ đủ mọi khối, không lọc theo camera hay mức zoom. */
 const exportingCanvas = ref(false);
+/** Hộp bao theo đường đi thật của từng dây, nới thêm `pad`. */
+function connectorBoundsOf(nodes: readonly ShapeNode[], pad = 0) {
+  const result = new Map<string, Bounds>();
+  for (const node of nodes) {
+    const geom = connectors.geometries.value.get(node.id);
+    if (!geom) continue;
+    const { left, top, right, bottom } = routeBounds(geom, readConnector(node).route);
+    result.set(node.id, {
+      left: left - pad,
+      top: top - pad,
+      right: right + pad,
+      bottom: bottom + pad,
+    });
+  }
+  return result;
+}
+
 const renderedNodes = computed<ShapeNode[]>((previous) => {
   const sorted = board.sorted.value;
   if (exportingCanvas.value) return sorted;
@@ -387,18 +411,7 @@ const renderedNodes = computed<ShapeNode[]>((previous) => {
     }
   }
 
-  const connectorBounds = new Map<string, Bounds>();
-  for (const node of sorted) {
-    const geom = connectors.geometries.value.get(node.id);
-    if (!geom) continue;
-    const { left, top, right, bottom } = routeBounds(geom, readConnector(node).route);
-    connectorBounds.set(node.id, {
-      left: left - CONNECTOR_CULL_PAD,
-      top: top - CONNECTOR_CULL_PAD,
-      right: right + CONNECTOR_CULL_PAD,
-      bottom: bottom + CONNECTOR_CULL_PAD,
-    });
-  }
+  const connectorBounds = connectorBoundsOf(sorted, CONNECTOR_CULL_PAD);
 
   const next = filterVisibleNodes({
     sorted,
@@ -1003,6 +1016,7 @@ const grouping = useGrouping({
   selection,
   ensureCanEdit: guard.ensureCanEdit,
   notify: guard.notify,
+  isHeld: (id) => heldBy.value.has(id),
 });
 
 const actions = {
@@ -1079,7 +1093,7 @@ const menuItems = computed<MenuItem[]>(() => {
     hint: `${MOD}C`,
     disabled: !hasSelection,
   };
-  const layersItem: MenuItem = { id: "showLayers", label: "Xem trong Layers" };
+  const layersItem: MenuItem = { id: "showLayers", label: t("ctx.showLayers") };
   const exportSelectedItem: MenuItem = {
     id: "export-selected",
     label: t("export.contextSelected"),
@@ -1100,20 +1114,20 @@ const menuItems = computed<MenuItem[]>(() => {
     { id: "duplicate", label: t("ctx.duplicate"), hint: `${MOD}D`, disabled: needsSelection },
     {
       id: "group",
-      label: "Gom nhóm",
+      label: t("ctx.group"),
       hint: `${MOD}G`,
       disabled: !grouping.canGroup.value,
       separatorBefore: true,
     },
     {
       id: "ungroup",
-      label: "Tách nhóm",
+      label: t("ctx.ungroup"),
       hint: `${MOD}Shift+G`,
       disabled: !grouping.canUngroup.value,
     },
     {
       id: "toggleLock",
-      label: grouping.isLocked.value ? "Mở khóa" : "Khóa",
+      label: grouping.isLocked.value ? t("ctx.unlock") : t("ctx.lock"),
       hint: `${MOD}Shift+L`,
       disabled: needsSelection,
     },

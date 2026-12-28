@@ -69,8 +69,19 @@ export function installPointerDnd(): () => void {
 
   function onPointerDown(e: PointerEvent) {
     if (e.button !== 0 || e.pointerType === "touch") return;
-    const source = (e.target as Element | null)?.closest<HTMLElement>('[draggable="true"]');
+    const el = e.target as Element | null;
+    // Kéo trong ô nhập là bôi đen chữ, không phải kéo cả dòng.
+    if (
+      !el ||
+      el.closest('input, textarea, select, [contenteditable="true"], [contenteditable=""]')
+    ) {
+      return;
+    }
+    const source = el.closest<HTMLElement>('[draggable="true"]');
     if (!source) return;
+    // Nút con (khóa, ẩn, thu gọn) rung tay không được biến thành kéo dòng.
+    const control = el.closest("button, a");
+    if (control && control !== source && source.contains(control)) return;
     drag = {
       source,
       startX: e.clientX,

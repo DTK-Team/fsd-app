@@ -7,16 +7,19 @@ import type { Board } from "./useBoard";
 import type { Selection } from "./useSelection";
 
 const SAVE_ERROR_MESSAGE = "Không thể lưu thay đổi. Vui lòng thử lại.";
+export const HELD_MESSAGE = "Người khác đang chọn khối này.";
 
 interface Options {
   board: Board;
   selection: Selection;
   ensureCanEdit: () => boolean;
   notify: (message: string) => void;
+  /** Người khác đang chọn khối này, kể cả khi nó cũng nằm trong vùng chọn của mình. */
+  isHeld: (id: string) => boolean;
 }
 
 /** Gom nhóm, tách nhóm và khóa các khối đang chọn (menu chuột phải và phím tắt). */
-export function useGrouping({ board, selection, ensureCanEdit, notify }: Options) {
+export function useGrouping({ board, selection, ensureCanEdit, notify, isHeld }: Options) {
   const targets = () =>
     withGroupMembers(selection.ids.value, board.nodes.value).flatMap(
       (id) => board.nodes.value.get(id) ?? []
@@ -60,6 +63,8 @@ export function useGrouping({ board, selection, ensureCanEdit, notify }: Options
     }
     for (const { id, groupId } of plan.memberships) patch(id, { groupId });
     for (const { id, text } of plan.texts) patch(id, { text });
+    // Xét mọi khối sẽ bị ghi: tách nhóm đụng cả phần không nằm trong vùng chọn.
+    if ([...patches.keys()].some(isHeld)) return notify(HELD_MESSAGE);
     await save(patches, async () => {
       for (const groupId of plan.ungroup) await board.dispatch({ type: "Ungroup", groupId });
       for (const command of groupCommands(plan.memberships)) await board.dispatch(command);
@@ -84,6 +89,7 @@ export function useGrouping({ board, selection, ensureCanEdit, notify }: Options
     if (!ensureCanEdit()) return;
     const locked = !isLocked.value;
     const nodes = targets();
+    if (nodes.some((node) => isHeld(node.id))) return notify(HELD_MESSAGE);
     await save(new Map(nodes.map((node) => [node.id, { locked }])), async () => {
       for (const { id } of nodes) {
         await board.dispatch({ type: "UpdateProps", id, patch: { locked } });

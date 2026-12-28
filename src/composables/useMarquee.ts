@@ -11,11 +11,12 @@ interface Box {
   height: number;
 }
 
-/** Kéo trên nền để chọn các khối visible giao với hộp. */
+/** Kéo trên nền để chọn các khối visible giao với hộp. `hitTest` nhận hộp theo toạ độ bản vẽ. */
 export function useMarquee(
   getLayer: () => Konva.Layer | null,
   selection: Selection,
-  expand: (ids: string[]) => string[]
+  expand: (ids: string[]) => string[],
+  hitTest: (box: Box) => string[]
 ) {
   const marquee = ref<Box | null>(null);
   let origin: { x: number; y: number } | null = null;
@@ -44,24 +45,10 @@ export function useMarquee(
   function end() {
     window.removeEventListener("mouseup", end);
     const box = marquee.value;
-    const layer = getLayer();
     marquee.value = null;
     origin = null;
-    if (!box || !layer || box.width < MARQUEE_MIN_SIZE || box.height < MARQUEE_MIN_SIZE) return;
-    const hit = layer
-      .find(".node")
-      .filter((node) => node.visible())
-      .filter((node) => {
-        const r = node.getClientRect({ relativeTo: layer });
-        return (
-          r.x < box.x + box.width &&
-          r.x + r.width > box.x &&
-          r.y < box.y + box.height &&
-          r.y + r.height > box.y
-        );
-      })
-      .map((node) => node.id());
-    const next = expand(hit);
+    if (!box || box.width < MARQUEE_MIN_SIZE || box.height < MARQUEE_MIN_SIZE) return;
+    const next = expand(hitTest(box));
     selection.select(additive ? [...new Set([...selection.ids.value, ...next])] : next);
   }
 

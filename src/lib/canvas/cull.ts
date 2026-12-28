@@ -59,6 +59,20 @@ export function boundsIntersect(a: Bounds, b: Bounds): boolean {
   return a.left <= b.right && a.right >= b.left && a.top <= b.bottom && a.bottom >= b.top;
 }
 
+/** Khối chạm hộp quét chọn. Tính trên dữ liệu nên gồm cả khối đang không được vẽ. */
+export function nodesInBox(
+  nodes: readonly ShapeNode[],
+  box: Bounds,
+  connectorBounds?: ReadonlyMap<string, Bounds>
+): string[] {
+  return nodes
+    .filter(
+      (node) =>
+        node.visible && boundsIntersect(connectorBounds?.get(node.id) ?? nodeBounds(node), box)
+    )
+    .map((node) => node.id);
+}
+
 export interface ViewportCullInput {
   sorted: ShapeNode[];
   viewportWidth: number;
