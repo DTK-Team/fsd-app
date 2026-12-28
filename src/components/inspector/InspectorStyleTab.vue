@@ -17,6 +17,9 @@ import {
 import { COLOR_DEBOUNCE_MS, normalizeHexColor, toColorPickerHex } from "../../lib/format";
 import FlatSelect, { type FlatSelectOption } from "../ui/FlatSelect.vue";
 import NumericStepper from "../ui/NumericStepper.vue";
+import { useLocale } from "../../composables/useLocale";
+
+const { t } = useLocale();
 
 const props = defineProps<{
   nodes: ShapeNode[];
@@ -103,6 +106,15 @@ const strokeWidthDraft = ref("");
 const radiusDraft = ref("");
 const opacityDraft = ref("");
 const styleError = ref<string | null>(null);
+const colorError = ref<{ field: "fill" | "gradientColor" | "stroke"; message: string } | null>(
+  null
+);
+
+function clearColorError(field?: "fill" | "gradientColor" | "stroke") {
+  if (!field || colorError.value?.field === field) {
+    colorError.value = null;
+  }
+}
 
 const lineMenuOpen = ref(false);
 const lineMenuRef = ref<HTMLElement | null>(null);
@@ -176,9 +188,18 @@ onBeforeUnmount(() => {
   document.removeEventListener("pointerdown", handleOutsideClick);
 });
 
+watch(
+  () => props.nodes.map((n) => n.id).join("|"),
+  () => {
+    colorError.value = null;
+    styleError.value = null;
+  }
+);
+
 function applyPreset(color: string) {
   if (props.disabled) return;
   styleError.value = null;
+  clearColorError("fill");
   fillDraft.value = color;
   emit("update-style", { fill: color });
 }
@@ -186,6 +207,7 @@ function applyPreset(color: string) {
 function toggleFill() {
   if (props.disabled) return;
   styleError.value = null;
+  clearColorError("fill");
   if (!fillEnabled.value) {
     const next = normalizeHexColor(fillDraft.value) ?? "#FFFFFF";
     fillDraft.value = next;
@@ -201,6 +223,7 @@ function handleFillPicker(e: Event) {
   const value = (e.target as HTMLInputElement).value.toUpperCase();
   fillDraft.value = value;
   styleError.value = null;
+  clearColorError("fill");
   emitDebouncedStyle({ fill: value });
 }
 
@@ -209,17 +232,19 @@ function commitFillHex() {
   if (props.disabled) return;
   const trimmed = fillDraft.value.trim();
   if (!trimmed) {
+    clearColorError("fill");
     if (sharedFill.value.mixed) return;
     emit("update-style", { fill: null, gradientEnabled: false });
     return;
   }
   const hex = normalizeHexColor(trimmed);
   if (!hex) {
-    styleError.value = "Invalid fill color hex (e.g. #FFFFFF).";
+    colorError.value = { field: "fill", message: t("props.invalidHex") };
     syncDrafts();
     return;
   }
   styleError.value = null;
+  clearColorError("fill");
   fillDraft.value = hex;
   emit("update-style", { fill: hex });
 }
@@ -244,6 +269,7 @@ function handleShadowDirection(value: string) {
 function toggleGradient() {
   if (props.disabled) return;
   styleError.value = null;
+  clearColorError("gradientColor");
   if (!gradientEnabled.value) {
     const fill = fillEnabled.value ? undefined : "#FFFFFF";
     const gradColor = sharedGradientColor.value.mixed ? "#93C5FD" : sharedGradientColor.value.value;
@@ -267,6 +293,7 @@ function handleGradientColorPicker(e: Event) {
   const value = (e.target as HTMLInputElement).value.toUpperCase();
   gradientColorDraft.value = value;
   styleError.value = null;
+  clearColorError("gradientColor");
   emitDebouncedStyle({
     ...(fillEnabled.value ? {} : { fill: "#FFFFFF" }),
     gradientEnabled: true,
@@ -278,14 +305,18 @@ function commitGradientColorHex() {
   focused.value = null;
   if (props.disabled) return;
   const trimmed = gradientColorDraft.value.trim();
-  if (!trimmed && sharedGradientColor.value.mixed) return;
+  if (!trimmed && sharedGradientColor.value.mixed) {
+    clearColorError("gradientColor");
+    return;
+  }
   const hex = normalizeHexColor(trimmed);
   if (!hex) {
-    styleError.value = "Invalid gradient color hex (e.g. #93C5FD).";
+    colorError.value = { field: "gradientColor", message: t("props.invalidHex") };
     syncDrafts();
     return;
   }
   styleError.value = null;
+  clearColorError("gradientColor");
   gradientColorDraft.value = hex;
   emit("update-style", {
     ...(fillEnabled.value ? {} : { fill: "#FFFFFF" }),
@@ -306,6 +337,7 @@ function handleGradientDirection(value: string) {
 function toggleLine() {
   if (props.disabled) return;
   styleError.value = null;
+  clearColorError("stroke");
   if (!lineEnabled.value) {
     const color = normalizeHexColor(strokeDraft.value) ?? "#18181B";
     strokeDraft.value = color;
@@ -322,6 +354,7 @@ function handleStrokePicker(e: Event) {
   const value = (e.target as HTMLInputElement).value.toUpperCase();
   strokeDraft.value = value;
   styleError.value = null;
+  clearColorError("stroke");
   const patch: ShapeStylePatch = { stroke: value };
   if (!lineEnabled.value) patch.strokeWidth = 1;
   emitDebouncedStyle(patch);
@@ -332,17 +365,19 @@ function commitStrokeHex() {
   if (props.disabled) return;
   const trimmed = strokeDraft.value.trim();
   if (!trimmed) {
+    clearColorError("stroke");
     if (sharedStroke.value.mixed) return;
     emit("update-style", { stroke: null, strokeWidth: 0 });
     return;
   }
   const hex = normalizeHexColor(trimmed);
   if (!hex) {
-    styleError.value = "Invalid line color hex (e.g. #18181B).";
+    colorError.value = { field: "stroke", message: t("props.invalidHex") };
     syncDrafts();
     return;
   }
   styleError.value = null;
+  clearColorError("stroke");
   strokeDraft.value = hex;
   const patch: ShapeStylePatch = { stroke: hex };
   if (!lineEnabled.value) patch.strokeWidth = 1;
@@ -465,7 +500,9 @@ function stepRadius(dir: 1 | -1) {
     <section class="space-y-2 px-3.5 py-3">
       <div class="grid grid-cols-2 gap-3">
         <div class="flex items-center justify-between gap-1.5">
-          <span class="text-[11px] font-medium text-[var(--text-secondary)]">Fill</span>
+          <span class="text-[11px] font-medium text-[var(--text-secondary)]">{{
+            t("props.fill")
+          }}</span>
           <button
             type="button"
             role="switch"
@@ -484,7 +521,9 @@ function stepRadius(dir: 1 | -1) {
         </div>
 
         <div class="flex items-center justify-between gap-1.5">
-          <span class="text-[11px] font-medium text-[var(--text-secondary)]">Shadow</span>
+          <span class="text-[11px] font-medium text-[var(--text-secondary)]">{{
+            t("props.shadow")
+          }}</span>
           <button
             type="button"
             role="switch"
@@ -505,8 +544,13 @@ function stepRadius(dir: 1 | -1) {
 
       <div class="grid grid-cols-2 gap-1.5">
         <div
-          class="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
-          :class="disabled || !fillEnabled ? 'opacity-55' : ''"
+          class="flex h-7 items-center gap-1.5 rounded-md border bg-[var(--bg-surface)] px-2 transition focus-within:bg-[var(--bg-app)]"
+          :class="[
+            colorError?.field === 'fill'
+              ? 'border-[var(--danger)] ring-1 ring-[var(--danger)]/20'
+              : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)]',
+            disabled || !fillEnabled ? 'opacity-55' : '',
+          ]"
         >
           <label
             class="relative h-4 w-4 shrink-0 cursor-pointer rounded-[4px] border border-black/15"
@@ -525,8 +569,10 @@ function stepRadius(dir: 1 | -1) {
             type="text"
             :disabled="disabled"
             :placeholder="sharedFill.mixed ? 'Mixed' : 'None'"
+            :aria-invalid="colorError?.field === 'fill'"
             class="w-full min-w-0 bg-transparent font-mono text-[11px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed"
             @focus="focused = 'fill'"
+            @input="clearColorError('fill')"
             @blur="commitFillHex"
             @keydown.enter="commitFillHex"
           />
@@ -545,15 +591,26 @@ function stepRadius(dir: 1 | -1) {
           />
         </div>
       </div>
+
+      <p v-if="colorError?.field === 'fill'" role="alert" class="text-[11px] text-[var(--danger)]">
+        {{ colorError.message }}
+      </p>
     </section>
 
     <!-- Line (separate section, line style : px = 3:1) -->
     <section class="space-y-2 px-3.5 py-3">
       <div class="flex items-center gap-2">
-        <span class="w-10 shrink-0 text-[11px] font-medium text-[var(--text-secondary)]">Line</span>
+        <span class="w-10 shrink-0 text-[11px] font-medium text-[var(--text-secondary)]">{{
+          t("props.line")
+        }}</span>
         <div
-          class="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
-          :class="disabled || !lineEnabled ? 'opacity-55' : ''"
+          class="flex h-7 min-w-0 flex-1 items-center gap-1.5 rounded-md border bg-[var(--bg-surface)] px-2 transition focus-within:bg-[var(--bg-app)]"
+          :class="[
+            colorError?.field === 'stroke'
+              ? 'border-[var(--danger)] ring-1 ring-[var(--danger)]/20'
+              : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)]',
+            disabled || !lineEnabled ? 'opacity-55' : '',
+          ]"
         >
           <label
             class="relative h-4 w-4 shrink-0 cursor-pointer rounded-[4px] border border-black/15"
@@ -572,8 +629,10 @@ function stepRadius(dir: 1 | -1) {
             type="text"
             :disabled="disabled"
             :placeholder="sharedStroke.mixed ? 'Mixed' : '#18181B'"
+            :aria-invalid="colorError?.field === 'stroke'"
             class="w-full min-w-0 bg-transparent font-mono text-[11px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed"
             @focus="focused = 'stroke'"
+            @input="clearColorError('stroke')"
             @blur="commitStrokeHex"
             @keydown.enter="commitStrokeHex"
           />
@@ -687,12 +746,22 @@ function stepRadius(dir: 1 | -1) {
           <NumericStepper :disabled="disabled" @step="stepStrokeWidth" />
         </label>
       </div>
+
+      <p
+        v-if="colorError?.field === 'stroke'"
+        role="alert"
+        class="text-[11px] text-[var(--danger)]"
+      >
+        {{ colorError.message }}
+      </p>
     </section>
 
     <!-- Gradient -->
     <section class="space-y-2 px-3.5 py-3">
       <div class="flex items-center justify-between">
-        <span class="text-[11px] font-medium text-[var(--text-secondary)]">Gradient</span>
+        <span class="text-[11px] font-medium text-[var(--text-secondary)]">{{
+          t("props.gradient")
+        }}</span>
         <button
           type="button"
           role="switch"
@@ -715,7 +784,12 @@ function stepRadius(dir: 1 | -1) {
         :class="disabled || !gradientEnabled ? 'opacity-55' : ''"
       >
         <div
-          class="flex h-7 items-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 transition hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)] focus-within:bg-[var(--bg-app)]"
+          class="flex h-7 items-center gap-1.5 rounded-md border bg-[var(--bg-surface)] px-2 transition focus-within:bg-[var(--bg-app)]"
+          :class="
+            colorError?.field === 'gradientColor'
+              ? 'border-[var(--danger)] ring-1 ring-[var(--danger)]/20'
+              : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)]'
+          "
         >
           <label
             title="Gradient end color"
@@ -735,8 +809,10 @@ function stepRadius(dir: 1 | -1) {
             type="text"
             :disabled="disabled"
             :placeholder="sharedGradientColor.mixed ? 'Mixed' : '#93C5FD'"
+            :aria-invalid="colorError?.field === 'gradientColor'"
             class="w-full min-w-0 bg-transparent font-mono text-[11px] text-[var(--text-primary)] outline-none disabled:cursor-not-allowed"
             @focus="focused = 'gradientColor'"
+            @input="clearColorError('gradientColor')"
             @blur="commitGradientColorHex"
             @keydown.enter="commitGradientColorHex"
           />
@@ -753,6 +829,14 @@ function stepRadius(dir: 1 | -1) {
           />
         </div>
       </div>
+
+      <p
+        v-if="colorError?.field === 'gradientColor'"
+        role="alert"
+        class="text-[11px] text-[var(--danger)]"
+      >
+        {{ colorError.message }}
+      </p>
     </section>
 
     <!-- Appearance (2-col: Opacity + Corner Radius) -->

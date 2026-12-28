@@ -6,6 +6,7 @@ import { computeReorder, type ZOrderOp } from "../lib/canvas/zorder";
 import {
   buildTransformCommand,
   hasTextSupport,
+  MAX_FRAME_NAME_LENGTH,
   type TransformField,
 } from "../lib/inspector/propertyUtils";
 import { notify } from "../lib/notify";
@@ -183,6 +184,40 @@ export function useProperties(
     await drainTextQueue();
   }
 
+  async function updateName(rawName: string, targetId?: string): Promise<void> {
+    if (!canEdit.value) {
+      notify.readOnly();
+      return;
+    }
+    const board = boardRef.value;
+    if (!board) return;
+    const target = targetId
+      ? board.nodes.value.get(targetId)
+      : selectedNodes.value.length === 1
+        ? selectedNodes.value[0]
+        : undefined;
+    if (!target) return;
+    if (target.locked) {
+      notify.locked();
+      return;
+    }
+    const trimmed = rawName.trim().slice(0, MAX_FRAME_NAME_LENGTH);
+    if (!trimmed || trimmed === target.name) return;
+    try {
+      await board.dispatch({
+        type: "UpdateProps",
+        id: target.id,
+        patch: { name: trimmed },
+      });
+    } catch (err: unknown) {
+      console.error("[useProperties] UpdateProps(name) thất bại:", err);
+      notify.error("Không thể đổi tên Frame", {
+        description: "Thay đổi tên chưa được lưu. Vui lòng thử lại.",
+        id: "props:name-error",
+      });
+    }
+  }
+
   async function reorderLayer(op: ZOrderOp): Promise<void> {
     const board = ensureWritable();
     if (!board) return;
@@ -214,6 +249,7 @@ export function useProperties(
     setLocked,
     updateStyle,
     updateText,
+    updateName,
     reorderLayer,
   };
 }

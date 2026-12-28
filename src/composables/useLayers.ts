@@ -7,12 +7,14 @@ import { canEditText } from "../lib/canvas/textEdit";
 import { isConnector } from "../lib/canvas/connector";
 import { boundsOf, contains } from "../lib/canvas/hierarchy";
 import { bodyOf, freedomOf, groupCommands, groupOf, withFreedom } from "../lib/canvas/membership";
+import { MAX_FRAME_NAME_LENGTH } from "../lib/inspector/propertyUtils";
 import type { Board } from "./useBoard";
 import type { Connectors } from "./useConnectors";
 import type { Selection } from "./useSelection";
 
 const COMPONENT_LOCKED_MESSAGE = "Component đang bị khóa. Mở khóa component trước.";
 const LOCK_ERROR_MESSAGE = "Không thể đổi trạng thái khóa. Vui lòng thử lại.";
+const RENAME_ERROR_MESSAGE = "Không thể đổi tên Frame. Vui lòng thử lại.";
 const SAVE_ERROR_MESSAGE = "Không thể di chuyển lớp. Vui lòng thử lại.";
 
 interface Options {
@@ -122,5 +124,20 @@ export function useLayers({ board, selection, connectors, ensureCanEdit, notify 
     selectLayer(nodeIds, false);
   }
 
-  return { layers, selectLayer, setLayerFlags, moveLayer };
+  async function renameLayer(nodeId: string, rawName: string) {
+    if (!ensureCanEdit()) return;
+    const target = board.nodes.value.get(nodeId);
+    if (!target || target.locked) return;
+    const trimmed = rawName.trim().slice(0, MAX_FRAME_NAME_LENGTH);
+    if (!trimmed || trimmed === target.name) return;
+    board.patchNodes(new Map([[nodeId, { name: trimmed }]]));
+    try {
+      await board.dispatch({ type: "UpdateProps", id: nodeId, patch: { name: trimmed } });
+    } catch {
+      board.patchNodes(new Map([[nodeId, { name: target.name }]]));
+      notify(RENAME_ERROR_MESSAGE);
+    }
+  }
+
+  return { layers, selectLayer, setLayerFlags, moveLayer, renameLayer };
 }

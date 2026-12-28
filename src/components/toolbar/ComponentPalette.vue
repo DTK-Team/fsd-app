@@ -32,6 +32,10 @@ import {
   type LibraryId,
 } from "../../lib/canvas/library";
 import BlockThumbnail from "./BlockThumbnail.vue";
+import { useLocale } from "../../composables/useLocale";
+import { translateBlockLabel, translateCategoryLabel } from "../../lib/i18n/blockLabels";
+
+const { locale, t } = useLocale();
 
 const props = defineProps<{ canEdit: boolean; hint?: string }>();
 const emit = defineEmits<{ (e: "add-block", blockId: string): void }>();
@@ -167,9 +171,11 @@ function handleDragStart(e: DragEvent, blockId: string) {
             <component :is="CATEGORY_ICONS[category.id]" class="h-4 w-4" />
           </span>
           <span class="min-w-0 flex-1">
-            <span class="block truncate text-xs font-semibold">{{ category.label }}</span>
+            <span class="block truncate text-xs font-semibold">
+              {{ translateCategoryLabel(category.id, category.label, locale) }}
+            </span>
             <span class="block truncate text-[11px] text-[var(--accent-primary)]">
-              Đổi danh mục
+              {{ t("palette.changeCategory") }}
             </span>
           </span>
           <ChevronDown
@@ -188,8 +194,8 @@ function handleDragStart(e: DragEvent, blockId: string) {
               key="category"
               v-model="categoryQuery"
               type="text"
-              placeholder="Tìm danh mục"
-              aria-label="Tìm danh mục"
+              :placeholder="t('palette.searchCategory')"
+              :aria-label="t('palette.searchCategory')"
               class="w-full min-w-0 bg-transparent text-xs outline-none placeholder:text-[var(--text-secondary)]"
             />
             <input
@@ -197,14 +203,14 @@ function handleDragStart(e: DragEvent, blockId: string) {
               key="block"
               v-model="blockQuery"
               type="text"
-              placeholder="Tìm khối"
-              aria-label="Tìm khối"
+              :placeholder="t('palette.searchBlock')"
+              :aria-label="t('palette.searchBlock')"
               class="w-full min-w-0 bg-transparent text-xs outline-none placeholder:text-[var(--text-secondary)]"
             />
           </label>
           <label
             v-if="!pickerOpen"
-            title="Tìm trong tất cả danh mục"
+            :title="t('palette.searchAllTitle')"
             class="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs text-[var(--text-secondary)]"
           >
             <input
@@ -212,7 +218,7 @@ function handleDragStart(e: DragEvent, blockId: string) {
               type="checkbox"
               class="h-3.5 w-3.5 cursor-pointer accent-[var(--accent-primary)]"
             />
-            Tất cả
+            {{ t("palette.all") }}
           </label>
         </div>
       </div>
@@ -237,7 +243,9 @@ function handleDragStart(e: DragEvent, blockId: string) {
               class="h-6 w-6 text-[var(--accent-primary)]"
               :stroke-width="1.75"
             />
-            <span class="text-xs font-medium">{{ item.label }}</span>
+            <span class="text-xs font-medium">
+              {{ translateCategoryLabel(item.id, item.label, locale) }}
+            </span>
           </button>
         </div>
 
@@ -247,7 +255,7 @@ function handleDragStart(e: DragEvent, blockId: string) {
             :key="block.id"
             type="button"
             :draggable="canEdit"
-            :title="block.label"
+            :title="translateBlockLabel(block.id, block.label, locale)"
             class="flex min-w-0 flex-col items-center gap-2 rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] px-0.5 pt-3 pb-2 transition"
             :class="
               canEdit
@@ -258,7 +266,9 @@ function handleDragStart(e: DragEvent, blockId: string) {
             @dragstart="handleDragStart($event, block.id)"
           >
             <BlockThumbnail :block="block" />
-            <span class="w-full truncate text-center text-xs font-medium">{{ block.label }}</span>
+            <span class="w-full truncate text-center text-xs font-medium">
+              {{ translateBlockLabel(block.id, block.label, locale) }}
+            </span>
           </button>
         </div>
 
@@ -266,7 +276,7 @@ function handleDragStart(e: DragEvent, blockId: string) {
           v-if="pickerOpen ? visibleCategories.length === 0 : visibleBlocks.length === 0"
           class="py-6 text-center text-xs text-[var(--text-secondary)]"
         >
-          {{ pickerOpen ? "Không tìm thấy danh mục." : "Không tìm thấy khối phù hợp." }}
+          {{ pickerOpen ? t("palette.noCategory") : t("palette.noBlock") }}
         </p>
       </div>
 
@@ -274,7 +284,7 @@ function handleDragStart(e: DragEvent, blockId: string) {
         v-if="hint"
         class="shrink-0 border-t border-[var(--border-default)] px-3 py-2 text-[11px] text-[var(--text-secondary)]"
       >
-        {{ hint }}
+        {{ hint ?? t("palette.hint") }}
       </p>
     </template>
   </div>

@@ -2,6 +2,7 @@ import type { BoardCommand, ShapeKind, ShapeNode } from "@fsd/contract";
 
 export const MIN_SHAPE_DIMENSION = 8;
 export const MAX_TEXT_LENGTH = 200;
+export const MAX_FRAME_NAME_LENGTH = 60;
 
 export const FILL_PRESETS = [
   { label: "Trắng", value: "#FFFFFF" },

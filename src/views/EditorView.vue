@@ -18,6 +18,7 @@ import {
   resolveAccessRoleLabel,
   setSavedFsdPath,
 } from "../lib/fsdArchiveUi";
+import { validateBoardName } from "../lib/home/boardValidation";
 import { notify } from "../lib/notify";
 import {
   createSheetView,
@@ -25,6 +26,13 @@ import {
   MAIN_SHEET_ID,
   saveActiveSheet,
 } from "../lib/canvas/sheets";
+import {
+  projectRemoteCursor,
+  screenToWorld,
+  type CursorEdge,
+  type ProjectedRemoteCursor,
+  type ViewportTransform,
+} from "../lib/canvas/remoteCursor";
 import CanvasStage from "../components/canvas/CanvasStage.vue";
 import SheetTabs from "../components/canvas/SheetTabs.vue";
 import AppTopbar, {
@@ -36,6 +44,8 @@ import LayersPanel from "../components/layout/LayersPanel.vue";
 import RightSidebar, { type SidebarTab } from "../components/layout/RightSidebar.vue";
 import PropertiesPanel from "../components/inspector/PropertiesPanel.vue";
 import SnapshotsPanel from "../components/inspector/SnapshotsPanel.vue";
+import ExportModal from "../components/dialogs/ExportModal.vue";
+import { usePngExport } from "../composables/usePngExport";
 
 const ShareBoardModal = defineAsyncComponent(
   () => import("../components/dialogs/ShareBoardModal.vue")
@@ -132,7 +142,69 @@ interface CursorMotionState {
 }
 const cursorMotion = new Map<string, CursorMotionState>();
 const cursorElementRefs = new Map<string, HTMLDivElement>();
+const cursorProjections = ref<Record<string, ProjectedRemoteCursor>>({});
 let cursorRafId: number | null = null;
+
+function getCurrentViewportTransform(): ViewportTransform {
+  const stageApi = canvas.value;
+  return {
+    x: stageApi?.viewportPosition?.x ?? 0,
+    y: stageApi?.viewportPosition?.y ?? 0,
+    scale: stageApi?.scale ?? 1,
+  };
+}
+
+function edgeAnchorClass(edge: CursorEdge | null): string {
+  switch (edge) {
+    case "right":
+      return "-translate-x-full -translate-y-1/2";
+    case "left":
+      return "-translate-y-1/2";
+    case "bottom":
+      return "-translate-x-1/2 -translate-y-full";
+    case "top":
+      return "-translate-x-1/2";
+    default:
+      return "";
+  }
+}
+
+function applyCursorProjection(peerId: string, motion: CursorMotionState): void {
+  const rect = getViewportRect();
+  const viewSize = rect
+    ? { width: rect.width, height: rect.height }
+    : { width: window.innerWidth, height: window.innerHeight };
+  const projected = projectRemoteCursor(
+    { x: motion.currentX, y: motion.currentY },
+    getCurrentViewportTransform(),
+    viewSize
+  );
+  const el = cursorElementRefs.get(peerId);
+  if (el) {
+    el.style.transform = `translate3d(${projected.x}px, ${projected.y}px, 0)`;
+  }
+  const prev = cursorProjections.value[peerId];
+  if (
+    !prev ||
+    prev.offscreen !== projected.offscreen ||
+    prev.edge !== projected.edge ||
+    Math.abs(prev.angleDeg - projected.angleDeg) >= 1
+  ) {
+    cursorProjections.value = { ...cursorProjections.value, [peerId]: projected };
+  }
+}
+
+function refreshAllCursorProjections(): void {
+  for (const [peerId, motion] of cursorMotion) {
+    applyCursorProjection(peerId, motion);
+  }
+}
+
+function focusPeerCursor(peerId: string): void {
+  const motion = cursorMotion.get(peerId);
+  if (!motion) return;
+  canvas.value?.focusWorldPoint(motion.targetX, motion.targetY);
+}
 
 interface VisibleRemoteCursor {
   peerId: string;
@@ -162,7 +234,7 @@ function setCursorElementRef(peerId: string, el: Element | null): void {
     cursorElementRefs.set(peerId, el);
     const motion = cursorMotion.get(peerId);
     if (motion) {
-      el.style.transform = `translate3d(${motion.currentX}px, ${motion.currentY}px, 0)`;
+      applyCursorProjection(peerId, motion);
     }
   } else {
     cursorElementRefs.delete(peerId);
@@ -189,10 +261,7 @@ function stepCursorAnimation(): void {
       motion.currentY += dy * CURSOR_LERP_ALPHA;
       hasRemaining = true;
     }
-    const el = cursorElementRefs.get(peerId);
-    if (el) {
-      el.style.transform = `translate3d(${motion.currentX}px, ${motion.currentY}px, 0)`;
-    }
+    applyCursorProjection(peerId, motion);
   }
   if (hasRemaining) {
     cursorRafId = requestAnimationFrame(stepCursorAnimation);
@@ -209,6 +278,9 @@ function ensureCursorAnimationLoop(): void {
 
 function invalidateViewportRect(): void {
   cachedViewportRect = null;
+  if (cursorMotion.size > 0) {
+    refreshAllCursorProjections();
+  }
 }
 
 function getViewportRect(): DOMRect | null {
@@ -231,7 +303,27 @@ function clearCursorExpiryTimers(): void {
   lastCursorSentX = -1;
   lastCursorSentY = -1;
   cursorMotion.clear();
+  cursorProjections.value = {};
   stopCursorAnimationLoop();
+}
+
+function removePeerCursor(peerId: string): void {
+  const timer = cursorExpiryTimers.get(peerId);
+  if (timer) {
+    clearTimeout(timer);
+    cursorExpiryTimers.delete(peerId);
+  }
+  cursorMotion.delete(peerId);
+  if (peerId in cursorProjections.value) {
+    const nextProj = { ...cursorProjections.value };
+    delete nextProj[peerId];
+    cursorProjections.value = nextProj;
+  }
+  if (peerId in remoteCursors.value) {
+    const next = { ...remoteCursors.value };
+    delete next[peerId];
+    remoteCursors.value = next;
+  }
 }
 
 function scheduleCursorExpiry(peerId: string): void {
@@ -241,11 +333,7 @@ function scheduleCursorExpiry(peerId: string): void {
     peerId,
     setTimeout(() => {
       cursorExpiryTimers.delete(peerId);
-      cursorMotion.delete(peerId);
-      if (!(peerId in remoteCursors.value)) return;
-      const next = { ...remoteCursors.value };
-      delete next[peerId];
-      remoteCursors.value = next;
+      removePeerCursor(peerId);
     }, CURSOR_EXPIRY_MS)
   );
 }
@@ -428,9 +516,21 @@ async function handleRenameBoard(nextTitle: string): Promise<void> {
     return;
   }
   const cleanTitle = stripFsdExtension(nextTitle);
-  if (!cleanTitle) return;
   const boardId = activeBoardId.value;
-  if (stripFsdExtension(activeBoardTitle.value) === cleanTitle) return;
+  if (cleanTitle && stripFsdExtension(activeBoardTitle.value) === cleanTitle) return;
+
+  const existingBoards = await props.adapter.listBoards().catch((err: unknown) => {
+    console.error("Không thể tải danh sách tệp:", err);
+    return [];
+  });
+  const validationError = validateBoardName(
+    cleanTitle,
+    existingBoards.filter((b) => b.id !== boardId).map((b) => b.title)
+  );
+  if (validationError) {
+    notify.error("Không thể đổi tên tệp", { description: validationError });
+    return;
+  }
 
   if (!props.adapter.renameBoard) {
     applyBoardTitle(boardId, cleanTitle);
@@ -834,17 +934,7 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
     if (payload.peerId === "local") return;
     const cursorSheetId = payload.sheetId?.trim() || MAIN_SHEET_ID;
     if (cursorSheetId !== activeSheetId.value) {
-      cursorMotion.delete(payload.peerId);
-      const timer = cursorExpiryTimers.get(payload.peerId);
-      if (timer) {
-        clearTimeout(timer);
-        cursorExpiryTimers.delete(payload.peerId);
-      }
-      if (payload.peerId in remoteCursors.value) {
-        const next = { ...remoteCursors.value };
-        delete next[payload.peerId];
-        remoteCursors.value = next;
-      }
+      removePeerCursor(payload.peerId);
       return;
     }
     const { x, y } = payload.cursor;
@@ -895,9 +985,12 @@ function handlePointerMove(e: PointerEvent): void {
   if (!roomIsShared.value || isKicked.value || !props.adapter.publishCursor) return;
   const rect = getViewportRect();
   if (!rect) return;
-  const x = e.clientX - rect.left;
-  const y = e.clientY - rect.top;
-  if (x < 0 || y < 0 || x > rect.width || y > rect.height) return;
+  const screenX = e.clientX - rect.left;
+  const screenY = e.clientY - rect.top;
+  if (screenX < 0 || screenY < 0 || screenX > rect.width || screenY > rect.height) return;
+  const world = screenToWorld({ x: screenX, y: screenY }, getCurrentViewportTransform());
+  const x = world.x;
+  const y = world.y;
 
   const elapsed = performance.now() - lastCursorSentAt;
   if (elapsed >= CURSOR_THROTTLE_MS) {
@@ -922,10 +1015,22 @@ function handlePointerMove(e: PointerEvent): void {
   }
 }
 
+const {
+  showExportModal,
+  exportingPng,
+  exportPngError,
+  openExportModal,
+  closeExportModal,
+  clearExportError,
+  runExportPng: handleExportPng,
+} = usePngExport({
+  adapter: props.adapter,
+  getStageApi: () => canvas.value,
+});
+
 function handleExport() {
   if (isKicked.value) return;
-  // TODO(DRA-19): kết nối hộp thoại xuất PDF / PNG.
-  notify.info("Xuất PNG / PDF sắp ra mắt", { id: "export-soon" });
+  openExportModal();
 }
 
 function onKeyDown(e: KeyboardEvent) {
@@ -1278,6 +1383,15 @@ async function handleDismissBoardWarning(warning: StorageWarning): Promise<void>
   }
 }
 
+watch(
+  () => [canvas.value?.scale, canvas.value?.viewportPosition?.x, canvas.value?.viewportPosition?.y],
+  () => {
+    if (cursorMotion.size > 0) {
+      refreshAllCursorProjections();
+    }
+  }
+);
+
 watch(activeBoardId, (nextId) => {
   void bindEphemeralCursors(nextId);
   void bindFsdSync(nextId);
@@ -1479,6 +1593,15 @@ async function handleDeleteSnapshot(snapshotId: string): Promise<void> {
     snapshotsDeletingId.value = null;
   }
 }
+
+watch(
+  () => [canvas.value?.scale, canvas.value?.viewportPosition?.x, canvas.value?.viewportPosition?.y],
+  () => {
+    if (cursorMotion.size > 0) {
+      refreshAllCursorProjections();
+    }
+  }
+);
 
 watch(activeBoardId, (nextId) => {
   canUndo.value = false;
@@ -1699,11 +1822,11 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
             @selection-change="selectedIds = $event"
             @undo="handleUndo"
             @redo="handleRedo"
+            @export-selected="handleExport"
           />
           <div
             v-if="roomIsShared && visibleRemoteCursors.length > 0"
             class="pointer-events-none absolute inset-0 z-20 overflow-hidden"
-            aria-hidden="true"
           >
             <div
               v-for="cursor in visibleRemoteCursors"
@@ -1711,27 +1834,54 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
               :ref="(el) => setCursorElementRef(cursor.peerId, el as Element | null)"
               class="absolute left-0 top-0 will-change-transform"
             >
-              <svg
-                width="16"
-                height="20"
-                viewBox="0 0 16 20"
-                fill="none"
-                class="-ml-[1px] -mt-[1px] drop-shadow-sm"
-              >
-                <path
-                  d="M1 1L14.5 9.5L8.2 11.1L5.2 18L1 1Z"
-                  :fill="cursor.color"
-                  stroke="#ffffff"
-                  stroke-width="1.5"
-                  stroke-linejoin="round"
-                />
-              </svg>
-              <span
-                class="-mt-1 ml-3 inline-block max-w-[140px] truncate rounded-full px-2 py-0.5 text-[11px] font-medium leading-tight text-white shadow-sm"
+              <button
+                v-if="cursorProjections[cursor.peerId]?.offscreen"
+                type="button"
+                class="pointer-events-auto inline-flex cursor-pointer items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-medium leading-tight text-white shadow-md ring-1 ring-white/40 transition hover:brightness-110"
+                :class="edgeAnchorClass(cursorProjections[cursor.peerId]?.edge ?? null)"
                 :style="{ backgroundColor: cursor.color }"
+                :title="cursor.label"
+                @click="focusPeerCursor(cursor.peerId)"
               >
-                {{ cursor.label }}
-              </span>
+                <span class="max-w-[110px] truncate">{{ cursor.label }}</span>
+                <svg
+                  width="10"
+                  height="10"
+                  viewBox="0 0 10 10"
+                  fill="none"
+                  class="shrink-0"
+                  :style="{
+                    transform: `rotate(${cursorProjections[cursor.peerId]?.angleDeg ?? 0}deg)`,
+                  }"
+                  aria-hidden="true"
+                >
+                  <path d="M2 1.5L8 5L2 8.5V1.5Z" fill="currentColor" />
+                </svg>
+              </button>
+              <template v-else>
+                <svg
+                  width="16"
+                  height="20"
+                  viewBox="0 0 16 20"
+                  fill="none"
+                  class="-ml-[1px] -mt-[1px] drop-shadow-sm"
+                  aria-hidden="true"
+                >
+                  <path
+                    d="M1 1L14.5 9.5L8.2 11.1L5.2 18L1 1Z"
+                    :fill="cursor.color"
+                    stroke="#ffffff"
+                    stroke-width="1.5"
+                    stroke-linejoin="round"
+                  />
+                </svg>
+                <span
+                  class="-mt-1 ml-3 inline-block max-w-[140px] truncate rounded-full px-2 py-0.5 text-[11px] font-medium leading-tight text-white shadow-sm"
+                  :style="{ backgroundColor: cursor.color }"
+                >
+                  {{ cursor.label }}
+                </span>
+              </template>
             </div>
           </div>
         </div>
@@ -1761,6 +1911,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
             @select="canvas.selectLayer"
             @set-flags="canvas.setLayerFlags"
             @move="canvas.moveLayer"
+            @rename="canvas.renameLayer"
           />
         </template>
         <template #snapshots-compact>
@@ -1830,6 +1981,18 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
       @stop-sharing="handleStopSharing"
       @copied="notify.success('Đã sao chép liên kết phòng', { id: 'copy-invite' })"
       @clear-error="shareError = null"
+    />
+
+    <ExportModal
+      :open="showExportModal"
+      :board-title="activeBoardTitle"
+      :nodes="canvas?.nodes ?? []"
+      :selected-ids="selectedIds"
+      :exporting="exportingPng"
+      :error="exportPngError"
+      @close="closeExportModal"
+      @export="handleExportPng"
+      @clear-error="clearExportError"
     />
 
     <MergeDiffModal

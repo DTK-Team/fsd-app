@@ -7,6 +7,9 @@ import type {
   WorkspaceViewMode,
 } from "../../composables/useBoards";
 import { formatRelativeTime } from "../../lib/format";
+import { useLocale } from "../../composables/useLocale";
+
+const { t } = useLocale();
 
 const PEER_COLORS = ["#18181b", "#047857", "#7c3aed", "#b45309", "#2563eb", "#db2777"] as const;
 
@@ -93,7 +96,7 @@ function roleDisplay(item: WorkspaceBoardItem): {
     return { label: "View", tone: "view" };
   }
   if (item.isOwner) {
-    return { label: "Chủ phòng", tone: "owner" };
+    return { label: t("home.owner"), tone: "owner" };
   }
   return { label: "Edit", tone: "edit" };
 }
@@ -125,7 +128,7 @@ function commitRename(item: WorkspaceBoardItem): void {
     .trim();
   const currentBase = baseName(item.name).trim();
   cancelRename();
-  if (!nextTitle || nextTitle === currentBase) return;
+  if (nextTitle === currentBase) return;
   emit("rename-board", item, nextTitle);
 }
 
@@ -178,7 +181,7 @@ function tableColCount(): number {
       @click="emit('retry')"
     >
       <RefreshCw class="h-3.5 w-3.5" />
-      Thử lại
+      {{ t("home.retry") }}
     </button>
   </div>
 
@@ -187,9 +190,9 @@ function tableColCount(): number {
     v-else-if="filteredItems.length === 0"
     class="rounded-2xl border border-dashed border-[var(--border-default)] bg-[var(--bg-surface)]/50 px-6 py-12 text-center"
   >
-    <p class="text-sm font-semibold text-[var(--text-primary)]">Chưa có tệp .fsd nào</p>
+    <p class="text-sm font-semibold text-[var(--text-primary)]">{{ t("home.emptyTitle") }}</p>
     <p class="mt-1 text-xs text-[var(--text-secondary)]">
-      Nhấn "Tạo board mới" hoặc biểu tượng tham gia phòng P2P ở góc trên để bắt đầu.
+      {{ t("home.emptyDesc") }}
     </p>
   </div>
 
@@ -205,34 +208,34 @@ function tableColCount(): number {
             <th
               class="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-5 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
             >
-              Tên file (.fsd)
+              {{ t("home.colFile") }}
             </th>
             <th
               class="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-center text-[11.5px] font-semibold text-[var(--text-secondary)]"
             >
-              Số Sheet
+              {{ t("home.colSheets") }}
             </th>
             <th
               v-if="activeFilter === 'all'"
               class="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
             >
-              Folder
+              {{ t("home.colFolder") }}
             </th>
             <th
               class="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
             >
-              Trạng thái
+              {{ t("home.colStatus") }}
             </th>
             <th
               v-if="activeFilter === 'team'"
               class="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
             >
-              Quyền
+              {{ t("home.colRole") }}
             </th>
             <th
               class="sticky top-0 z-10 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3 text-[11.5px] font-semibold text-[var(--text-secondary)]"
             >
-              Cập nhật
+              {{ t("home.colUpdated") }}
             </th>
             <th
               class="sticky top-0 z-10 w-12 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3"

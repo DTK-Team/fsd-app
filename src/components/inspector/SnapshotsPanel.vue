@@ -14,7 +14,10 @@ import {
   X,
 } from "lucide-vue-next";
 import type { SnapshotSummary } from "../../adapters/backendAdapter";
+import { useLocale } from "../../composables/useLocale";
 import type { InspectorReadOnlyReason } from "./PropertiesPanel.vue";
+
+const { locale, t } = useLocale();
 
 type FilterTab = "all" | "manual" | "auto";
 
@@ -27,7 +30,6 @@ interface SnapshotGroup {
 const MAX_LABEL_LENGTH = 60;
 const COUNTER_SHOW_THRESHOLD = 40;
 const COMPACT_LIMIT = 4;
-const LABEL_TOO_LONG_MSG = "Tên bản snapshot không được vượt quá 60 ký tự.";
 
 const props = withDefaults(
   defineProps<{
@@ -157,9 +159,9 @@ const groupedSnapshots = computed<SnapshotGroup[]>(() => {
 });
 
 const filterTabs = computed(() => [
-  { id: "all" as const, label: "Tất cả", count: props.snapshots.length },
-  { id: "manual" as const, label: "Thủ công", count: manualCount.value },
-  { id: "auto" as const, label: "Tự động", count: autoCount.value },
+  { id: "all" as const, label: t("snap.all"), count: props.snapshots.length },
+  { id: "manual" as const, label: t("snap.manual"), count: manualCount.value },
+  { id: "auto" as const, label: t("snap.auto"), count: autoCount.value },
 ]);
 
 const isBusy = computed(
@@ -206,7 +208,7 @@ function handleCreate(): void {
   if (!props.canEdit || isBusy.value) return;
   const trimmed = labelInput.value.trim();
   if (Array.from(trimmed).length > MAX_LABEL_LENGTH) {
-    validationError.value = LABEL_TOO_LONG_MSG;
+    validationError.value = t("snap.tooLong");
     return;
   }
   validationError.value = null;
@@ -242,18 +244,18 @@ function confirmDelete(snapshotId: string): void {
 function formatDateGroup(iso: string): { key: string; label: string } {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) {
-    return { key: "other", label: "Khác" };
+    return { key: "other", label: t("snap.other") };
   }
   const pad = (n: number) => String(n).padStart(2, "0");
   const dateKey = `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
 
   const now = new Date();
   const todayKey = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
-  if (dateKey === todayKey) return { key: dateKey, label: "Hôm nay" };
+  if (dateKey === todayKey) return { key: dateKey, label: t("snap.today") };
 
   const yesterday = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 1);
   const yesterdayKey = `${yesterday.getFullYear()}-${pad(yesterday.getMonth() + 1)}-${pad(yesterday.getDate())}`;
-  if (dateKey === yesterdayKey) return { key: dateKey, label: "Hôm qua" };
+  if (dateKey === yesterdayKey) return { key: dateKey, label: t("snap.yesterday") };
 
   return {
     key: dateKey,
@@ -265,8 +267,8 @@ function formatRelativeTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
   const diffSec = Math.floor((Date.now() - date.getTime()) / 1000);
-  if (diffSec < 45) return "Vừa xong";
-  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} phút trước`;
+  if (diffSec < 45) return t("snap.justNow");
+  if (diffSec < 3600) return `${Math.floor(diffSec / 60)} ${t("snap.minsAgo")}`;
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${pad(date.getHours())}:${pad(date.getMinutes())}`;
 }
@@ -274,13 +276,14 @@ function formatRelativeTime(iso: string): string {
 function formatFullTime(iso: string): string {
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return iso;
-  return date.toLocaleString("vi-VN");
+  return date.toLocaleString(locale.value === "en" ? "en-US" : "vi-VN");
 }
 
 function snapshotDisplayTitle(snapshot: SnapshotSummary): string {
   const trimmed = snapshot.label?.trim();
+  if (trimmed === "Trước khi khôi phục") return t("snap.beforeRestore");
   if (trimmed) return trimmed;
-  return snapshot.isAuto ? "Tự động lưu" : "Mốc đã lưu";
+  return snapshot.isAuto ? t("snap.autoSaved") : t("snap.savedVersion");
 }
 
 function isBackupSnapshot(snapshot: SnapshotSummary): boolean {
@@ -299,13 +302,13 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
   <div v-if="compact" class="space-y-2.5">
     <div class="flex items-center justify-between gap-2">
       <p class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
-        Phiên bản
+        {{ t("snap.versions") }}
       </p>
       <span
         v-if="snapshots.length > 0"
         class="text-[11px] text-[var(--text-secondary)] tabular-nums"
       >
-        {{ snapshots.length }} mốc
+        {{ snapshots.length }} {{ t("snap.countUnit") }}
       </span>
     </div>
 
@@ -344,8 +347,8 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
         <input
           v-model="labelInput"
           type="text"
-          placeholder="Tên mốc (tùy chọn)"
-          aria-label="Tên bản snapshot"
+          :placeholder="t('snap.placeholder')"
+          :aria-label="t('snap.placeholder')"
           :aria-invalid="Boolean(validationError || isOverLimit)"
           class="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/70 outline-none"
           :disabled="isBusy"
@@ -357,7 +360,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
         >
           <Loader2 v-if="creating" class="h-3 w-3 animate-spin" aria-hidden="true" />
           <Plus v-else class="h-3 w-3 stroke-[2.2]" aria-hidden="true" />
-          <span>Lưu</span>
+          <span>{{ t("snap.save") }}</span>
         </button>
       </div>
 
@@ -370,9 +373,9 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
           class="font-medium text-[var(--danger-text)]"
           role="alert"
         >
-          {{ validationError || LABEL_TOO_LONG_MSG }}
+          {{ validationError || t("snap.tooLong") }}
         </span>
-        <span v-else class="text-[var(--text-secondary)]">Tối đa 60 ký tự</span>
+        <span v-else class="text-[var(--text-secondary)]">{{ t("snap.maxChars") }}</span>
         <span
           class="shrink-0 tabular-nums"
           :class="
@@ -419,7 +422,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
         :class="canEdit ? 'bg-[var(--success)]' : 'bg-[var(--border-strong)]'"
         aria-hidden="true"
       />
-      {{ canEdit ? "Chưa có mốc nào · nhấn Lưu mốc để tạo." : "Chưa có mốc phiên bản nào." }}
+      {{ canEdit ? t("snap.emptyCompact") : t("snap.empty") }}
     </p>
 
     <!-- Recent items list -->
@@ -463,7 +466,9 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
                     {{ formatRelativeTime(item.createdAt) }}
                   </span>
                   <span aria-hidden="true">·</span>
-                  <span>{{ item.hasPayload ? `${item.nodeCount} khối` : "Trống" }}</span>
+                  <span>{{
+                    item.hasPayload ? `${item.nodeCount} ${t("snap.blocksUnit")}` : t("snap.empty")
+                  }}</span>
                 </div>
               </div>
 
@@ -654,9 +659,9 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
             class="font-medium text-[var(--danger-text)]"
             role="alert"
           >
-            {{ validationError || LABEL_TOO_LONG_MSG }}
+            {{ validationError || t("snap.tooLong") }}
           </span>
-          <span v-else class="text-[var(--text-secondary)]">Tối đa 60 ký tự</span>
+          <span v-else class="text-[var(--text-secondary)]">{{ t("snap.maxChars") }}</span>
           <span
             class="shrink-0 tabular-nums"
             :class="

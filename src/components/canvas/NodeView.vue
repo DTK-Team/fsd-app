@@ -93,6 +93,10 @@ onBeforeUnmount(() => {
   stopTween();
 });
 
+function shortestAngleDelta(fromDeg: number, toDeg: number): number {
+  return ((((toDeg - fromDeg) % 360) + 540) % 360) - 180;
+}
+
 // Chụp vị trí đang hiển thị trước khi vue-konva ghi đè prop để chỉ glide khi khối thực sự nhảy do đồng bộ/peer.
 watch(
   () => [props.node.x, props.node.y, props.node.rotation] as const,
@@ -105,22 +109,23 @@ watch(
     const fromX = group.x();
     const fromY = group.y();
     const fromR = group.rotation();
+    const deltaR = shortestAngleDelta(fromR, toR);
     if (
       Math.hypot(toX - fromX, toY - fromY) < REMOTE_GLIDE_MIN_PX &&
-      Math.abs(toR - fromR) < REMOTE_GLIDE_MIN_DEG
+      Math.abs(deltaR) < REMOTE_GLIDE_MIN_DEG
     ) {
       pendingGlide = null;
       return;
     }
     stopTween();
-    pendingGlide = { fromX, fromY, fromR, toX, toY, toR };
+    pendingGlide = { fromX, fromY, fromR, toX, toY, toR: fromR + deltaR };
   },
   { flush: "pre" }
 );
 
 watch(
   () => [props.node.x, props.node.y, props.node.rotation] as const,
-  () => {
+  ([, , finalR]) => {
     const glide = pendingGlide;
     pendingGlide = null;
     if (!glide) return;
@@ -136,6 +141,7 @@ watch(
       y: glide.toY,
       rotation: glide.toR,
       onFinish: () => {
+        group.rotation(finalR);
         stopTween();
       },
     });
@@ -485,11 +491,13 @@ const navbarParts = computed(() => {
 });
 
 const frameLabelConfig = computed(() => ({
+  name: "frame-label",
   text: `${props.node.name} (${Math.round(props.node.width)} × ${Math.round(props.node.height)})`,
   y: FRAME_LABEL_OFFSET_Y,
   fontSize: FRAME_LABEL_FONT_SIZE,
   fill: CANVAS_COLORS.label,
-  listening: false,
+  listening: true,
+  visible: props.editingField !== 0,
   perfectDrawEnabled: false,
 }));
 

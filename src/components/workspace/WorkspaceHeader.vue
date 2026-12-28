@@ -2,7 +2,10 @@
 import { nextTick, ref } from "vue";
 import { ChevronLeft, LayoutGrid, List, Plus, Search, UserPlus, X } from "lucide-vue-next";
 import type { WorkspaceFilter, WorkspaceViewMode } from "../../composables/useBoards";
+import { useLocale } from "../../composables/useLocale";
 import FolderIllustration, { type FolderAvatarItem } from "./FolderIllustration.vue";
+
+const { t } = useLocale();
 
 defineProps<{
   searchQuery: string;
@@ -48,20 +51,20 @@ defineExpose({ focusSearch: openSearch });
       <div class="flex items-center gap-2.5">
         <template v-if="activeFilter === 'all'">
           <h1 class="text-[18px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
-            Folders
+            {{ t("home.folders") }}
           </h1>
         </template>
         <template v-else>
           <button
             type="button"
-            aria-label="Quay lại Trang chủ"
+            :aria-label="t('home.backHome')"
             class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] text-[var(--text-primary)] transition hover:bg-[var(--bg-surface)]"
             @click="emit('update:activeFilter', 'all')"
           >
             <ChevronLeft class="h-4 w-4" />
           </button>
           <h1 class="text-[18px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
-            {{ activeFilter === "solo" ? "Personal" : "Team Space" }}
+            {{ activeFilter === "solo" ? t("home.personal") : t("home.teamSpace") }}
           </h1>
         </template>
       </div>
@@ -77,8 +80,8 @@ defineExpose({ focusSearch: openSearch });
             ref="searchInputRef"
             :value="searchQuery"
             type="text"
-            placeholder="Tìm file .fsd..."
-            aria-label="Tìm kiếm tệp .fsd"
+            :placeholder="t('home.searchPlaceholder')"
+            :aria-label="t('home.searchLabel')"
             class="w-full min-w-0 bg-transparent text-[13px] text-[var(--text-primary)] outline-none placeholder:text-[var(--text-secondary)]/70"
             @input="emit('update:searchQuery', ($event.target as HTMLInputElement).value)"
             @keydown.escape="closeSearch"
@@ -106,8 +109,8 @@ defineExpose({ focusSearch: openSearch });
         <!-- Join P2P room button -->
         <button
           type="button"
-          title="Tham gia phòng P2P"
-          aria-label="Tham gia phòng P2P"
+          :title="t('home.joinRoom')"
+          :aria-label="t('home.joinRoom')"
           class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg bg-[var(--primary)] text-[var(--primary-fg)] shadow-xs transition hover:opacity-90"
           @click="emit('open-join')"
         >
@@ -128,7 +131,7 @@ defineExpose({ focusSearch: openSearch });
           <FolderIllustration variant="personal" size="lg" />
         </div>
         <span class="text-[16px] font-bold tracking-[-0.01em] text-[var(--text-primary)]">
-          Personal
+          {{ t("home.personal") }}
         </span>
       </button>
 
@@ -142,7 +145,7 @@ defineExpose({ focusSearch: openSearch });
           <FolderIllustration variant="team" size="lg" />
         </div>
         <span class="text-[16px] font-bold tracking-[-0.01em] text-[var(--text-primary)]">
-          Team Space
+          {{ t("home.teamSpace") }}
         </span>
       </button>
 
@@ -159,7 +162,7 @@ defineExpose({ focusSearch: openSearch });
           <Plus class="h-7 w-7" :stroke-width="2" />
         </span>
         <span class="text-[16px] font-bold tracking-[-0.01em] text-[var(--text-primary)]">
-          {{ creatingBoard ? "Đang tạo..." : "Tạo board mới" }}
+          {{ creatingBoard ? t("home.creating") : t("home.createBoard") }}
         </span>
       </button>
     </div>
@@ -186,7 +189,7 @@ defineExpose({ focusSearch: openSearch });
         @click="emit('create-solo')"
       >
         <Plus class="h-4 w-4" />
-        <span>{{ creatingBoard ? "Đang tạo..." : "Tạo board mới" }}</span>
+        <span>{{ creatingBoard ? t("home.creating") : t("home.createBoard") }}</span>
       </button>
     </div>
 
@@ -234,10 +237,10 @@ defineExpose({ focusSearch: openSearch });
       <h2 class="text-[16px] font-bold tracking-[-0.015em] text-[var(--text-primary)]">
         {{
           activeFilter === "all"
-            ? "All files"
+            ? t("home.allFiles")
             : activeFilter === "solo"
-              ? "Personal files"
-              : "Team Space files"
+              ? t("home.personalFiles")
+              : t("home.teamFiles")
         }}
       </h2>
 

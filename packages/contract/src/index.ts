@@ -232,3 +232,8 @@ export interface StorageWarning {
   message: string;
   detail?: string | null;
 }
+
+export interface ExportPngFile {
+  filename: string;
+  bytes: number[];
+}
