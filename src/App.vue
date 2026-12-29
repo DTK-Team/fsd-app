@@ -27,6 +27,7 @@ import {
 } from "./lib/fsdArchiveUi";
 import { notify } from "./lib/notify";
 import { useTheme } from "./composables/useTheme";
+import { useLocale } from "./composables/useLocale";
 import { useGrid, useRuler } from "./composables/useViewport";
 import { useUpdater } from "./composables/useUpdater";
 
@@ -59,6 +60,7 @@ const isMacOS =
 const showCustomTitlebar = !hasTauriRuntime || !isMacOS;
 const adapter = shallowRef<BackendAdapter | null>(hasTauriRuntime ? new TauriAdapter() : null);
 const { toggleTheme } = useTheme();
+const { locale, setLocale } = useLocale();
 const { toggleGrid } = useGrid();
 const { toggleRuler } = useRuler();
 const { checkForUpdate, installUpdate } = useUpdater();
@@ -258,6 +260,12 @@ function handleMenuAction(action: FileMenuAction): void {
     shortcutsOpen.value = true;
   } else if (action === "toggle_theme") {
     toggleTheme();
+  } else if (action === "locale_vi") {
+    setLocale("vi");
+    void adapter.value?.syncLocaleMenu?.("vi");
+  } else if (action === "locale_en") {
+    setLocale("en");
+    void adapter.value?.syncLocaleMenu?.("en");
   } else if (action === "toggle_grid") {
     toggleGrid();
   } else if (action === "toggle_ruler") {

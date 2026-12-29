@@ -346,6 +346,40 @@ onBeforeUnmount(() => {
               </span>
               <kbd class="fsd-menu-kbd">{{ shortcuts.help }}</kbd>
             </button>
+
+            <div class="my-1 border-t border-[var(--border-default)]/75" role="separator" />
+
+            <div class="px-2.5 py-1 text-[11px] font-medium text-[var(--text-secondary)]">
+              {{ t("menu.language") }}
+            </div>
+            <button
+              type="button"
+              role="menuitemradio"
+              :aria-checked="locale === 'vi'"
+              class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)] focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none"
+              @click="chooseLocale('vi')"
+            >
+              <span>Tiếng Việt</span>
+              <Check
+                v-if="locale === 'vi'"
+                class="h-3.5 w-3.5 text-[var(--accent-primary)]"
+                aria-hidden="true"
+              />
+            </button>
+            <button
+              type="button"
+              role="menuitemradio"
+              :aria-checked="locale === 'en'"
+              class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)] focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none"
+              @click="chooseLocale('en')"
+            >
+              <span>English</span>
+              <Check
+                v-if="locale === 'en'"
+                class="h-3.5 w-3.5 text-[var(--accent-primary)]"
+                aria-hidden="true"
+              />
+            </button>
           </div>
         </Transition>
       </div>

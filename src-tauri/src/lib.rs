@@ -540,21 +540,54 @@ fn get_mcp_server_info(state: tauri::State<'_, AppState>) -> McpServerInfo {
 }
 
 #[cfg(target_os = "macos")]
+fn find_check_menuitem_in_submenu<R: tauri::Runtime>(
+    submenu: &tauri::menu::Submenu<R>,
+    id: &str,
+) -> Option<CheckMenuItem<R>> {
+    if let Some(item) = submenu.get(id) {
+        if let Some(check) = item.as_check_menuitem() {
+            return Some(check.clone());
+        }
+    }
+    if let Ok(items) = submenu.items() {
+        for entry in items {
+            if let Some(nested) = entry.as_submenu() {
+                if let Some(found) = find_check_menuitem_in_submenu(&nested, id) {
+                    return Some(found);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
 fn set_check_menu_item(app: &tauri::AppHandle, id: &str, checked: bool) {
     if let Some(menu) = app.menu() {
         if let Ok(items) = menu.items() {
             for entry in items {
                 if let Some(sub) = entry.as_submenu() {
-                    if let Some(item) = sub.get(id) {
-                        if let Some(check) = item.as_check_menuitem() {
-                            let _ = check.set_checked(checked);
-                            break;
-                        }
+                    if let Some(check) = find_check_menuitem_in_submenu(&sub, id) {
+                        let _ = check.set_checked(checked);
+                        break;
                     }
                 }
             }
         }
     }
+}
+
+#[tauri::command]
+fn sync_locale_menu(app: tauri::AppHandle, locale: String) {
+    #[cfg(target_os = "macos")]
+    {
+        let is_vi = locale == "vi";
+        let is_en = locale == "en";
+        set_check_menu_item(&app, "lang_vi", is_vi);
+        set_check_menu_item(&app, "lang_en", is_en);
+    }
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, locale);
 }
 
 #[tauri::command]
@@ -634,8 +667,11 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
         &[&view_grid, &view_ruler, &view_dark_mode],
     )?;
 
+    let lang_vi = CheckMenuItem::with_id(app, "lang_vi", "Tiếng Việt", true, false, None::<&str>)?;
+    let lang_en = CheckMenuItem::with_id(app, "lang_en", "English", true, false, None::<&str>)?;
+    let lang_menu = Submenu::with_items(app, "Language", true, &[&lang_vi, &lang_en])?;
     let pref_mcp = MenuItem::with_id(app, "pref_mcp", "MCP Server…", true, None::<&str>)?;
-    let preferences_menu = Submenu::with_items(app, "Preferences", true, &[&pref_mcp])?;
+    let preferences_menu = Submenu::with_items(app, "Preferences", true, &[&lang_menu, &pref_mcp])?;
 
     let app_menu = Submenu::with_items(
         app,
@@ -651,11 +687,27 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
             &PredefinedMenuItem::quit(app, None)?,
         ],
     )?;
+    let edit_menu = Submenu::with_items(
+        app,
+        "Edit",
+        true,
+        &[
+            &PredefinedMenuItem::undo(app, None)?,
+            &PredefinedMenuItem::redo(app, None)?,
+            &PredefinedMenuItem::separator(app)?,
+            &PredefinedMenuItem::cut(app, None)?,
+            &PredefinedMenuItem::copy(app, None)?,
+            &PredefinedMenuItem::paste(app, None)?,
+            &PredefinedMenuItem::select_all(app, None)?,
+        ],
+    )?;
+
     Menu::with_items(
         app,
         &[
             &app_menu,
             &file_menu,
+            &edit_menu,
             &settings_menu,
             &view_menu,
             &preferences_menu,
@@ -678,7 +730,19 @@ pub fn run() {
     let builder = builder.menu(build_app_menu);
 
     let app = builder
+        .manage(std::sync::atomic::AtomicBool::new(false))
         .on_window_event(|window, event| {
+            #[cfg(target_os = "macos")]
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let exiting = window
+                    .try_state::<std::sync::atomic::AtomicBool>()
+                    .is_some_and(|flag| flag.load(std::sync::atomic::Ordering::SeqCst));
+                if !exiting {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
+            }
             if let tauri::WindowEvent::DragDrop(drag_event) = event {
                 let payload = match drag_event {
                     tauri::DragDropEvent::Enter { paths, .. } => Some(FileDropEvent {
@@ -729,6 +793,8 @@ pub fn run() {
                 "view_ruler" => Some("toggle_ruler"),
                 "view_dark_mode" => Some("toggle_theme"),
                 "pref_mcp" => Some("mcp"),
+                "lang_vi" => Some("locale_vi"),
+                "lang_en" => Some("locale_en"),
                 _ => None,
             };
             if let Some(action) = action {
@@ -832,12 +898,31 @@ pub fn run() {
             get_mcp_server_info,
             sync_theme_menu,
             sync_grid_menu,
-            sync_ruler_menu
+            sync_ruler_menu,
+            sync_locale_menu
         ])
         .build(tauri::generate_context!());
     match app {
         Ok(built) => {
             built.run(|app_handle, event| {
+                #[cfg(target_os = "macos")]
+                if matches!(
+                    event,
+                    tauri::RunEvent::ExitRequested { .. } | tauri::RunEvent::Exit
+                ) {
+                    if let Some(flag) = app_handle.try_state::<std::sync::atomic::AtomicBool>() {
+                        flag.store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                }
+                #[cfg(target_os = "macos")]
+                if let tauri::RunEvent::Reopen { has_visible_windows, .. } = event {
+                    if !has_visible_windows {
+                        if let Some(window) = app_handle.get_webview_window("main") {
+                            let _ = window.show();
+                            let _ = window.set_focus();
+                        }
+                    }
+                }
                 if matches!(event, tauri::RunEvent::Exit) {
                     if let Some(app_state) = app_handle.try_state::<AppState>() {
                         app_state.flush_all_sync();
