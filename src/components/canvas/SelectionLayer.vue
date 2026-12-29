@@ -50,6 +50,13 @@ const emit = defineEmits<{
   (e: "transformend", id: string): void;
   (e: "group-resize", ids: string[], from: BoxBounds, to: BoxBounds): void;
   (e: "group-preview", ids: string[], from: BoxBounds, to: BoxBounds): void;
+  (e: "group-rotate", ids: string[], center: { x: number; y: number }, deltaDeg: number): void;
+  (
+    e: "group-rotate-preview",
+    ids: string[],
+    center: { x: number; y: number },
+    deltaDeg: number
+  ): void;
   (e: "endpoint-move", id: string, side: HandleKey): void;
   (e: "endpoint-drop"): void;
   (e: "via-remove", id: string, side: HandleKey): void;
@@ -117,10 +124,30 @@ const proxyConfig = ({ left, top, width, height }: BoxBounds) => ({
   y: top,
   width,
   height,
+  rotation: 0,
   scaleX: 1,
   scaleY: 1,
   listening: false,
 });
+
+/** Khi chọn >= 2 đối tượng (khối rời hoặc nhiều nhóm) không khóa: hiện khung chung để resize và xoay cả cụm. */
+const multiTransformGroup = computed<ResizedGroup | null>(() => {
+  if (!props.canEdit) return null;
+  const groupMemberIds = new Set(resizableGroups.value.flatMap((group) => group.ids));
+  const standaloneIds = visibleIds.value.filter((id) => !groupMemberIds.has(id));
+  if (standaloneIds.length + resizableGroups.value.length < 2) return null;
+  const allIds = [...standaloneIds, ...groupMemberIds];
+  const nodes = allIds.flatMap((id) => props.nodes.get(id) ?? []);
+  if (nodes.length < 2) return null;
+  return {
+    key: `multi:${allIds.join("|")}`,
+    ids: allIds,
+    box: unionBounds(nodes),
+  };
+});
+
+const multiProxyRef = ref<VueKonvaRef<Konva.Rect> | null>(null);
+const multiTransformerRef = ref<VueKonvaRef<Konva.Transformer> | null>(null);
 
 const proxies = new Map<string, VueKonvaRef<Konva.Rect>>();
 const groupTransformers = new Map<string, VueKonvaRef<Konva.Transformer>>();
@@ -144,18 +171,124 @@ function proxyBounds(proxy: Konva.Rect, box: BoxBounds): BoxBounds {
   return { left, top, width, height, right: left + width, bottom: top + height };
 }
 
+function boxCenter(box: BoxBounds): { x: number; y: number } {
+  return { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+}
+
+type RotateGuide = {
+  cx: number;
+  cy: number;
+  halfSpanX: number;
+  halfSpanY: number;
+};
+
+const ROTATE_GUIDE_EXTEND_PX = 36;
+const ROTATE_GUIDE_DASH_PX = 4;
+const rotatingGuide = ref<RotateGuide | null>(null);
+
+function setRotateGuideFromBox(box: BoxBounds) {
+  const extend = ROTATE_GUIDE_EXTEND_PX / props.getScale();
+  const half = Math.max(box.width, box.height) / 2 + extend;
+  rotatingGuide.value = {
+    cx: box.left + box.width / 2,
+    cy: box.top + box.height / 2,
+    halfSpanX: half,
+    halfSpanY: half,
+  };
+}
+
+function onNodeTransform(id: string) {
+  const tr = transformers.get(id)?.getNode();
+  const node = props.resolveNode(id);
+  const data = props.nodes.get(id);
+  if (!tr || !node || !data || tr.getActiveAnchor() !== "rotater") {
+    if (rotatingGuide.value) rotatingGuide.value = null;
+    return;
+  }
+  const rad = (node.rotation() * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const w = data.width * node.scaleX();
+  const h = data.height * node.scaleY();
+  const cx = node.x() + (w / 2) * cos - (h / 2) * sin;
+  const cy = node.y() + (w / 2) * sin + (h / 2) * cos;
+  const extend = ROTATE_GUIDE_EXTEND_PX / props.getScale();
+  const half = Math.max(w, h) / 2 + extend;
+  rotatingGuide.value = {
+    cx,
+    cy,
+    halfSpanX: half,
+    halfSpanY: half,
+  };
+}
+
+function onNodeTransformEnd(id: string) {
+  rotatingGuide.value = null;
+  emit("transformend", id);
+}
+
 function onGroupTransform({ key, ids, box }: ResizedGroup) {
   const proxy = proxies.get(key)?.getNode();
-  if (proxy) emit("group-preview", ids, box, proxyBounds(proxy, box));
+  if (!proxy) return;
+  const tr = groupTransformers.get(key)?.getNode();
+  const rot = proxy.rotation();
+  if (tr?.getActiveAnchor()?.startsWith("rotater") || Math.abs(rot) > 0.01) {
+    setRotateGuideFromBox(box);
+    emit("group-rotate-preview", ids, boxCenter(box), rot);
+    return;
+  }
+  if (rotatingGuide.value) rotatingGuide.value = null;
+  emit("group-preview", ids, box, proxyBounds(proxy, box));
 }
 
 function onGroupTransformEnd({ key, ids, box }: ResizedGroup) {
+  rotatingGuide.value = null;
   const proxy = proxies.get(key)?.getNode();
   if (!proxy) return;
+  const rot = proxy.rotation();
   const to = proxyBounds(proxy, box);
   // Trả khung về dữ liệu cũ; lưu được thì dữ liệu mới sẽ đẩy nó sang chỗ mới.
   proxy.setAttrs(proxyConfig(box));
+  if (Math.abs(rot) > 0.01) {
+    emit("group-rotate", ids, boxCenter(box), rot);
+    return;
+  }
   emit("group-resize", ids, box, to);
+}
+
+function onMultiTransform() {
+  const group = multiTransformGroup.value;
+  const proxy = multiProxyRef.value?.getNode();
+  if (!group || !proxy) return;
+  const tr = multiTransformerRef.value?.getNode();
+  const rot = proxy.rotation();
+  if (tr?.getActiveAnchor()?.startsWith("rotater") || Math.abs(rot) > 0.01) {
+    setRotateGuideFromBox(group.box);
+    emit("group-rotate-preview", group.ids, boxCenter(group.box), rot);
+  } else {
+    if (rotatingGuide.value) rotatingGuide.value = null;
+    emit("group-preview", group.ids, group.box, proxyBounds(proxy, group.box));
+  }
+  void nextTick(() => {
+    for (const tr of transformers.values()) tr.getNode().forceUpdate();
+    for (const tr of groupTransformers.values()) tr.getNode().forceUpdate();
+    layerRef.value?.getNode().batchDraw();
+  });
+}
+
+function onMultiTransformEnd() {
+  rotatingGuide.value = null;
+  const group = multiTransformGroup.value;
+  const proxy = multiProxyRef.value?.getNode();
+  if (!group || !proxy) return;
+  const rot = proxy.rotation();
+  const to = proxyBounds(proxy, group.box);
+  proxy.setAttrs(proxyConfig(group.box));
+  if (Math.abs(rot) > 0.01) {
+    emit("group-rotate", group.ids, boxCenter(group.box), rot);
+    return;
+  }
+  emit("group-resize", group.ids, group.box, to);
 }
 
 const groupConfig = computed(() => ({
@@ -200,6 +333,18 @@ function followFrames(dragging: boolean) {
     proxy.position({ x: box.left + dx, y: box.top + dy });
     groupTransformers.get(key)?.getNode().forceUpdate();
   }
+  const multi = multiTransformGroup.value;
+  const multiProxy = multiProxyRef.value?.getNode();
+  if (multi && multiProxy) {
+    const data = props.nodes.get(multi.ids[0]);
+    const node = props.resolveNode(multi.ids[0]);
+    if (data && node) {
+      const dx = dragging ? node.x() - data.x : 0;
+      const dy = dragging ? node.y() - data.y : 0;
+      multiProxy.position({ x: multi.box.left + dx, y: multi.box.top + dy });
+      multiTransformerRef.value?.getNode().forceUpdate();
+    }
+  }
 }
 const redraw = (dragging = false) => {
   followFrames(dragging);
@@ -228,31 +373,109 @@ async function attach() {
     if (!proxy) continue;
     tr.getNode().nodes([proxy]);
   }
+  const multiTr = multiTransformerRef.value?.getNode();
+  const multiProxy = multiProxyRef.value?.getNode();
+  if (multiTr && multiProxy) {
+    multiTr.nodes([multiProxy]);
+  }
   redraw();
 }
+watch(
+  () => props.ids,
+  () => {
+    rotatingGuide.value = null;
+  }
+);
 watch([() => props.ids, () => props.nodes, () => props.canEdit], attach);
 
 const isGrouped = (id: string) => groups.value.some((ids) => ids.includes(id));
 
-/** Thêm snapping trước các ràng buộc cỡ sẵn có. */
-function withSnap(ids: string[], base: typeof config.value) {
+/** Thêm snapping trước các ràng buộc cỡ sẵn có (bỏ qua khi đang xoay bằng nút rotater). */
+function withSnap(
+  ids: string[],
+  base: typeof config.value,
+  getTransformer?: () => Konva.Transformer | undefined
+) {
   return {
     ...base,
-    boundBoxFunc: (oldBox: ScreenBox, newBox: ScreenBox) =>
-      base.boundBoxFunc(oldBox, props.snapResize(ids, oldBox, newBox)),
+    boundBoxFunc: (oldBox: ScreenBox, newBox: ScreenBox) => {
+      if (getTransformer?.()?.getActiveAnchor()?.startsWith("rotater")) return newBox;
+      return base.boundBoxFunc(oldBox, props.snapResize(ids, oldBox, newBox));
+    },
   };
 }
 
+const ROTATE_ANCHOR_SIZE = 22;
+const ROTATE_ANCHOR_OFFSET = 28;
+const ROTATE_ANCHOR_BORDER = "#A1A1AA";
+const ROTATE_ANCHOR_ICON = "#18181B";
+const ROTATION_SNAPS = [0, 45, 90, 135, 180, 225, 270, 315];
+const ROTATION_SNAP_TOLERANCE = 3;
+
+function styleRotateAnchor(anchor: Konva.Rect) {
+  if (!anchor.hasName("rotater")) return;
+  const r = ROTATE_ANCHOR_SIZE / 2;
+  anchor.width(ROTATE_ANCHOR_SIZE);
+  anchor.height(ROTATE_ANCHOR_SIZE);
+  anchor.offsetX(r);
+  anchor.offsetY(r);
+  anchor.cornerRadius(r);
+  anchor.fill("#FFFFFF");
+  anchor.stroke(ROTATE_ANCHOR_BORDER);
+  anchor.strokeWidth(1.25);
+  anchor.sceneFunc((ctx, shape) => {
+    const cx = r;
+    const cy = r;
+
+    // Nền tròn trắng + viền xám mảnh (gọi fillStrokeShape để Konva vẽ cả hit canvas nhận chuột)
+    ctx.beginPath();
+    ctx.arc(cx, cy, r - 0.75, 0, Math.PI * 2);
+    ctx.fillStrokeShape(shape);
+
+    // 2 mũi tên vòng cung đối xứng kiểu xoay/refresh
+    const arcR = 4.6;
+    ctx.strokeStyle = ROTATE_ANCHOR_ICON;
+    ctx.lineWidth = 1.45;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+
+    // Cung phải (xoay xuống theo chiều kim đồng hồ) + đầu mũi tên dưới-phải
+    ctx.beginPath();
+    ctx.arc(cx, cy, arcR, -Math.PI * 0.36, Math.PI * 0.36, false);
+    const rx = cx + Math.cos(Math.PI * 0.36) * arcR;
+    const ry = cy + Math.sin(Math.PI * 0.36) * arcR;
+    ctx.moveTo(rx - 0.3, ry - 2.9);
+    ctx.lineTo(rx - 0.3, ry + 0.1);
+    ctx.lineTo(rx + 2.7, ry + 0.1);
+    ctx.stroke();
+
+    // Cung trái (xoay lên theo chiều kim đồng hồ) + đầu mũi tên trên-trái
+    ctx.beginPath();
+    ctx.arc(cx, cy, arcR, Math.PI * 0.64, Math.PI * 1.36, false);
+    const lx = cx + Math.cos(Math.PI * 1.36) * arcR;
+    const ly = cy + Math.sin(Math.PI * 1.36) * arcR;
+    ctx.moveTo(lx + 0.3, ly + 2.9);
+    ctx.lineTo(lx + 0.3, ly - 0.1);
+    ctx.lineTo(lx - 2.7, ly - 0.1);
+    ctx.stroke();
+  });
+}
+
 const config = computed(() => ({
-  rotateEnabled: ROTATE_ENABLED,
+  rotateEnabled: props.canEdit && ROTATE_ENABLED && !multiTransformGroup.value,
+  rotateAnchorOffset: ROTATE_ANCHOR_OFFSET,
+  rotationSnaps: ROTATION_SNAPS,
+  rotationSnapTolerance: ROTATION_SNAP_TOLERANCE,
   keepRatio: false,
   flipEnabled: false,
   ignoreStroke: true,
   anchorSize: 9,
-  resizeEnabled: props.canEdit,
+  anchorCornerRadius: 4.5,
+  resizeEnabled: props.canEdit && !multiTransformGroup.value,
   borderStroke: CANVAS_COLORS.accent,
   borderStrokeWidth: SELECTION_STROKE_WIDTH,
   anchorStroke: CANVAS_COLORS.accent,
+  anchorStyleFunc: styleRotateAnchor,
   boundBoxFunc(
     oldBox: { width: number; height: number },
     newBox: { width: number; height: number }
@@ -264,6 +487,18 @@ const config = computed(() => ({
     return tooSmall ? (oldBox as typeof newBox) : newBox;
   },
 }));
+
+const multiTransformConfig = computed(() => {
+  const group = multiTransformGroup.value;
+  const base = {
+    ...config.value,
+    rotateEnabled: props.canEdit && ROTATE_ENABLED,
+    resizeEnabled: props.canEdit,
+    borderStrokeWidth: 1,
+    borderDash: [4, 4],
+  };
+  return group ? withSnap(group.ids, base, () => multiTransformerRef.value?.getNode()) : base;
+});
 
 type TransformBox = { x: number; y: number; width: number; height: number; rotation: number };
 
@@ -293,7 +528,9 @@ function configFor(id: string) {
   const node = props.nodes.get(id);
   const isUnlocked = node && freedomOf(node);
   if (node?.locked) return { ...config.value, resizeEnabled: false, rotateEnabled: false };
-  if (isGrouped(id) && !isUnlocked) return { ...config.value, resizeEnabled: false };
+  if (isGrouped(id) && !isUnlocked) {
+    return { ...config.value, resizeEnabled: false, rotateEnabled: false };
+  }
   if (node?.kind === "frame") {
     const { boundBoxFunc } = config.value;
     return {
@@ -310,14 +547,16 @@ function configFor(id: string) {
       enabledAnchors: ["top-left", "top-right", "bottom-left", "bottom-right"],
     };
   }
-  if (!node || node.kind !== "rect") return withSnap([id], config.value);
+  if (!node || node.kind !== "rect") {
+    return withSnap([id], config.value, () => transformers.get(id)?.getNode());
+  }
   if (node.height <= MAX_LINE_THICKNESS) {
     return { ...config.value, enabledAnchors: ["middle-left", "middle-right"] };
   }
   if (node.width <= MAX_LINE_THICKNESS) {
     return { ...config.value, enabledAnchors: ["top-center", "bottom-center"] };
   }
-  return withSnap([id], config.value);
+  return withSnap([id], config.value, () => transformers.get(id)?.getNode());
 }
 
 const HANDLE_RADIUS = 6;
@@ -413,6 +652,33 @@ const snapConfig = computed(() => {
   };
 });
 
+const rotateGuideShapes = computed(() => {
+  const g = rotatingGuide.value;
+  if (!g) return null;
+  const px = 1 / props.getScale();
+  const lineBase = {
+    stroke: CANVAS_COLORS.accent,
+    strokeWidth: px,
+    dash: [ROTATE_GUIDE_DASH_PX * px, ROTATE_GUIDE_DASH_PX * px],
+    listening: false,
+    perfectDrawEnabled: false,
+  };
+  return {
+    vertical: { ...lineBase, points: [g.cx, g.cy - g.halfSpanY, g.cx, g.cy + g.halfSpanY] },
+    horizontal: { ...lineBase, points: [g.cx - g.halfSpanX, g.cy, g.cx + g.halfSpanX, g.cy] },
+    centerDot: {
+      x: g.cx,
+      y: g.cy,
+      radius: 3 * px,
+      fill: "#FFFFFF",
+      stroke: CANVAS_COLORS.accent,
+      strokeWidth: 1.5 * px,
+      listening: false,
+      perfectDrawEnabled: false,
+    },
+  };
+});
+
 const marqueeConfig = computed(() => ({
   ...props.marquee,
   fill: CANVAS_COLORS.accentFill,
@@ -430,7 +696,7 @@ const marqueeConfig = computed(() => ({
       <v-rect :ref="(el: unknown) => setProxy(group.key, el)" :config="proxyConfig(group.box)" />
       <v-transformer
         :ref="(el: unknown) => setGroupTransformer(group.key, el)"
-        :config="withSnap(group.ids, config)"
+        :config="withSnap(group.ids, config, () => groupTransformers.get(group.key)?.getNode())"
         @transform="onGroupTransform(group)"
         @transformend="onGroupTransformEnd(group)"
       />
@@ -440,8 +706,28 @@ const marqueeConfig = computed(() => ({
       :key="id"
       :ref="(el: unknown) => setRef(id, el)"
       :config="configFor(id)"
-      @transformend="emit('transformend', id)"
+      @transform="onNodeTransform(id)"
+      @transformend="onNodeTransformEnd(id)"
     />
+    <template v-if="multiTransformGroup">
+      <v-rect
+        ref="multiProxyRef"
+        :key="multiTransformGroup.key"
+        :config="proxyConfig(multiTransformGroup.box)"
+      />
+      <v-transformer
+        ref="multiTransformerRef"
+        :key="`tr:${multiTransformGroup.key}`"
+        :config="multiTransformConfig"
+        @transform="onMultiTransform"
+        @transformend="onMultiTransformEnd"
+      />
+    </template>
+    <v-group v-if="rotateGuideShapes" :config="{ listening: false }">
+      <v-line :config="rotateGuideShapes.vertical" />
+      <v-line :config="rotateGuideShapes.horizontal" />
+      <v-circle :config="rotateGuideShapes.centerDot" />
+    </v-group>
     <!-- Đã hiện điểm bắt thì không phủ màu lên khối, giống draw.io. -->
     <v-rect v-if="snapConfig && snapPorts.length === 0" :config="snapConfig" />
     <v-circle v-if="activePortConfig" :config="activePortConfig" />

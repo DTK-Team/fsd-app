@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildBlockNodes } from "../src/lib/canvas/blocks/build";
 import { unionBounds } from "../src/lib/canvas/frame";
-import { scaleParts } from "../src/lib/canvas/group";
+import { rotateParts, scaleParts } from "../src/lib/canvas/group";
 import { getBlock } from "../src/lib/canvas/library";
 
 test("đổi cỡ component: các phần co giãn theo khung, đường kẻ giữ độ mảnh", () => {
@@ -18,4 +18,17 @@ test("đổi cỡ component: các phần co giãn theo khung, đường kẻ gi�
       if (node.height <= 2) assert.equal(scaled[i].height, node.height, id);
     });
   }
+});
+
+test("xoay nhiều khối quanh tâm chung giữ nguyên kích thước và cộng góc xoay", () => {
+  const parts = buildBlockNodes(getBlock("card")!, { x: 100, y: 100 }, []);
+  const box = unionBounds(parts);
+  const center = { x: box.left + box.width / 2, y: box.top + box.height / 2 };
+  const rotated = rotateParts(parts, center, 90);
+  assert.equal(rotated.length, parts.length);
+  parts.forEach((node, i) => {
+    assert.equal(rotated[i].width, node.width);
+    assert.equal(rotated[i].height, node.height);
+    assert.equal(rotated[i].rotation, ((Math.round(node.rotation + 90) % 360) + 360) % 360);
+  });
 });

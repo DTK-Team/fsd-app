@@ -47,6 +47,29 @@ export function scaleParts(
   });
 }
 
+/** Xoay tất cả các phần quanh tâm chung `center` thêm `deltaDeg` độ. */
+export function rotateParts(
+  parts: readonly ShapeNode[],
+  center: { x: number; y: number },
+  deltaDeg: number
+): ShapeTransform[] {
+  const rad = (deltaDeg * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  return parts.map((node) => {
+    const dx = node.x - center.x;
+    const dy = node.y - center.y;
+    return {
+      id: node.id,
+      x: center.x + dx * cos - dy * sin,
+      y: center.y + dx * sin + dy * cos,
+      width: node.width,
+      height: node.height,
+      rotation: ((Math.round(node.rotation + deltaDeg) % 360) + 360) % 360,
+    };
+  });
+}
+
 function partsByGroup(nodes: Iterable<ShapeNode>): Map<string, ShapeNode[]> {
   const groups = new Map<string, ShapeNode[]>();
   for (const node of nodes) {
