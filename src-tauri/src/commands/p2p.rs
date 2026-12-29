@@ -224,6 +224,78 @@ impl P2pRoomState {
             .ok_or_else(|| "P2P engine đang khởi tạo, vui lòng thử lại sau vài giây.".to_string())
     }
 
+    /// Yêu cầu tải blob ảnh từ các peer đang trong phòng (nếu chưa có trong FsStore local).
+    pub async fn ensure_board_asset(
+        &self,
+        board_id: &str,
+        hash: &str,
+        app: tauri::AppHandle,
+    ) {
+        let Some(core) = self.core.read().await.clone() else {
+            return;
+        };
+        let target = {
+            let guard = self.rooms_by_board.read().await;
+            guard.iter().find_map(|(primary_id, entry)| {
+                let matches = primary_id == board_id
+                    || entry
+                        .tabs
+                        .as_deref()
+                        .is_some_and(|tabs| tabs.iter().any(|t| t.id == board_id));
+                if !matches || entry.local_role == BoardAccessRole::Kicked {
+                    return None;
+                }
+                let mut peer_ids: Vec<String> = entry
+                    .connected_peers
+                    .iter()
+                    .chain(entry.peers.keys())
+                    .filter(|id| *id != "local" && *id != &entry.local_peer_id)
+                    .cloned()
+                    .collect();
+                peer_ids.sort();
+                peer_ids.dedup();
+                let mut board_ids = vec![primary_id.clone()];
+                if let Some(tabs) = &entry.tabs {
+                    for tab in tabs {
+                        if !board_ids.contains(&tab.id) {
+                            board_ids.push(tab.id.clone());
+                        }
+                    }
+                }
+                Some((entry.topic_hex.clone(), peer_ids, board_ids))
+            })
+        };
+        let Some((topic_hex, peer_ids, board_ids)) = target else {
+            return;
+        };
+        let Ok(topic_id) = FSDCore::parse_topic_id_hex(&topic_hex) else {
+            return;
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        match core
+            .ensure_asset_from_peer_ids(&topic_id, hash, &peer_ids, tx)
+            .await
+        {
+            Ok(true) => {
+                for bid in board_ids {
+                    let _ = app.emit(&format!("fsd://board/{bid}/asset-ready"), hash);
+                }
+            }
+            Ok(false) => {
+                tauri::async_runtime::spawn(async move {
+                    if let Some(CoreEvent::AssetReady { hash, .. }) = rx.recv().await {
+                        for bid in board_ids {
+                            let _ = app.emit(&format!("fsd://board/{bid}/asset-ready"), &hash);
+                        }
+                    }
+                });
+            }
+            Err(err) => {
+                fsd_core::utils::log_warn(&format!("[p2p] không tải được ảnh {hash}: {err}"));
+            }
+        }
+    }
+
     pub async fn remove_board_room(&self, board_id: &str) -> Option<P2pRoomEntry> {
         let (removed, still_referenced) = {
             let mut guard = self.rooms_by_board.write().await;
@@ -1547,6 +1619,33 @@ pub fn spawn_core_event_forwarder(
                         );
                     }
                 }
+                CoreEvent::AssetReady { topic_id, hash } => {
+                    let hex = FSDCore::topic_id_to_hex(topic_id);
+                    let board_ids: Vec<String> = {
+                        let guard = room_state.rooms_by_board.read().await;
+                        let mut ids = Vec::new();
+                        for (board_id, entry) in guard.iter() {
+                            if entry.topic_hex != hex || entry.local_role == BoardAccessRole::Kicked
+                            {
+                                continue;
+                            }
+                            if !ids.contains(board_id) {
+                                ids.push(board_id.clone());
+                            }
+                            if let Some(tabs) = &entry.tabs {
+                                for tab in tabs {
+                                    if !ids.contains(&tab.id) {
+                                        ids.push(tab.id.clone());
+                                    }
+                                }
+                            }
+                        }
+                        ids
+                    };
+                    for board_id in board_ids {
+                        let _ = app.emit(&format!("fsd://board/{board_id}/asset-ready"), hash);
+                    }
+                }
                 _ => {}
             }
         }
@@ -2109,16 +2208,16 @@ pub async fn update_p2p_cursor(
     board_id: String,
     payload: CursorPublishPayload,
 ) -> Result<(), String> {
-    let Some(topic_hex) = room_state
-        .rooms_by_board
-        .read()
-        .await
-        .get(&board_id)
-        .filter(|e| e.local_role != BoardAccessRole::Kicked)
-        .map(|e| e.topic_hex.clone())
-    else {
+    let route = {
+        let guard = room_state.rooms_by_board.read().await;
+        resolve_delta_route(&guard, &board_id)
+    };
+    let Some((topic_hex, _)) = route else {
         return Ok(());
     };
+    if room_state.board_role(&board_id).await == BoardAccessRole::Kicked {
+        return Ok(());
+    }
     let core = room_state.require_core().await?;
     let topic_id = FSDCore::parse_topic_id_hex(&topic_hex).map_err(|e| e.to_string())?;
     let _ = &payload.peer_id;
@@ -2157,16 +2256,16 @@ pub async fn set_p2p_room_active(
             active_boards.remove(&board_id);
         }
     }
-    let Some(topic_hex) = room_state
-        .rooms_by_board
-        .read()
-        .await
-        .get(&board_id)
-        .filter(|e| e.local_role != BoardAccessRole::Kicked)
-        .map(|e| e.topic_hex.clone())
-    else {
+    let route = {
+        let guard = room_state.rooms_by_board.read().await;
+        resolve_delta_route(&guard, &board_id)
+    };
+    let Some((topic_hex, _)) = route else {
         return Ok(());
     };
+    if room_state.board_role(&board_id).await == BoardAccessRole::Kicked {
+        return Ok(());
+    }
     let Some(core) = room_state.core.read().await.clone() else {
         return Ok(());
     };
@@ -2941,6 +3040,7 @@ mod tests {
             is_ai: None,
             selected_ids: Vec::new(),
             peer_name: None,
+            seq: 0,
         };
         let regular_payload = build_cursor_ephemeral_payload(&regular, "An");
         assert_eq!(regular_payload["peerId"], "peer-123");
@@ -2955,6 +3055,7 @@ mod tests {
             is_ai: Some(true),
             selected_ids: Vec::new(),
             peer_name: Some("  Claude  ".to_string()),
+            seq: 0,
         };
         let ai_payload = build_cursor_ephemeral_payload(&ai, "An");
         assert_eq!(ai_payload["peerId"], "peer-123:ai");

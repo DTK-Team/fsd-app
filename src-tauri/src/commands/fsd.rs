@@ -459,6 +459,20 @@ impl AppState {
         extension: &str,
         bytes: &[u8],
     ) -> Result<String, String> {
+        // Tên theo nội dung: chèn lại cùng một ảnh không tạo thêm tệp.
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let stem = format!("{:016x}-{}", hasher.finish(), bytes.len());
+        self.add_board_asset_with_stem(board_id, &stem, extension, bytes)
+    }
+
+    /// Kiểm tra định dạng và kích thước ảnh trước khi lưu local / nạp vào iroh-blobs.
+    pub fn validate_board_asset(
+        &self,
+        board_id: &str,
+        extension: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
         validate_board_id(board_id)?;
         if !IMAGE_EXTENSIONS.contains(&extension) {
             return Err(format!("Định dạng ảnh không hỗ trợ: {extension}"));
@@ -466,10 +480,22 @@ impl AppState {
         if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
             return Err("Ảnh rỗng hoặc lớn hơn 10 MB".to_string());
         }
-        // Tên theo nội dung: chèn lại cùng một ảnh không tạo thêm tệp.
-        let mut hasher = DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        let name = format!("{:016x}-{}.{extension}", hasher.finish(), bytes.len());
+        Ok(())
+    }
+
+    /// Lưu ảnh vào thư mục assets của board với tên gốc cho trước (ví dụ mã BLAKE3 từ iroh-blobs).
+    pub fn add_board_asset_with_stem(
+        &self,
+        board_id: &str,
+        stem: &str,
+        extension: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
+        self.validate_board_asset(board_id, extension, bytes)?;
+        if stem.is_empty() || stem.contains(['/', '\\', '\0']) || stem.contains("..") {
+            return Err(format!("Tên tệp ảnh không hợp lệ: {stem}"));
+        }
+        let name = format!("{stem}.{extension}");
         let dir = self.boards_assets_dir(board_id);
         fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
         write_bytes_atomic_durable(&dir.join(&name), bytes, false)
@@ -477,12 +503,34 @@ impl AppState {
         Ok(format!("assets/{name}"))
     }
 
-    pub fn read_board_asset(&self, board_id: &str, asset_ref: &str) -> Result<Vec<u8>, String> {
+    /// Kiểm tra `board_id` và chuẩn đường dẫn `assets/<tên>` (chặn path traversal).
+    pub fn validate_board_asset_ref(&self, board_id: &str, asset_ref: &str) -> Result<String, String> {
         validate_board_id(board_id)?;
         let name = asset_ref
             .strip_prefix("assets/")
-            .filter(|name| !name.contains(['/', '\\', '\0']) && !name.contains(".."))
+            .filter(|name| !name.is_empty() && !name.contains(['/', '\\', '\0']) && !name.contains(".."))
             .ok_or_else(|| format!("Đường dẫn ảnh không hợp lệ: {asset_ref}"))?;
+        Ok(name.to_string())
+    }
+
+    /// Lưu cache ảnh vừa tải từ P2P vào thư mục assets local của board (phục vụ export `.fsd` & mở offline).
+    pub fn cache_board_asset(
+        &self,
+        board_id: &str,
+        asset_ref: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+            return Err("Ảnh rỗng hoặc lớn hơn 10 MB".to_string());
+        }
+        let name = self.validate_board_asset_ref(board_id, asset_ref)?;
+        let dir = self.boards_assets_dir(board_id);
+        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        write_bytes_atomic_durable(&dir.join(name), bytes, false).map_err(|err| err.to_string())
+    }
+
+    pub fn read_board_asset(&self, board_id: &str, asset_ref: &str) -> Result<Vec<u8>, String> {
+        let name = self.validate_board_asset_ref(board_id, asset_ref)?;
         fs::read(self.boards_assets_dir(board_id).join(name)).map_err(|err| err.to_string())
     }
 
@@ -4376,6 +4424,8 @@ mod tests {
         assert!(state.add_board_asset("../x", "png", b"abc").is_err());
         assert!(state.read_board_asset("board-1", "assets/../manifest.json").is_err());
         assert!(state.read_board_asset("board-1", "manifest.json").is_err());
+        assert!(state.validate_board_asset_ref("../evil", &asset_ref).is_err());
+        assert!(state.validate_board_asset_ref("board-1", &"a".repeat(64)).is_err());
         let _ = fs::remove_dir_all(&root);
     }
 

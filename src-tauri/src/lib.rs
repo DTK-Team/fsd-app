@@ -53,9 +53,33 @@ pub(crate) async fn add_board_asset_impl(
     if let Some(room_state) = room_state {
         room_state.ensure_can_edit(&board_id).await?;
     }
-    tokio::task::spawn_blocking(move || state.add_board_asset(&board_id, &extension, &bytes))
-        .await
-        .map_err(|err| err.to_string())?
+    state.validate_board_asset(&board_id, &extension, &bytes)?;
+    // Nếu P2P core đã sẵn sàng: nạp ảnh vào iroh-blobs (FsStore) và dùng mã BLAKE3 làm tên tệp
+    // để peer khác trong Team Space tự tải được ảnh qua P2P.
+    let blob_hash = if let Some(room_state) = room_state {
+        if let Some(core) = room_state.core.read().await.clone() {
+            match core.add_asset_bytes(bytes.clone()).await {
+                Ok(hash) => Some(hash),
+                Err(err) => {
+                    fsd_core::utils::log_warn(&format!(
+                        "[p2p] không nạp được ảnh vào iroh-blobs, dùng lưu local: {err}"
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    tokio::task::spawn_blocking(move || match blob_hash {
+        Some(hash) => state.add_board_asset_with_stem(&board_id, &hash, &extension, &bytes),
+        None => state.add_board_asset(&board_id, &extension, &bytes),
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -78,14 +102,57 @@ async fn add_board_asset(
 }
 
 #[tauri::command]
-fn read_board_asset(
+async fn read_board_asset(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     board_id: String,
     asset_ref: String,
 ) -> Result<tauri::ipc::Response, String> {
-    state
-        .read_board_asset(&board_id, &asset_ref)
-        .map(tauri::ipc::Response::new)
+    // Luôn kiểm tra board_id và tiền tố `assets/` trước cả nhánh local lẫn nhánh fallback P2P.
+    state.validate_board_asset_ref(&board_id, &asset_ref)?;
+
+    let local_state = state.inner().clone();
+    let local_board = board_id.clone();
+    let local_ref = asset_ref.clone();
+    let local_res =
+        tokio::task::spawn_blocking(move || local_state.read_board_asset(&local_board, &local_ref))
+            .await
+            .map_err(|err| err.to_string())?;
+
+    if let Ok(bytes) = local_res {
+        return Ok(tauri::ipc::Response::new(bytes));
+    }
+
+    // Chưa có file trên thư mục board local -> thử lấy từ iroh-blobs (FsStore) hoặc kéo từ peer trong phòng.
+    if let Some(hash) = fsd_core::core::FSDCore::extract_asset_blob_hash(&asset_ref) {
+        if let Some(room_state) = app.try_state::<P2pRoomState>() {
+            if room_state.board_role(&board_id).await == fsd_contract::BoardAccessRole::Kicked {
+                return Err("Bạn đã bị chủ phòng đuổi khỏi phòng này.".to_string());
+            }
+            if let Some(core) = room_state.core.read().await.clone() {
+                if let Ok(Some(bytes)) = core.get_asset_bytes(&hash).await {
+                    // Cache xuống thư mục board local để lần sau mở offline và export `.fsd` đều có ảnh.
+                    let cache_state = state.inner().clone();
+                    let cache_board = board_id.clone();
+                    let cache_ref = asset_ref.clone();
+                    let cache_bytes = bytes.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        cache_state.cache_board_asset(&cache_board, &cache_ref, &cache_bytes)
+                    })
+                    .await;
+                    return Ok(tauri::ipc::Response::new(bytes));
+                }
+            }
+
+            room_state
+                .ensure_board_asset(&board_id, &hash, app.clone())
+                .await;
+            // Trả buffer rỗng để FE biết ảnh đang được kéo P2P và chờ sự kiện `asset-ready`.
+            return Ok(tauri::ipc::Response::new(Vec::new()));
+        }
+    }
+
+    local_res.map(tauri::ipc::Response::new)
 }
 
 #[tauri::command]
