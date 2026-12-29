@@ -56,7 +56,7 @@ import { findContainedNodes, nodeBounds, type Bounds } from "../../lib/canvas/fr
 import { newFramesShift } from "../../lib/canvas/frameRules";
 import { useZoomReveal } from "../../composables/useZoomReveal";
 import { filterVisibleNodes, nodesInBox } from "../../lib/canvas/cull";
-import { scaleParts, withGroupMembers } from "../../lib/canvas/group";
+import { rotateParts, scaleParts, withGroupMembers } from "../../lib/canvas/group";
 import { canEditText } from "../../lib/canvas/textEdit";
 import { getBlock } from "../../lib/canvas/library";
 import {
@@ -352,6 +352,21 @@ function onGroupPreview(ids: string[], from: BoxBounds, to: BoxBounds) {
 function onGroupResize(ids: string[], from: BoxBounds, to: BoxBounds) {
   resizePreview.value = new Map();
   void transform.onGroupResize(ids, from, to);
+}
+
+function onGroupRotatePreview(ids: string[], center: { x: number; y: number }, deltaDeg: number) {
+  const parts = ids.flatMap((id) => board.nodes.value.get(id) ?? []);
+  resizePreview.value = new Map(
+    rotateParts(parts, center, deltaDeg).map((placement) => [
+      placement.id,
+      { ...board.nodes.value.get(placement.id)!, ...placement },
+    ])
+  );
+}
+
+function onGroupRotate(ids: string[], center: { x: number; y: number }, deltaDeg: number) {
+  resizePreview.value = new Map();
+  void transform.onGroupRotate(ids, center, deltaDeg);
 }
 
 /** Dây nằm trong component đang đổi cỡ thì vẽ theo đầu dây mới. */
@@ -1379,6 +1394,8 @@ defineExpose({
         @transformend="transform.onTransformEnd"
         @group-resize="onGroupResize"
         @group-preview="onGroupPreview"
+        @group-rotate="onGroupRotate"
+        @group-rotate-preview="onGroupRotatePreview"
         @endpoint-move="onEndpointMove"
         @endpoint-drop="connectors.dropEndpoint"
         @via-remove="connectors.removeVia"

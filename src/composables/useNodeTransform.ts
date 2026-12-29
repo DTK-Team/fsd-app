@@ -12,7 +12,7 @@ import {
 import { groupCommands, withParent } from "../lib/canvas/membership";
 import { addsFrameOverlap, FRAME_OVERLAP_MESSAGE, freeShift } from "../lib/canvas/frameRules";
 import { nodeBounds, type BoxBounds } from "../lib/canvas/frame";
-import { scaleParts, withGroupMembers } from "../lib/canvas/group";
+import { rotateParts, scaleParts, withGroupMembers } from "../lib/canvas/group";
 import { MIN_NODE_SIZE } from "../lib/canvas/tokens";
 import { isConnector } from "../lib/canvas/connector";
 import type { Board } from "./useBoard";
@@ -82,6 +82,7 @@ export function useNodeTransform({
       if (!data || !node) continue;
       node.position({ x: data.x, y: data.y });
       node.scale({ x: 1, y: 1 });
+      node.rotation(data.rotation);
     }
     getStage()?.batchDraw();
   }
@@ -255,6 +256,10 @@ export function useNodeTransform({
     return true;
   }
 
+  function normalizeRotation(deg: number): number {
+    return ((Math.round(deg) % 360) + 360) % 360;
+  }
+
   function collectTransforms(ids: string[], resize: boolean): ShapeTransform[] {
     const transforms: ShapeTransform[] = [];
     for (const id of ids) {
@@ -267,7 +272,7 @@ export function useNodeTransform({
         y: node.y(),
         width: resize ? resized(data.width, node.scaleX()) : data.width,
         height: resize ? resized(data.height, node.scaleY()) : data.height,
-        rotation: node.rotation(),
+        rotation: normalizeRotation(node.rotation()),
       });
     }
     return transforms;
@@ -304,6 +309,14 @@ export function useNodeTransform({
   /** Đổi cỡ cả component: mọi phần co giãn theo khung chung. */
   async function onGroupResize(ids: string[], from: BoxBounds, to: BoxBounds) {
     snapping.end();
+    if (
+      Math.abs(from.left - to.left) < 0.01 &&
+      Math.abs(from.top - to.top) < 0.01 &&
+      Math.abs(from.width - to.width) < 0.01 &&
+      Math.abs(from.height - to.height) < 0.01
+    ) {
+      return;
+    }
     const parts = ids.flatMap((id) => board.nodes.value.get(id) ?? []);
     const scaled = scaleParts(parts, from, to);
     if (rejectOverlap(scaled, ids)) return;
@@ -330,6 +343,22 @@ export function useNodeTransform({
     getStage()?.batchDraw();
   }
 
+  /** Xoay cả nhóm hoặc nhiều khối đang chọn quanh tâm chung. */
+  async function onGroupRotate(ids: string[], center: { x: number; y: number }, deltaDeg: number) {
+    snapping.end();
+    const parts = ids.flatMap((id) => board.nodes.value.get(id) ?? []);
+    if (parts.length === 0) return;
+    const rotated = rotateParts(parts, center, deltaDeg);
+    if (rejectOverlap(rotated, ids)) return;
+    const transforms = new Map(
+      [...rotated, ...connectors.followTransforms(rotated, null)].map((item) => [item.id, item])
+    );
+    if (!(await commit([...transforms.values()]))) {
+      revert(ids);
+    }
+    getStage()?.batchDraw();
+  }
+
   /** Mouseup không kéo trong nhóm đang chọn: dùng ở CanvasStage để thu hẹp về 1 khối. */
   const wasDragged = () => dragged;
   const resetDragged = () => {
@@ -342,6 +371,7 @@ export function useNodeTransform({
     onDragEnd,
     onTransformEnd,
     onGroupResize,
+    onGroupRotate,
     cancelDrag,
     wasDragged,
     resetDragged,
