@@ -221,6 +221,10 @@ export class TauriAdapter implements BackendAdapter {
     return getTauriInvoke()<RoomShareState>("close_p2p_room", { boardId });
   }
 
+  async syncLocaleMenu(locale: "vi" | "en"): Promise<void> {
+    return getTauriInvoke()<void>("sync_locale_menu", { locale });
+  }
+
   async addAsset(boardId: string, bytes: Uint8Array, extension: string): Promise<string> {
     return getTauriInvoke()<string>("add_board_asset", {
       boardId,
