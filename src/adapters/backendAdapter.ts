@@ -27,7 +27,9 @@ export type FileMenuAction =
   | "shortcuts"
   | "toggle_theme"
   | "toggle_grid"
-  | "toggle_ruler";
+  | "toggle_ruler"
+  | "locale_vi"
+  | "locale_en";
 
 export interface McpServerInfo {
   bridgeActive: boolean;
@@ -131,6 +133,7 @@ export interface BackendAdapter {
   savePngFile?(destPath: string, bytes: number[]): Promise<string>;
   savePngBatch?(folderPath: string, files: ExportPngFile[]): Promise<string[]>;
   saveBoardSnapshot?(boardId: string): Promise<void>;
+  syncLocaleMenu?(locale: "vi" | "en"): Promise<void>;
   createRoomInvite?(boardId: string, displayName?: string, tabs?: RoomTabMeta[]): Promise<string>;
   joinRoom?(
     boardId: string,
