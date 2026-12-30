@@ -1,34 +1,44 @@
-import { ref } from "vue";
+import { markRaw, ref, shallowRef } from "vue";
 import { check, type DownloadEvent, type Update } from "@tauri-apps/plugin-updater";
 import { notify } from "../lib/notify";
 
 const UPDATE_TOAST_ID = "updater:status";
 
-const HAS_TAURI_RUNTIME = Boolean(
-  (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke
-);
+function hasTauriRuntime(): boolean {
+  return Boolean(
+    (globalThis as { __TAURI_INTERNALS__?: { invoke?: unknown } }).__TAURI_INTERNALS__?.invoke
+  );
+}
 
 function formatBytes(bytes: number): string {
   if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   return `${Math.round(bytes / 1024)} KB`;
 }
 
-export function useUpdater() {
+export interface UseUpdaterOptions {
+  checkFn?: () => Promise<Update | null>;
+  isTauriRuntime?: () => boolean;
+}
+
+export function useUpdater(options: UseUpdaterOptions = {}) {
+  const runCheck = options.checkFn ?? check;
+  const isTauri = options.isTauriRuntime ?? hasTauriRuntime;
   const checking = ref(false);
   const installing = ref(false);
   const downloadedBytes = ref(0);
   const contentLength = ref<number | null>(null);
   const availableVersion = ref<string | null>(null);
   const lastError = ref<string | null>(null);
-  const pendingUpdate = ref<Update | null>(null);
+  // Tauri `Update` kế thừa `Resource` dùng JS private field (`#rid`): cấm bọc Vue Proxy.
+  const pendingUpdate = shallowRef<Update | null>(null);
 
   async function checkForUpdate(): Promise<Update | null> {
-    if (!HAS_TAURI_RUNTIME || checking.value) return null;
+    if (!isTauri() || checking.value) return null;
     checking.value = true;
     lastError.value = null;
     try {
-      const update = await check();
-      pendingUpdate.value = update;
+      const update = await runCheck();
+      pendingUpdate.value = update ? markRaw(update) : null;
       availableVersion.value = update?.version ?? null;
       return update;
     } catch (err) {
@@ -41,7 +51,7 @@ export function useUpdater() {
 
   async function installUpdate(): Promise<boolean> {
     const update = pendingUpdate.value;
-    if (!HAS_TAURI_RUNTIME || !update || installing.value) return false;
+    if (!isTauri() || !update || installing.value) return false;
     installing.value = true;
     downloadedBytes.value = 0;
     contentLength.value = null;
@@ -67,6 +77,10 @@ export function useUpdater() {
         }
       });
       pendingUpdate.value = null;
+      notify.success("Đã tải và cài đặt bản cập nhật. Hãy khởi động lại ứng dụng.", {
+        id: UPDATE_TOAST_ID,
+        closeButton: true,
+      });
       return true;
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);

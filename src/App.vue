@@ -348,11 +348,7 @@ onMounted(async () => {
         action: {
           label: "Cập nhật",
           onClick: () => {
-            void installUpdate().then((ok) => {
-              if (ok) {
-                notify.success("Đã tải và cài đặt bản cập nhật. Hãy khởi động lại ứng dụng.");
-              }
-            });
+            void installUpdate();
           },
         },
       });
