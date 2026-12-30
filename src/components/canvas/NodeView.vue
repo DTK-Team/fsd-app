@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { deviceShapes, readDevice } from "../../lib/canvas/device";
+import { fastModeOf, installFastDraw } from "../../lib/canvas/fastDraw";
+import type { Bounds } from "../../lib/canvas/frame";
 import { useImageAssets } from "../../composables/useImageAssets";
 import { coverCrop } from "../../lib/canvas/imageFile";
 import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
@@ -20,12 +23,18 @@ import { nodeText, TEXT_FIELD_NAME } from "../../lib/canvas/textEdit";
 const props = defineProps<{
   node: ShapeNode;
   draggable: boolean;
+  /** Nằm trong frame chưa được nhấp đúp vào: chuột xuyên qua, trúng frame. */
+  sealed?: boolean;
   /** Đang đổi cỡ: vẽ ngay đúng chỗ, không lướt tới. */
   instant?: boolean;
   /** Chữ đang sửa bằng ô nhập DOM: ẩn trên canvas để không vẽ chồng hai lần. */
   editingField?: number | null;
   /** Cắt phần tràn ra ngoài khối cha. */
   clipFunc?: (ctx: Context, group: Konva.Container) => void;
+  /** Vùng cắt đó theo toạ độ bản vẽ. */
+  clipArea?: () => Bounds | null;
+  /** false: zoom nhỏ, bỏ nhãn frame và chi tiết vỏ máy. */
+  detail?: boolean;
 }>();
 
 const FRAME_LABEL_FONT_SIZE = 12;
@@ -93,6 +102,13 @@ onMounted(() => {
   group.on("dragstart", stopTween);
   if (!box) return;
   group.getClientRect = (config) => box.getClientRect(config);
+  installFastDraw(
+    group,
+    box,
+    () => fastMode.value,
+    () => props.clipArea
+  );
+  group.getLayer()?.batchDraw();
 });
 
 onBeforeUnmount(() => {
@@ -158,6 +174,8 @@ watch(
   { flush: "post" }
 );
 
+const fastMode = computed(() => fastModeOf(props.node));
+
 const groupConfig = computed(() => ({
   id: props.node.id,
   name: "node",
@@ -168,6 +186,7 @@ const groupConfig = computed(() => ({
   opacity: props.node.style.opacity,
   draggable: props.draggable && !props.node.locked,
   clipFunc: props.clipFunc,
+  listening: !props.sealed,
 }));
 
 const isTextKind = computed(() => props.node.kind === "text");
@@ -224,6 +243,19 @@ function drawDashedLine(ctx: Context, shape: Shape) {
   }
   ctx.strokeShape(shape);
 }
+
+const device = computed(() => readDevice(props.node));
+const deviceParts = computed(() => {
+  if (!device.value) return [];
+  const { width, height } = props.node;
+  const shapes = deviceShapes(device.value, width, height).filter(
+    ({ type }) => props.detail !== false || type === "rect" || type === "line"
+  );
+  return shapes.map(({ type, config }) => ({
+    is: `v-${type}`,
+    config: { ...config, listening: false, perfectDrawEnabled: false },
+  }));
+});
 
 const boxConfig = computed(() => {
   const { width, height, style } = props.node;
@@ -505,7 +537,7 @@ const frameLabelConfig = computed(() => ({
   fontSize: FRAME_LABEL_FONT_SIZE,
   fill: CANVAS_COLORS.label,
   listening: true,
-  visible: props.editingField !== 0,
+  visible: props.editingField !== 0 && props.detail !== false,
   perfectDrawEnabled: false,
 }));
 
@@ -552,7 +584,17 @@ const imageDiagonalConfigs = computed(() => {
 <template>
   <v-group ref="groupRef" :config="groupConfig">
     <v-group :config="flipGroupConfig">
-      <v-rect ref="boxRef" :config="boxConfig" />
+      <!-- Frame thiết bị: hộp trong suốt chỉ để bắt chuột, hình vỏ máy vẽ đè lên. -->
+      <v-rect
+        ref="boxRef"
+        :config="device ? { ...boxConfig, fill: 'transparent', strokeEnabled: false } : boxConfig"
+      />
+      <component
+        :is="part.is"
+        v-for="(part, index) in deviceParts"
+        :key="index"
+        :config="part.config"
+      />
       <v-text v-if="node.kind === 'frame'" :config="frameLabelConfig" />
       <template v-else-if="node.kind === 'navbar'">
         <v-rect :config="navbarParts.logo" />

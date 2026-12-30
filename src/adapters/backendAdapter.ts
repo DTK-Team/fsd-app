@@ -28,6 +28,8 @@ export type FileMenuAction =
   | "toggle_theme"
   | "toggle_grid"
   | "toggle_ruler"
+  | "toggle_quickbar"
+  | "toggle_minimap"
   | "locale_vi"
   | "locale_en";
 

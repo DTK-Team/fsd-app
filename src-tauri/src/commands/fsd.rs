@@ -1752,6 +1752,9 @@ fn apply_command_delta_to_record(
                         node.width = t.width;
                         node.height = t.height;
                         node.rotation = t.rotation;
+                        if let Some(text) = &t.text {
+                            node.text = Some(text.clone());
+                        }
                         delta.updated.push(node.clone());
                     }
                 }
@@ -1763,6 +1766,9 @@ fn apply_command_delta_to_record(
                         node.width = t.width;
                         node.height = t.height;
                         node.rotation = t.rotation;
+                        if let Some(text) = &t.text {
+                            node.text = Some(text.clone());
+                        }
                         delta.updated.push(node.clone());
                     }
                 }
@@ -3698,6 +3704,7 @@ mod tests {
                         width: 200.0,
                         height: 120.0,
                         rotation: 0.0,
+                        text: None,
                     }],
                 },
             )
@@ -4685,6 +4692,7 @@ mod tests {
                         width: 160.0,
                         height: 100.0,
                         rotation: 0.0,
+                        text: None,
                     }],
                 },
             )
@@ -4803,6 +4811,7 @@ mod tests {
                         width: 160.0,
                         height: 100.0,
                         rotation: 0.0,
+                        text: None,
                     }],
                 },
             )
@@ -4857,6 +4866,7 @@ mod tests {
                                 width: 160.0,
                                 height: 100.0,
                                 rotation: 0.0,
+                                text: None,
                             }],
                         },
                     )
@@ -4913,6 +4923,7 @@ mod tests {
                         width: 160.0,
                         height: 100.0,
                         rotation: 0.0,
+                        text: None,
                     }],
                 },
             )
@@ -4974,6 +4985,7 @@ mod tests {
                             width: 200.0,
                             height: 150.0,
                             rotation: 15.0,
+                            text: None,
                         }],
                     },
                 )

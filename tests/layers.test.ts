@@ -103,3 +103,9 @@ test("hình xem trước vẽ cả dây nối, giữ kiểu đường và ký hi
   // Sát mép trên-trái của hình (lệch dưới 1px vì dây có bề dày).
   assert.ok(part.x >= 0 && part.x < 1 && part.y >= 0 && part.y < 1);
 });
+
+test("hình xem trước của frame thiết bị không in chuỗi kiểu máy", () => {
+  const frame = { ...createNode("frame", { x: 0, y: 0 }, []), text: "device:phone" };
+  const [item] = buildLayerTree([frame]);
+  assert.equal(layerPreview(item).parts[0].text, "");
+});

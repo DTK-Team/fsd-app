@@ -88,6 +88,7 @@ function applyCommand(nodes: ShapeNode[], command: BoardCommand): ShapeNode[] {
               width: next.width,
               height: next.height,
               rotation: next.rotation,
+              text: next.text ?? item.text,
             }
           : item;
       });

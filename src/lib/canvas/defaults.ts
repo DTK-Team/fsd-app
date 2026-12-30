@@ -90,3 +90,10 @@ export function createNode(
     assetRef: null,
   };
 }
+
+/** Lớp nằm dưới mọi khối đang có. */
+export function zIndexBelow(nodes: Iterable<ShapeNode>): number {
+  let min = 1;
+  for (const node of nodes) min = Math.min(min, node.zIndex);
+  return min - 1;
+}

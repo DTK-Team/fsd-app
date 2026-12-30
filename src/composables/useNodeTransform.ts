@@ -186,7 +186,7 @@ export function useNodeTransform({
     const entered = storeParents(
       roots.flatMap(({ ref, parent }) => {
         const unit = parent ? undefined : after.get(ref);
-        const frame = unit && frameAround(unit, after);
+        const frame = unit && frameAround(unit, after.values());
         return unit && frame ? [{ unit, parent: frame }] : [];
       })
     );

@@ -90,7 +90,10 @@ function getBackgroundStyle(node: ShapeNode): string {
 }
 
 function getDisplayText(node: ShapeNode, allowEmptyPlaceholder: boolean): string {
-  if (typeof node.text === "string" && node.text.trim()) return node.text.trim();
+  // `text` của frame là kiểu thiết bị (`device:…`), không phải chữ người dùng gõ.
+  if (node.kind !== "frame" && typeof node.text === "string" && node.text.trim()) {
+    return node.text.trim();
+  }
   if (node.kind === "button") return node.name || "Button";
   if (node.kind === "input") return "Input";
   if (node.kind === "text" && allowEmptyPlaceholder) return "Văn bản trống";

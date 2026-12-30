@@ -47,9 +47,9 @@ export function boundsOf(nodes: readonly ShapeNode[]): Bounds {
 const bottomZ = (unit: Unit) => unit.nodes[unit.nodes.length - 1].zIndex;
 
 /** Frame trong cùng nằm dưới khối và chứa trọn khối. */
-export function frameAround(unit: Unit, hierarchy: Hierarchy): Unit | null {
+export function frameAround(unit: Unit, candidates: Iterable<Unit>): Unit | null {
   let best: Unit | null = null;
-  for (const frame of hierarchy.values()) {
+  for (const frame of candidates) {
     if (!frame.isFrame || frame === unit || bottomZ(frame) >= bottomZ(unit)) continue;
     if (!contains(frame.bounds, unit.bounds)) continue;
     if (!best || bottomZ(frame) > bottomZ(best)) best = frame;
@@ -101,12 +101,14 @@ export function buildHierarchy(nodes: Iterable<ShapeNode>): Hierarchy {
     if (unit.nodes.length > 1) unit.bounds = boundsOf(unit.nodes);
     unit.isFrame = unit.nodes.some((node) => node.kind === "frame");
   }
+  // Chỉ dò trong các frame: dò trong mọi khối thì board vài nghìn khối tốn hàng chục triệu phép so.
+  const frames = [...units.values()].filter((unit) => unit.isFrame);
   for (const unit of units.values()) {
     // Các phần của component phải cùng cha; phần vừa đổi khóa có thể chưa ghi cha nên tìm ở mọi phần.
     const stored = unit.partOf ?? unit.nodes.map(parentRefOf).find((ref) => ref !== undefined);
     const parent = stored ? units.get(stored) : undefined;
     unit.isParentStored = stored === "" || parent !== undefined; // cha đã bị xóa: coi như chưa ghi
-    const next = unit.isParentStored ? (parent ?? null) : frameAround(unit, units);
+    const next = unit.isParentStored ? (parent ?? null) : frameAround(unit, frames);
     // Hai người cùng lồng hai khối vào nhau có thể tạo vòng: bỏ quan hệ gây ra vòng.
     unit.parent = isWithin(next, unit) ? null : next;
   }

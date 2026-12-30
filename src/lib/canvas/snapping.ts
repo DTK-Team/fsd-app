@@ -68,9 +68,11 @@ const apart = (a: Bounds, b: Bounds, axis: Axis) =>
 
 export function buildSnapIndex(
   targets: readonly Bounds[],
-  parent: Bounds | null = null
+  parent: Bounds | null = null,
+  /** Vùng chỉ để căn hàng (thanh đầu trang, màn hình của frame thiết bị). */
+  areas: readonly Bounds[] = []
 ): SnapIndex {
-  const all = parent ? [...targets, parent] : targets;
+  const all = [...targets, ...(parent ? [parent] : []), ...areas];
   const lines = (axis: Axis): Line[] =>
     all
       .flatMap((box): Line[] => [

@@ -704,6 +704,22 @@ fn sync_ruler_menu(app: tauri::AppHandle, visible: bool) {
     let _ = (app, visible);
 }
 
+#[tauri::command]
+fn sync_quickbar_menu(app: tauri::AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    set_check_menu_item(&app, "view_quickbar", visible);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
+#[tauri::command]
+fn sync_minimap_menu(app: tauri::AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    set_check_menu_item(&app, "view_minimap", visible);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
 #[cfg(target_os = "macos")]
 fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
     let file_new = MenuItem::with_id(app, "file_new", "New", true, Some("CmdOrCtrl+N"))?;
@@ -748,13 +764,23 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
 
     let view_grid = CheckMenuItem::with_id(app, "view_grid", "Grid", true, false, None::<&str>)?;
     let view_ruler = CheckMenuItem::with_id(app, "view_ruler", "Ruler", true, false, None::<&str>)?;
+    let view_quickbar =
+        CheckMenuItem::with_id(app, "view_quickbar", "Quick Bar", true, true, None::<&str>)?;
+    let view_minimap =
+        CheckMenuItem::with_id(app, "view_minimap", "Minimap", true, true, None::<&str>)?;
     let view_dark_mode =
         CheckMenuItem::with_id(app, "view_dark_mode", "Dark Mode", true, false, None::<&str>)?;
     let view_menu = Submenu::with_items(
         app,
         "View",
         true,
-        &[&view_grid, &view_ruler, &view_dark_mode],
+        &[
+            &view_grid,
+            &view_ruler,
+            &view_quickbar,
+            &view_minimap,
+            &view_dark_mode,
+        ],
     )?;
 
     let lang_vi = CheckMenuItem::with_id(app, "lang_vi", "Tiếng Việt", true, false, None::<&str>)?;
@@ -881,6 +907,8 @@ pub fn run() {
                 "settings_shortcuts" => Some("shortcuts"),
                 "view_grid" => Some("toggle_grid"),
                 "view_ruler" => Some("toggle_ruler"),
+                "view_quickbar" => Some("toggle_quickbar"),
+                "view_minimap" => Some("toggle_minimap"),
                 "view_dark_mode" => Some("toggle_theme"),
                 "pref_mcp" => Some("mcp"),
                 "lang_vi" => Some("locale_vi"),
@@ -989,6 +1017,8 @@ pub fn run() {
             sync_theme_menu,
             sync_grid_menu,
             sync_ruler_menu,
+            sync_quickbar_menu,
+            sync_minimap_menu,
             sync_locale_menu
         ])
         .build(tauri::generate_context!());
