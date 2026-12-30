@@ -1,6 +1,7 @@
 import { onBeforeUnmount, onMounted, shallowRef } from "vue";
 import type Konva from "konva";
 import type { ShapeNode } from "@fsd/contract";
+import { deviceSnapAreas, readDevice } from "../lib/canvas/device";
 import type { Bounds } from "../lib/canvas/frame";
 import { boundsOf, buildHierarchy, isWithin, type DragLimits } from "../lib/canvas/hierarchy";
 import {
@@ -78,10 +79,20 @@ export function useSnapping({ nodes, getStage, isHeld }: Options) {
         unit.bounds.top < view.bottom &&
         unit.bounds.bottom > view.top
     );
+    // Frame thiết bị đang chứa khối, hoặc nằm cạnh khi khối đang được kéo từ ngoài vào.
+    const movingFrame = roots.some((root) => root.nodes.some((node) => node.kind === "frame"));
+    const frames = movingFrame ? [] : parent ? [parent] : targets;
+    const areas = frames.flatMap((unit) =>
+      unit.nodes.flatMap((node) => {
+        const device = readDevice(node);
+        return device ? deviceSnapAreas(device, node) : [];
+      })
+    );
     session = {
       index: buildSnapIndex(
         targets.map((unit) => unit.bounds),
-        parent?.bounds ?? null
+        parent?.bounds ?? null,
+        areas
       ),
       start: boundsOf(roots.flatMap((root) => root.nodes)),
     };

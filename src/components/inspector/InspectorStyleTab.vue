@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ChevronDown, Contrast } from "lucide-vue-next";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { Contrast } from "lucide-vue-next";
 import type {
   GradientDirection,
   ShadowDirection,
@@ -94,10 +94,11 @@ const lineEnabled = computed(
 );
 const shadowEnabled = computed(() => !sharedShadow.value.mixed && sharedShadow.value.value);
 
-const activeStrokeDasharray = computed(() => {
-  const style = sharedStrokeStyle.value.mixed ? "solid" : sharedStrokeStyle.value.value;
-  return STROKE_STYLE_CHOICES.find((c) => c.value === style)?.dasharray;
-});
+const strokeDasharrayOf = (style: string) =>
+  STROKE_STYLE_CHOICES.find((c) => c.value === style)?.dasharray;
+const activeStrokeDasharray = computed(() =>
+  strokeDasharrayOf(sharedStrokeStyle.value.mixed ? "solid" : sharedStrokeStyle.value.value)
+);
 
 const fillDraft = ref("");
 const gradientColorDraft = ref("");
@@ -115,9 +116,6 @@ function clearColorError(field?: "fill" | "gradientColor" | "stroke") {
     colorError.value = null;
   }
 }
-
-const lineMenuOpen = ref(false);
-const lineMenuRef = ref<HTMLElement | null>(null);
 
 type StyleFocusField = "fill" | "gradientColor" | "stroke" | "strokeWidth" | "radius" | "opacity";
 const focused = ref<StyleFocusField | null>(null);
@@ -176,16 +174,8 @@ function emitDebouncedStyle(patch: ShapeStylePatch) {
   }, COLOR_DEBOUNCE_MS);
 }
 
-function handleOutsideClick(e: MouseEvent) {
-  if (lineMenuRef.value && !lineMenuRef.value.contains(e.target as Node)) {
-    lineMenuOpen.value = false;
-  }
-}
-
-onMounted(() => document.addEventListener("pointerdown", handleOutsideClick));
 onBeforeUnmount(() => {
   clearDebounce();
-  document.removeEventListener("pointerdown", handleOutsideClick);
 });
 
 watch(
@@ -385,7 +375,6 @@ function commitStrokeHex() {
 }
 
 function selectStrokeStyle(value: StrokeStyle) {
-  lineMenuOpen.value = false;
   if (props.disabled) return;
   const patch: ShapeStylePatch = { strokeStyle: value };
   if (!lineEnabled.value) {
@@ -656,53 +645,16 @@ function stepRadius(dir: 1 | -1) {
 
       <!-- Visual SVG line style (3) + width px (1) -->
       <div class="grid grid-cols-4 gap-1.5" :class="disabled || !lineEnabled ? 'opacity-55' : ''">
-        <div ref="lineMenuRef" class="relative col-span-3">
-          <button
-            type="button"
+        <div class="col-span-3 min-w-0">
+          <FlatSelect
+            :model-value="sharedStrokeStyle.mixed ? '' : sharedStrokeStyle.value"
+            :options="STROKE_STYLE_CHOICES"
             :disabled="disabled"
+            size="xs"
             aria-label="Line style"
-            :aria-expanded="lineMenuOpen"
-            class="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 transition hover:border-[var(--border-strong)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-app)] disabled:cursor-not-allowed"
-            @click="lineMenuOpen = !lineMenuOpen"
+            @change="selectStrokeStyle($event as StrokeStyle)"
           >
-            <svg
-              class="h-2 w-full text-[var(--text-primary)]"
-              viewBox="0 0 120 8"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              <line
-                x1="0"
-                y1="4"
-                x2="120"
-                y2="4"
-                stroke="currentColor"
-                stroke-width="1.25"
-                vector-effect="non-scaling-stroke"
-                :stroke-dasharray="activeStrokeDasharray"
-                stroke-linecap="round"
-              />
-            </svg>
-            <ChevronDown class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
-          </button>
-
-          <div
-            v-if="lineMenuOpen"
-            class="absolute right-0 left-0 z-20 mt-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] p-1 shadow-md"
-          >
-            <button
-              v-for="choice in STROKE_STYLE_CHOICES"
-              :key="choice.value"
-              type="button"
-              :title="choice.label"
-              class="flex h-7 w-full cursor-pointer items-center rounded px-2 transition hover:bg-[var(--bg-surface)]"
-              :class="
-                !sharedStrokeStyle.mixed && sharedStrokeStyle.value === choice.value
-                  ? 'bg-[var(--bg-surface)]'
-                  : ''
-              "
-              @click="selectStrokeStyle(choice.value)"
-            >
+            <template #value>
               <svg
                 class="h-2 w-full text-[var(--text-primary)]"
                 viewBox="0 0 120 8"
@@ -717,12 +669,32 @@ function stepRadius(dir: 1 | -1) {
                   stroke="currentColor"
                   stroke-width="1.25"
                   vector-effect="non-scaling-stroke"
-                  :stroke-dasharray="choice.dasharray"
+                  :stroke-dasharray="activeStrokeDasharray"
                   stroke-linecap="round"
                 />
               </svg>
-            </button>
-          </div>
+            </template>
+            <template #option="{ option }">
+              <svg
+                class="h-2 w-full text-[var(--text-primary)]"
+                viewBox="0 0 120 8"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <line
+                  x1="0"
+                  y1="4"
+                  x2="120"
+                  y2="4"
+                  stroke="currentColor"
+                  stroke-width="1.25"
+                  vector-effect="non-scaling-stroke"
+                  :stroke-dasharray="strokeDasharrayOf(option.value)"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </template>
+          </FlatSelect>
         </div>
 
         <label

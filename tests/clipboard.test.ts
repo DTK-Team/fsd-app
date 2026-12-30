@@ -34,7 +34,7 @@ function setup() {
   const pasted = () => nodes.value.get(ids.value[0])!;
   const parentOf = (node: ShapeNode) =>
     unitOf(node, buildHierarchy(nodes.value.values()))?.parent?.ref;
-  return { ids, clipboard, pasted, parentOf };
+  return { ids, clipboard, pasted, parentOf, nodes };
 }
 
 test("dán khi đang chọn frame khác: khối chuyển sang frame đó, giữ vị trí tương đối", async () => {
@@ -54,4 +54,15 @@ test("dán khi không chọn frame: vẫn lệch cạnh bản gốc trong frame 
   await clipboard.paste();
   assert.equal(parentOf(pasted()), "a");
   assert.ok(pasted().x > 40 && pasted().x < 400);
+});
+
+test("nhân bản frame chép luôn khối bên trong, bản sao nằm trong frame mới", async () => {
+  const { ids, clipboard, pasted, parentOf, nodes } = setup();
+  ids.value = ["a"];
+  await clipboard.duplicate();
+  assert.equal(nodes.value.size, 5);
+  assert.deepEqual(ids.value, [pasted().id]);
+  const inner = [...nodes.value.values()].find((n) => n.kind === "rect" && n.id !== "r")!;
+  assert.equal(parentOf(inner), pasted().id);
+  assert.deepEqual([inner.x - pasted().x, inner.y - pasted().y], [40, 60]);
 });

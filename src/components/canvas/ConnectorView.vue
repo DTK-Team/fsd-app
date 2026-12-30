@@ -16,6 +16,8 @@ const props = defineProps<{
   node: ShapeNode;
   geometry: ConnectorGeometry;
   draggable: boolean;
+  /** Nằm trong frame chưa được nhấp đúp vào. */
+  sealed?: boolean;
   editingField?: number | null;
 }>();
 
@@ -32,6 +34,7 @@ const color = computed(() => props.node.style.stroke ?? NODE_COLORS.text);
 const lineWidth = computed(() => Math.max(1, props.node.style.strokeWidth));
 
 const groupConfig = computed(() => ({
+  listening: !props.sealed,
   id: props.node.id,
   name: "node",
   x: props.geometry.x,
