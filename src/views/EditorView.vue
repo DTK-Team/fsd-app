@@ -128,6 +128,7 @@ let lastCursorSentX = -1;
 let lastCursorSentY = -1;
 let cursorSendInFlight = false;
 let cursorSendToken = 0;
+let hasPublishedSelection = false;
 let pendingCursorCoords: { x: number; y: number } | null = null;
 /** Vị trí chuột của mình trong vùng canvas lần gần nhất. */
 let lastPointer: { x: number; y: number } | null = null;
@@ -270,10 +271,11 @@ const peerHolds = computed(() =>
 
 /** Gửi lại lựa chọn dù chuột đứng yên, kẻo bên kia tưởng mình đã rời và nhả khoá. */
 function publishSelection(): void {
-  if (!lastPointer && selectedIds.value.length === 0) return;
+  if (!lastPointer && selectedIds.value.length === 0 && !hasPublishedSelection) return;
   const rect = getViewportRect();
   const at = lastPointer ?? (rect ? { x: rect.width / 2, y: rect.height / 2 } : { x: 0, y: 0 });
   const { x, y } = screenToWorld(at, getCurrentViewportTransform());
+  hasPublishedSelection = selectedIds.value.length > 0;
   lastCursorSentX = Number.NaN;
   sendCursorPosition(x, y);
 }
@@ -384,6 +386,7 @@ function clearCursorExpiryTimers(): void {
   pendingCursorCoords = null;
   cursorSendInFlight = false;
   cursorSendToken += 1;
+  hasPublishedSelection = false;
   lastCursorSentX = -1;
   lastCursorSentY = -1;
   cursorMotion.clear();

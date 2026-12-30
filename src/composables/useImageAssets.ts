@@ -18,6 +18,23 @@ export function provideImageAssets(adapter: BackendAdapter, boardId: string): Im
   let disposed = false;
   let unsubscribeAssetReady: Unsubscribe | null = null;
 
+  const readySubscription = adapter.subscribeAssetReady
+    ? adapter
+        .subscribeAssetReady(boardId, (hash) => {
+          if (disposed || !hash) return;
+          for (const [assetRef, loaded] of images.entries()) {
+            if (loaded === null && assetRef.includes(hash)) {
+              void load(assetRef);
+            }
+          }
+        })
+        .then((unsub) => {
+          if (disposed) unsub();
+          else unsubscribeAssetReady = unsub;
+        })
+        .catch(() => {})
+    : Promise.resolve();
+
   async function load(assetRef: string) {
     if (inFlight.has(assetRef)) {
       retryQueued.add(assetRef);
@@ -25,6 +42,8 @@ export function provideImageAssets(adapter: BackendAdapter, boardId: string): Im
     }
     inFlight.add(assetRef);
     try {
+      await readySubscription;
+      if (disposed) return;
       const bytes = await adapter.readAsset(boardId, assetRef);
       if (!bytes || disposed) return;
       const url = URL.createObjectURL(
@@ -45,23 +64,6 @@ export function provideImageAssets(adapter: BackendAdapter, boardId: string): Im
         void load(assetRef);
       }
     }
-  }
-
-  if (adapter.subscribeAssetReady) {
-    void adapter
-      .subscribeAssetReady(boardId, (hash) => {
-        if (disposed || !hash) return;
-        for (const [assetRef, loaded] of images.entries()) {
-          if (loaded === null && assetRef.includes(hash)) {
-            void load(assetRef);
-          }
-        }
-      })
-      .then((unsub) => {
-        if (disposed) unsub();
-        else unsubscribeAssetReady = unsub;
-      })
-      .catch(() => {});
   }
 
   onScopeDispose(() => {

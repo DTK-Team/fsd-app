@@ -1783,6 +1783,65 @@ pub async fn broadcast_board_title(room_state: P2pRoomState, board_id: String, t
     }
 }
 
+/// Nạp toàn bộ ảnh có sẵn trong `boards/<board_id>/assets/` vào `iroh-blobs` (`FsStore`) trước khi seed phòng.
+/// Nếu node đang trỏ tới tên tệp legacy (chưa phải mã BLAKE3, vd. mở từ `.fsd` cũ hoặc thêm trước khi P2P init),
+/// chuẩn hoá lại `node.asset_ref` sang `assets/<blake3>.<ext>` và cache bản sao theo tên mới ở local.
+async fn ingest_board_assets_for_seed(
+    core: &FSDCore,
+    app_state: &AppState,
+    board_id: &str,
+    nodes: &mut [ShapeNode],
+) {
+    let assets_dir = app_state.boards_assets_dir(board_id);
+    let mut ingested_paths = HashSet::new();
+
+    for node in nodes.iter_mut() {
+        let Some(asset_ref) = node.asset_ref.clone() else {
+            continue;
+        };
+        let Ok(name) = app_state.validate_board_asset_ref(board_id, &asset_ref) else {
+            continue;
+        };
+        let path = assets_dir.join(&name);
+        if !path.is_file() {
+            continue;
+        }
+        match core.add_asset_file(&path).await {
+            Ok(hash) => {
+                ingested_paths.insert(path.clone());
+                if FSDCore::extract_asset_blob_hash(&asset_ref).is_none() {
+                    let ext = Path::new(&name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_ascii_lowercase())
+                        .filter(|e| !e.is_empty())
+                        .unwrap_or_else(|| "png".to_string());
+                    let canonical_ref = format!("assets/{hash}.{ext}");
+                    if let Ok(bytes) = fs::read(&path) {
+                        let _ = app_state.cache_board_asset(board_id, &canonical_ref, &bytes);
+                    }
+                    node.asset_ref = Some(canonical_ref);
+                }
+            }
+            Err(err) => {
+                fsd_core::utils::log_warn(&format!(
+                    "[p2p] không nạp được ảnh {asset_ref} vào iroh-blobs khi tạo phòng ({board_id}): {err}"
+                ));
+            }
+        }
+    }
+
+    // Nạp thêm các tệp ảnh còn lại trong thư mục `assets/` (ví dụ ảnh chỉ có trong snapshot lịch sử).
+    if let Ok(entries) = fs::read_dir(&assets_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() && !ingested_paths.contains(&path) {
+                let _ = core.add_asset_file(&path).await;
+            }
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn create_p2p_invite(
     app: tauri::AppHandle,
@@ -1844,34 +1903,31 @@ pub async fn create_p2p_invite(
         .as_ref()
         .and_then(|list| list.iter().find(|t| t.id == board_id))
         .map(|t| (t.title.clone(), t.order));
-    let seed_tabs: Vec<RoomTabState> = normalized_tabs
-        .as_ref()
-        .map(|list| {
-            list.iter()
-                .filter(|t| t.id != board_id)
-                .map(|t| {
-                    let tab_nodes = app_state
-                        .open_board_sync(&t.id)
-                        .map(|snap| {
-                            snap.nodes
-                                .into_iter()
-                                .filter_map(|n| serde_json::to_value(n).ok())
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    RoomTabState {
-                        id: t.id.clone(),
-                        title: t.title.clone(),
-                        order: t.order,
-                        nodes: tab_nodes,
-                    }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut seed_tabs: Vec<RoomTabState> = Vec::new();
+    if let Some(list) = normalized_tabs.as_ref() {
+        for t in list.iter().filter(|t| t.id != board_id) {
+            let tab_nodes = match app_state.open_board_sync(&t.id) {
+                Ok(mut snap) => {
+                    ingest_board_assets_for_seed(&core, &app_state, &t.id, &mut snap.nodes).await;
+                    snap.nodes
+                        .into_iter()
+                        .filter_map(|n| serde_json::to_value(n).ok())
+                        .collect()
+                }
+                Err(_) => Vec::new(),
+            };
+            seed_tabs.push(RoomTabState {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                order: t.order,
+                nodes: tab_nodes,
+            });
+        }
+    }
 
     let mut initial_title: Option<String> = None;
-    if let Ok(snapshot) = app_state.open_board_sync(&board_id) {
+    if let Ok(mut snapshot) = app_state.open_board_sync(&board_id) {
+        ingest_board_assets_for_seed(&core, &app_state, &board_id, &mut snapshot.nodes).await;
         let seed_title = if is_placeholder_board_title(&board_id, &snapshot.meta.title) {
             ""
         } else {
@@ -3069,5 +3125,113 @@ mod tests {
         };
         let fallback_payload = build_cursor_ephemeral_payload(&fallback, "");
         assert_eq!(fallback_payload["peerName"], DEFAULT_AI_CURSOR_NAME);
+    }
+
+    #[tokio::test]
+    async fn read_board_asset_impl_blocks_kicked_peer_even_when_cached_locally() {
+        let dir = std::env::temp_dir().join(format!(
+            "fsd-p2p-kicked-asset-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let app_state = AppState::new(dir.clone());
+        let room_state = P2pRoomState::with_data_root(&dir);
+
+        let asset_ref = app_state
+            .add_board_asset("board-kicked", "png", b"\x89PNG\r\n\x1a\ncached")
+            .expect("write local asset");
+
+        room_state.rooms_by_board.write().await.insert(
+            "board-kicked".to_string(),
+            P2pRoomEntry {
+                topic_hex: "cc".repeat(32),
+                join_code: "code-kicked".to_string(),
+                local_role: BoardAccessRole::Kicked,
+                owner_peer_id: Some("peer-owner".to_string()),
+                local_peer_id: "peer-me".to_string(),
+                peers: HashMap::new(),
+                board_title: None,
+                use_remote_title: false,
+                tabs: None,
+                snapshots_migrated: false,
+                connected_peers: HashSet::new(),
+            },
+        );
+
+        let err = crate::read_board_asset_impl(
+            app_state,
+            Some(&room_state),
+            None,
+            "board-kicked".to_string(),
+            asset_ref,
+        )
+        .await;
+        assert!(err.is_err(), "kicked peer must not read locally cached board asset");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ingest_board_assets_for_seed_loads_local_and_normalizes_legacy_refs() {
+        let dir = std::env::temp_dir().join(format!(
+            "fsd-p2p-ingest-seed-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let app_state = AppState::new(dir.clone());
+        let core = FSDCore::init(None, dir.join("p2p")).await.expect("init core");
+
+        let legacy_bytes = b"\x89PNG\r\n\x1a\nlegacy-fsd-image".to_vec();
+        let legacy_ref = app_state
+            .add_board_asset("board-seed", "png", &legacy_bytes)
+            .expect("save legacy asset");
+        assert!(
+            FSDCore::extract_asset_blob_hash(&legacy_ref).is_none(),
+            "legacy DefaultHasher ref should not be a 64-char BLAKE3 hash"
+        );
+
+        let mut nodes = vec![ShapeNode {
+            id: "img-1".to_string(),
+            kind: fsd_contract::ShapeKind::Image,
+            name: "Hero".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 80.0,
+            rotation: 0.0,
+            z_index: 1,
+            locked: false,
+            visible: true,
+            group_id: None,
+            text: None,
+            asset_ref: Some(legacy_ref),
+            style: fsd_contract::ShapeStyle::default(),
+        }];
+
+        ingest_board_assets_for_seed(&core, &app_state, "board-seed", &mut nodes).await;
+
+        let normalized_ref = nodes[0].asset_ref.as_deref().expect("asset_ref kept");
+        let hash = FSDCore::extract_asset_blob_hash(normalized_ref)
+            .expect("legacy ref must be normalized to BLAKE3");
+        assert!(normalized_ref.ends_with(".png"));
+        assert_eq!(
+            core.get_asset_bytes(&hash).await.expect("get blob"),
+            Some(legacy_bytes.clone())
+        );
+        assert_eq!(
+            app_state
+                .read_board_asset("board-seed", normalized_ref)
+                .expect("cached canonical local asset"),
+            legacy_bytes
+        );
+
+        core.shutdown().await;
+        let _ = fs::remove_dir_all(&dir);
     }
 }
