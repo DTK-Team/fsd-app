@@ -534,6 +534,44 @@ impl AppState {
         fs::read(self.boards_assets_dir(board_id).join(name)).map_err(|err| err.to_string())
     }
 
+    /// Ghi ngược các `asset_ref` đã chuẩn hoá sang BLAKE3 vào `AppState` và Loro WAL
+    /// (dùng `ORIGIN_REMOTE` để không tạo bước Undo cục bộ).
+    pub async fn rewrite_node_asset_refs(
+        &self,
+        board_id: &str,
+        rewrites: &[(String, String)],
+    ) -> Result<Option<fsd_contract::BoardDelta>, String> {
+        if rewrites.is_empty() {
+            return Ok(None);
+        }
+        validate_board_id(board_id)?;
+        let rewrite_map: HashMap<&str, &str> = rewrites
+            .iter()
+            .map(|(id, asset_ref)| (id.as_str(), asset_ref.as_str()))
+            .collect();
+
+        let mut guard = self.boards.write().await;
+        let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+        let mut delta = fsd_contract::BoardDelta::default();
+        for node in &mut record.document.nodes {
+            if let Some(&canonical_ref) = rewrite_map.get(node.id.as_str()) {
+                if node.asset_ref.as_deref() != Some(canonical_ref) {
+                    node.asset_ref = Some(canonical_ref.to_string());
+                    delta.updated.push(node.clone());
+                }
+            }
+        }
+        if delta.updated.is_empty() {
+            return Ok(None);
+        }
+
+        let before_vv = record.doc.oplog_vv();
+        sync_loro_delta_with_origin(&record.doc, &delta, &record.document.nodes, ORIGIN_REMOTE)?;
+        persist_wal_delta_since(record, &before_vv)?;
+        record.meta.updated_at = now_iso_utc();
+        Ok(Some(delta))
+    }
+
     fn persist_linked_paths(&self, map: &HashMap<String, LinkedFsdEntry>) -> Result<(), String> {
         let json = serde_json::to_string_pretty(map).map_err(|err| err.to_string())?;
         write_file_atomic(&self.data_root.join(LINKED_PATHS_FILE), &json)

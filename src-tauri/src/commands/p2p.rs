@@ -1656,7 +1656,7 @@ pub async fn broadcast_board_delta_and_ack(
     room_state: P2pRoomState,
     app_state: Option<AppState>,
     board_id: String,
-    delta: BoardDelta,
+    mut delta: BoardDelta,
 ) {
     let route = {
         let guard = room_state.rooms_by_board.read().await;
@@ -1679,6 +1679,15 @@ pub async fn broadcast_board_delta_and_ack(
     let Ok(topic_id) = FSDCore::parse_topic_id_hex(&topic_hex) else {
         return;
     };
+    // Đảm bảo mọi ảnh mới/sửa trong delta (kể cả ảnh chèn lúc offline trước khi core chạy)
+    // đều đã được nạp vào iroh-blobs và chuẩn hoá sang BLAKE3 trước khi gửi lên Loro phòng.
+    if let Some(state) = app_state.as_ref() {
+        let mut rewrites = ingest_nodes_assets(&core, state, &board_id, &mut delta.added).await;
+        rewrites.extend(ingest_nodes_assets(&core, state, &board_id, &mut delta.updated).await);
+        if !rewrites.is_empty() {
+            let _ = state.rewrite_node_asset_refs(&board_id, &rewrites).await;
+        }
+    }
     let added = delta
         .added
         .into_iter()
@@ -1783,17 +1792,17 @@ pub async fn broadcast_board_title(room_state: P2pRoomState, board_id: String, t
     }
 }
 
-/// Nạp toàn bộ ảnh có sẵn trong `boards/<board_id>/assets/` vào `iroh-blobs` (`FsStore`) trước khi seed phòng.
-/// Nếu node đang trỏ tới tên tệp legacy (chưa phải mã BLAKE3, vd. mở từ `.fsd` cũ hoặc thêm trước khi P2P init),
-/// chuẩn hoá lại `node.asset_ref` sang `assets/<blake3>.<ext>` và cache bản sao theo tên mới ở local.
-async fn ingest_board_assets_for_seed(
+/// Nạp các tệp ảnh được tham chiếu bởi `nodes` vào `iroh-blobs` (`FsStore`).
+/// Nếu `asset_ref` đang là tên tệp legacy (chưa phải mã BLAKE3), chuẩn hoá sang `assets/<blake3>.<ext>`,
+/// cache bản sao local và trả về danh sách `(node_id, canonical_ref)` đã đổi.
+async fn ingest_nodes_assets(
     core: &FSDCore,
     app_state: &AppState,
     board_id: &str,
     nodes: &mut [ShapeNode],
-) {
+) -> Vec<(String, String)> {
     let assets_dir = app_state.boards_assets_dir(board_id);
-    let mut ingested_paths = HashSet::new();
+    let mut rewrites = Vec::new();
 
     for node in nodes.iter_mut() {
         let Some(asset_ref) = node.asset_ref.clone() else {
@@ -1808,7 +1817,6 @@ async fn ingest_board_assets_for_seed(
         }
         match core.add_asset_file(&path).await {
             Ok(hash) => {
-                ingested_paths.insert(path.clone());
                 if FSDCore::extract_asset_blob_hash(&asset_ref).is_none() {
                     let ext = Path::new(&name)
                         .extension()
@@ -1820,24 +1828,52 @@ async fn ingest_board_assets_for_seed(
                     if let Ok(bytes) = fs::read(&path) {
                         let _ = app_state.cache_board_asset(board_id, &canonical_ref, &bytes);
                     }
-                    node.asset_ref = Some(canonical_ref);
+                    node.asset_ref = Some(canonical_ref.clone());
+                    rewrites.push((node.id.clone(), canonical_ref));
                 }
             }
             Err(err) => {
                 fsd_core::utils::log_warn(&format!(
-                    "[p2p] không nạp được ảnh {asset_ref} vào iroh-blobs khi tạo phòng ({board_id}): {err}"
+                    "[p2p] không nạp được ảnh {asset_ref} vào iroh-blobs ({board_id}): {err}"
                 ));
             }
         }
     }
 
+    rewrites
+}
+
+/// Nạp toàn bộ ảnh có sẵn trong `boards/<board_id>/assets/` vào `iroh-blobs` (`FsStore`) trước khi seed phòng,
+/// đồng thời ghi ngược các `asset_ref` đã chuẩn hoá vào `AppState` để các delta về sau không bật ngược về tên legacy.
+async fn ingest_board_assets_for_seed(
+    core: &FSDCore,
+    app_state: &AppState,
+    board_id: &str,
+    nodes: &mut [ShapeNode],
+) -> Option<BoardDelta> {
+    let rewrites = ingest_nodes_assets(core, app_state, board_id, nodes).await;
+
     // Nạp thêm các tệp ảnh còn lại trong thư mục `assets/` (ví dụ ảnh chỉ có trong snapshot lịch sử).
+    let assets_dir = app_state.boards_assets_dir(board_id);
     if let Ok(entries) = fs::read_dir(&assets_dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.is_file() && !ingested_paths.contains(&path) {
+            if path.is_file() {
                 let _ = core.add_asset_file(&path).await;
             }
+        }
+    }
+
+    if rewrites.is_empty() {
+        return None;
+    }
+    match app_state.rewrite_node_asset_refs(board_id, &rewrites).await {
+        Ok(delta) => delta,
+        Err(err) => {
+            fsd_core::utils::log_warn(&format!(
+                "[p2p] không ghi ngược được asset_ref đã chuẩn hoá vào AppState ({board_id}): {err}"
+            ));
+            None
         }
     }
 }
@@ -1908,7 +1944,12 @@ pub async fn create_p2p_invite(
         for t in list.iter().filter(|t| t.id != board_id) {
             let tab_nodes = match app_state.open_board_sync(&t.id) {
                 Ok(mut snap) => {
-                    ingest_board_assets_for_seed(&core, &app_state, &t.id, &mut snap.nodes).await;
+                    if let Some(rewrite_delta) =
+                        ingest_board_assets_for_seed(&core, &app_state, &t.id, &mut snap.nodes)
+                            .await
+                    {
+                        let _ = app.emit(&format!("fsd://board/{}/delta", t.id), &rewrite_delta);
+                    }
                     snap.nodes
                         .into_iter()
                         .filter_map(|n| serde_json::to_value(n).ok())
@@ -1927,7 +1968,11 @@ pub async fn create_p2p_invite(
 
     let mut initial_title: Option<String> = None;
     if let Ok(mut snapshot) = app_state.open_board_sync(&board_id) {
-        ingest_board_assets_for_seed(&core, &app_state, &board_id, &mut snapshot.nodes).await;
+        if let Some(rewrite_delta) =
+            ingest_board_assets_for_seed(&core, &app_state, &board_id, &mut snapshot.nodes).await
+        {
+            let _ = app.emit(&format!("fsd://board/{board_id}/delta"), &rewrite_delta);
+        }
         let seed_title = if is_placeholder_board_title(&board_id, &snapshot.meta.title) {
             ""
         } else {
@@ -3214,12 +3259,30 @@ mod tests {
             style: fsd_contract::ShapeStyle::default(),
         }];
 
-        ingest_board_assets_for_seed(&core, &app_state, "board-seed", &mut nodes).await;
+        // Tạo sẵn board chứa node legacy trong AppState để kiểm tra rewrite ghi ngược vào AppState.
+        let _ = app_state
+            .dispatch_command_with_delta(
+                "board-seed",
+                fsd_contract::BoardCommand::CreateShapes {
+                    nodes: nodes.clone(),
+                },
+            )
+            .expect("create legacy image node in AppState");
+
+        let rewrite_delta =
+            ingest_board_assets_for_seed(&core, &app_state, "board-seed", &mut nodes)
+                .await
+                .expect("rewrite delta returned for legacy node");
+        assert_eq!(rewrite_delta.updated.len(), 1);
 
         let normalized_ref = nodes[0].asset_ref.as_deref().expect("asset_ref kept");
         let hash = FSDCore::extract_asset_blob_hash(normalized_ref)
             .expect("legacy ref must be normalized to BLAKE3");
         assert!(normalized_ref.ends_with(".png"));
+        assert_eq!(
+            rewrite_delta.updated[0].asset_ref.as_deref(),
+            Some(normalized_ref)
+        );
         assert_eq!(
             core.get_asset_bytes(&hash).await.expect("get blob"),
             Some(legacy_bytes.clone())
@@ -3229,6 +3292,29 @@ mod tests {
                 .read_board_asset("board-seed", normalized_ref)
                 .expect("cached canonical local asset"),
             legacy_bytes
+        );
+
+        // Di chuyển node sau khi seed: delta phát ra phải giữ nguyên mã BLAKE3 64 ký tự, không bật ngược về legacy_ref.
+        let (_, moved_delta) = app_state
+            .dispatch_command_with_delta(
+                "board-seed",
+                fsd_contract::BoardCommand::CommitTransform {
+                    transforms: vec![fsd_contract::ShapeTransform {
+                        id: "img-1".to_string(),
+                        x: 42.0,
+                        y: 64.0,
+                        width: 100.0,
+                        height: 80.0,
+                        rotation: 0.0,
+                    }],
+                },
+            )
+            .expect("commit transform after seed");
+        assert_eq!(moved_delta.updated.len(), 1);
+        assert_eq!(
+            moved_delta.updated[0].asset_ref.as_deref(),
+            Some(normalized_ref),
+            "subsequent CommitTransform must keep canonical BLAKE3 asset_ref in AppState"
         );
 
         core.shutdown().await;
