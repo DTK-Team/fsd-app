@@ -4,7 +4,7 @@ import { nextTick, ref, shallowRef } from "vue";
 import type { ShapeNode } from "@fsd/contract";
 import { MockAdapter } from "../src/adapters/mockAdapter";
 import { useFrameScope } from "../src/composables/useFrameScope";
-import { createNode } from "../src/lib/canvas/defaults";
+import { createNode, zIndexBelow } from "../src/lib/canvas/defaults";
 
 const frame = createNode("frame", { x: 0, y: 0 }, []);
 
@@ -38,4 +38,10 @@ test("frame đang ở trong bị xóa thì ra ngoài", async () => {
   await nextTick();
 
   assert.equal(scope.entered.value, null);
+});
+
+test("khung chờ nằm dưới mọi khối, kể cả khi bảng trống hay đã có lớp âm", () => {
+  assert.equal(zIndexBelow([]), 0);
+  assert.equal(zIndexBelow([{ ...frame, zIndex: 5 }]), 0);
+  assert.equal(zIndexBelow([{ ...frame, zIndex: -3 }]), -4);
 });

@@ -149,13 +149,14 @@ export function layerPreview(item: LayerItem): BlockPreset {
     id: item.id,
     label: item.label,
     keywords: "",
+    // `text` của frame là kiểu thiết bị, không phải chữ để in lên hình thu nhỏ.
     parts: nodes.map((node) => {
       const { kind, x, y, width, height, rotation, style, text } = node;
       const part = { kind, x: x - left, y: y - top, width, height, rotation, style };
       // Dây nối giữ kiểu đường và ký hiệu hai đầu; khối được nối không cần cho hình thu nhỏ.
       return isConnector(node)
         ? { ...part, connector: readConnector(node) }
-        : { ...part, text: text ?? "" };
+        : { ...part, text: kind === "frame" ? "" : (text ?? "") };
     }),
   };
 }

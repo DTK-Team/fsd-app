@@ -4,7 +4,7 @@ import SnapGuides from "./SnapGuides.vue";
 import { useSnapping } from "../../composables/useSnapping";
 import { useFrameScope } from "../../composables/useFrameScope";
 import { heldNodes, type PeerHold } from "../../lib/canvas/peerHolds";
-import { createNode } from "../../lib/canvas/defaults";
+import { createNode, zIndexBelow } from "../../lib/canvas/defaults";
 import { screenToWorld } from "../../lib/canvas/remoteCursor";
 import { provideImageAssets } from "../../composables/useImageAssets";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES } from "../../lib/canvas/imageFile";
@@ -946,9 +946,10 @@ async function createPendingFrame(center: Point) {
     x: Math.round(center.x - PENDING_SIZE.width / 2),
     y: Math.round(center.y - PENDING_SIZE.height / 2),
     text: PENDING_LAYOUT,
+    // Nằm dưới cùng ngay từ đầu: đổi sang cỡ máy to hơn không phải xếp lại lớp bằng lệnh riêng.
+    zIndex: zIndexBelow(existing),
   };
-  const [created] = await insertNodes([framed]);
-  await sendFrameBehind(created, existing);
+  await insertNodes([framed]);
 }
 
 /** Frame đã khóa hay đã có khối bên trong thì không đổi cỡ nữa: đổi là khối con rơi ra ngoài. */
@@ -1006,7 +1007,6 @@ async function applyLayout(id: string, device: DeviceId | null) {
     type: "CommitTransform",
     transforms: [{ id, x, y, width, height, rotation, text: deviceText(preset.id) }],
   });
-  await sendFrameBehind(placed, others);
   // Vỏ máy to hơn khung nhìn thì thu camera lại cho thấy trọn.
   const scale = viewport.scale.value;
   if (height * scale > size.value.height || width * scale > size.value.width) {
@@ -1046,14 +1046,15 @@ async function createDrawn(tool: DrawToolId, start: Point, end: Point | null) {
   if (!drawn) return;
   // Khung vẽ quanh khối có sẵn là để gom chúng lại, không che bằng bảng chọn.
   const asksLayout = tool === "frame" && findContainedNodes(drawn, existing).length === 0;
-  const [node] = await insertNodes(
-    connectOnCreate([asksLayout ? { ...drawn, text: PENDING_LAYOUT } : drawn], true)
-  );
+  const framed = asksLayout
+    ? { ...drawn, text: PENDING_LAYOUT, zIndex: zIndexBelow(existing) }
+    : drawn;
+  const [node] = await insertNodes(connectOnCreate([framed], true));
   if (tool === "text") {
     await nextTick();
     textEditor.open(node.id);
   }
-  if (tool === "frame") await sendFrameBehind(node, existing);
+  if (tool === "frame" && !asksLayout) await sendFrameBehind(node, existing);
 }
 
 // ---------- Hình xem trước khi đang vẽ ----------
