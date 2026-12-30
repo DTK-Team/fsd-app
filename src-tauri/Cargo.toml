@@ -1,7 +1,7 @@
 [package]
 name = "fsd-app"
 default-run = "fsd-app"
-version = "0.1.0"
+version = "0.1.1"
 description = "FSD local-first & P2P collaborative wireframe desktop app"
 edition = "2021"
 
