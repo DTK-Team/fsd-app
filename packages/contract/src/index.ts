@@ -146,6 +146,8 @@ export interface ShapeTransform {
   width: number;
   height: number;
   rotation: number;
+  /** Đổi kèm `text` trong cùng bước Hoàn tác; bỏ trống là giữ nguyên. */
+  text?: string;
 }
 
 export type BoardCommand =

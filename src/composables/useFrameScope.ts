@@ -13,6 +13,13 @@ export function useFrameScope(
   const entered = shallowRef<string | null>(null);
   const frameOf = computed(() => frameOfNodes(nodes().values()));
 
+  /** Frame đang có khối bên trong. */
+  const occupied = computed(() => new Set(frameOf.value.values()));
+  // Frame đang ở trong bị xóa từ nơi khác (người cùng phòng, Hoàn tác): ra ngoài.
+  watch(nodes, (next) => {
+    if (entered.value && !next.has(entered.value)) entered.value = null;
+  });
+
   // Chọn từ bảng Lớp, khối mới tạo hay vừa dán nằm trong frame thì vào luôn frame đó.
   watch(selectedIds, (ids) => {
     if (ids.length > 0) entered.value = frameHolding(ids, frameOf.value);
@@ -27,5 +34,5 @@ export function useFrameScope(
   const isInScope = (id: string) =>
     entered.value ? frameOf.value.get(id) === entered.value : !frameOf.value.has(id);
 
-  return { entered, isSealed, isInScope };
+  return { entered, occupied, isSealed, isInScope };
 }

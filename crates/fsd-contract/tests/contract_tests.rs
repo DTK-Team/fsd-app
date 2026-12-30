@@ -177,6 +177,7 @@ fn roundtrip_board_snapshot_commands_deltas_and_ephemeral() {
                 width: 200.0,
                 height: 44.0,
                 rotation: 15.0,
+                text: None,
             }],
         },
         BoardCommand::UpdateProps {

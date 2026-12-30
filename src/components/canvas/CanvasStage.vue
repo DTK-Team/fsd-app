@@ -951,6 +951,10 @@ async function createPendingFrame(center: Point) {
   await sendFrameBehind(created, existing);
 }
 
+/** Frame đã khóa hay đã có khối bên trong thì không đổi cỡ nữa: đổi là khối con rơi ra ngoài. */
+const canChooseLayout = (node: ShapeNode) =>
+  !node.locked && !isHeld(node.id) && !frameScope.occupied.value.has(node.id);
+
 /** Đang kéo frame thì dữ liệu chưa đổi: bảng đọc vị trí trực tiếp từ Konva. */
 const dragTick = ref(0);
 const pendingLayouts = computed(() => {
@@ -959,7 +963,7 @@ const pendingLayouts = computed(() => {
   const scale = viewport.scale.value;
   const { x, y } = viewport.position.value;
   return board.sorted.value
-    .filter((node) => node.visible && isPendingLayout(node) && !isHeld(node.id))
+    .filter((node) => node.visible && isPendingLayout(node) && canChooseLayout(node))
     .map((node) => {
       const live = nodeById(node.id)?.position() ?? node;
       return {
@@ -977,7 +981,7 @@ const pendingLayouts = computed(() => {
 /** Chọn xong: frame đó đổi sang đúng cỡ và vỏ máy, giữ nguyên tâm. */
 async function applyLayout(id: string, device: DeviceId | null) {
   const node = board.nodes.value.get(id);
-  if (!node || isHeld(id) || !guard.ensureCanEdit()) return;
+  if (!node || !canChooseLayout(node) || !guard.ensureCanEdit()) return;
   selection.select([id]);
   const preset = DEVICES.find((item) => item.id === device);
   if (!preset) {
@@ -997,11 +1001,11 @@ async function applyLayout(id: string, device: DeviceId | null) {
   const { dx, dy } = newFramesShift([sized], others);
   const placed = { ...sized, x: sized.x + dx, y: sized.y + dy };
   const { x, y, width, height, rotation } = placed;
+  // Cỡ và kiểu đi chung một lệnh để Hoàn tác một lần là về đúng frame chờ chọn.
   await board.dispatch({
     type: "CommitTransform",
-    transforms: [{ id, x, y, width, height, rotation }],
+    transforms: [{ id, x, y, width, height, rotation, text: deviceText(preset.id) }],
   });
-  await board.dispatch({ type: "UpdateProps", id, patch: { text: placed.text } });
   await sendFrameBehind(placed, others);
   // Vỏ máy to hơn khung nhìn thì thu camera lại cho thấy trọn.
   const scale = viewport.scale.value;
@@ -1142,7 +1146,7 @@ async function removeSelected() {
 
 /**
  * Sao chép, xóa, đổi lớp áp dụng cho cả component, kể cả khi đang chọn riêng phần chữ, kèm những khối
- * nằm trong nó. Xóa hay chép Frame thì không kèm (giữ như trước), trừ khi đổi lớp.
+ * nằm trong nó. Xóa Frame thì không kèm (giữ như trước); chép Frame thì useClipboard tự kèm.
  */
 function selectWhole(withFrameContent = false) {
   const ids = withGroup(selection.ids.value);
