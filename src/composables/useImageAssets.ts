@@ -1,5 +1,5 @@
-import { inject, provide, shallowReactive, type InjectionKey } from "vue";
-import type { BackendAdapter } from "../adapters/backendAdapter";
+import { inject, onScopeDispose, provide, shallowReactive, type InjectionKey } from "vue";
+import type { BackendAdapter, Unsubscribe } from "../adapters/backendAdapter";
 import { imageMimeOf } from "../lib/canvas/imageFile";
 
 interface ImageAssets {
@@ -13,11 +13,39 @@ const IMAGE_ASSETS: InjectionKey<ImageAssets> = Symbol("image-assets");
 
 export function provideImageAssets(adapter: BackendAdapter, boardId: string): ImageAssets {
   const images = shallowReactive(new Map<string, HTMLImageElement | null>());
+  const inFlight = new Set<string>();
+  const retryQueued = new Set<string>();
+  let disposed = false;
+  let unsubscribeAssetReady: Unsubscribe | null = null;
+
+  const readySubscription = adapter.subscribeAssetReady
+    ? adapter
+        .subscribeAssetReady(boardId, (hash) => {
+          if (disposed || !hash) return;
+          for (const [assetRef, loaded] of images.entries()) {
+            if (loaded === null && assetRef.includes(hash)) {
+              void load(assetRef);
+            }
+          }
+        })
+        .then((unsub) => {
+          if (disposed) unsub();
+          else unsubscribeAssetReady = unsub;
+        })
+        .catch(() => {})
+    : Promise.resolve();
 
   async function load(assetRef: string) {
+    if (inFlight.has(assetRef)) {
+      retryQueued.add(assetRef);
+      return;
+    }
+    inFlight.add(assetRef);
     try {
+      await readySubscription;
+      if (disposed) return;
       const bytes = await adapter.readAsset(boardId, assetRef);
-      if (!bytes) return;
+      if (!bytes || disposed) return;
       const url = URL.createObjectURL(
         new Blob([new Uint8Array(bytes)], { type: imageMimeOf(assetRef) })
       );
@@ -25,11 +53,24 @@ export function provideImageAssets(adapter: BackendAdapter, boardId: string): Im
       image.src = url;
       await image.decode();
       URL.revokeObjectURL(url);
-      images.set(assetRef, image);
+      if (!disposed) {
+        images.set(assetRef, image);
+      }
     } catch (error) {
       console.warn("[image] không đọc được ảnh", assetRef, error);
+    } finally {
+      inFlight.delete(assetRef);
+      if (retryQueued.delete(assetRef) && !disposed && images.get(assetRef) === null) {
+        void load(assetRef);
+      }
     }
   }
+
+  onScopeDispose(() => {
+    disposed = true;
+    unsubscribeAssetReady?.();
+    unsubscribeAssetReady = null;
+  });
 
   const assets: ImageAssets = {
     get(assetRef) {
@@ -37,7 +78,7 @@ export function provideImageAssets(adapter: BackendAdapter, boardId: string): Im
       if (known !== undefined) return known;
       // Đánh dấu "đang nạp" ngoài lượt tính hiện tại để computed không tự sửa dữ liệu nó đọc.
       queueMicrotask(() => {
-        if (images.has(assetRef)) return;
+        if (disposed || images.has(assetRef)) return;
         images.set(assetRef, null);
         void load(assetRef);
       });

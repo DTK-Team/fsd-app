@@ -224,6 +224,78 @@ impl P2pRoomState {
             .ok_or_else(|| "P2P engine đang khởi tạo, vui lòng thử lại sau vài giây.".to_string())
     }
 
+    /// Yêu cầu tải blob ảnh từ các peer đang trong phòng (nếu chưa có trong FsStore local).
+    pub async fn ensure_board_asset(
+        &self,
+        board_id: &str,
+        hash: &str,
+        app: tauri::AppHandle,
+    ) {
+        let Some(core) = self.core.read().await.clone() else {
+            return;
+        };
+        let target = {
+            let guard = self.rooms_by_board.read().await;
+            guard.iter().find_map(|(primary_id, entry)| {
+                let matches = primary_id == board_id
+                    || entry
+                        .tabs
+                        .as_deref()
+                        .is_some_and(|tabs| tabs.iter().any(|t| t.id == board_id));
+                if !matches || entry.local_role == BoardAccessRole::Kicked {
+                    return None;
+                }
+                let mut peer_ids: Vec<String> = entry
+                    .connected_peers
+                    .iter()
+                    .chain(entry.peers.keys())
+                    .filter(|id| *id != "local" && *id != &entry.local_peer_id)
+                    .cloned()
+                    .collect();
+                peer_ids.sort();
+                peer_ids.dedup();
+                let mut board_ids = vec![primary_id.clone()];
+                if let Some(tabs) = &entry.tabs {
+                    for tab in tabs {
+                        if !board_ids.contains(&tab.id) {
+                            board_ids.push(tab.id.clone());
+                        }
+                    }
+                }
+                Some((entry.topic_hex.clone(), peer_ids, board_ids))
+            })
+        };
+        let Some((topic_hex, peer_ids, board_ids)) = target else {
+            return;
+        };
+        let Ok(topic_id) = FSDCore::parse_topic_id_hex(&topic_hex) else {
+            return;
+        };
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        match core
+            .ensure_asset_from_peer_ids(&topic_id, hash, &peer_ids, tx)
+            .await
+        {
+            Ok(true) => {
+                for bid in board_ids {
+                    let _ = app.emit(&format!("fsd://board/{bid}/asset-ready"), hash);
+                }
+            }
+            Ok(false) => {
+                tauri::async_runtime::spawn(async move {
+                    if let Some(CoreEvent::AssetReady { hash, .. }) = rx.recv().await {
+                        for bid in board_ids {
+                            let _ = app.emit(&format!("fsd://board/{bid}/asset-ready"), &hash);
+                        }
+                    }
+                });
+            }
+            Err(err) => {
+                fsd_core::utils::log_warn(&format!("[p2p] không tải được ảnh {hash}: {err}"));
+            }
+        }
+    }
+
     pub async fn remove_board_room(&self, board_id: &str) -> Option<P2pRoomEntry> {
         let (removed, still_referenced) = {
             let mut guard = self.rooms_by_board.write().await;
@@ -1547,6 +1619,33 @@ pub fn spawn_core_event_forwarder(
                         );
                     }
                 }
+                CoreEvent::AssetReady { topic_id, hash } => {
+                    let hex = FSDCore::topic_id_to_hex(topic_id);
+                    let board_ids: Vec<String> = {
+                        let guard = room_state.rooms_by_board.read().await;
+                        let mut ids = Vec::new();
+                        for (board_id, entry) in guard.iter() {
+                            if entry.topic_hex != hex || entry.local_role == BoardAccessRole::Kicked
+                            {
+                                continue;
+                            }
+                            if !ids.contains(board_id) {
+                                ids.push(board_id.clone());
+                            }
+                            if let Some(tabs) = &entry.tabs {
+                                for tab in tabs {
+                                    if !ids.contains(&tab.id) {
+                                        ids.push(tab.id.clone());
+                                    }
+                                }
+                            }
+                        }
+                        ids
+                    };
+                    for board_id in board_ids {
+                        let _ = app.emit(&format!("fsd://board/{board_id}/asset-ready"), hash);
+                    }
+                }
                 _ => {}
             }
         }
@@ -1557,7 +1656,7 @@ pub async fn broadcast_board_delta_and_ack(
     room_state: P2pRoomState,
     app_state: Option<AppState>,
     board_id: String,
-    delta: BoardDelta,
+    mut delta: BoardDelta,
 ) {
     let route = {
         let guard = room_state.rooms_by_board.read().await;
@@ -1580,6 +1679,15 @@ pub async fn broadcast_board_delta_and_ack(
     let Ok(topic_id) = FSDCore::parse_topic_id_hex(&topic_hex) else {
         return;
     };
+    // Đảm bảo mọi ảnh mới/sửa trong delta (kể cả ảnh chèn lúc offline trước khi core chạy)
+    // đều đã được nạp vào iroh-blobs và chuẩn hoá sang BLAKE3 trước khi gửi lên Loro phòng.
+    if let Some(state) = app_state.as_ref() {
+        let mut rewrites = ingest_nodes_assets(&core, state, &board_id, &mut delta.added).await;
+        rewrites.extend(ingest_nodes_assets(&core, state, &board_id, &mut delta.updated).await);
+        if !rewrites.is_empty() {
+            let _ = state.rewrite_node_asset_refs(&board_id, &rewrites).await;
+        }
+    }
     let added = delta
         .added
         .into_iter()
@@ -1684,6 +1792,92 @@ pub async fn broadcast_board_title(room_state: P2pRoomState, board_id: String, t
     }
 }
 
+/// Nạp các tệp ảnh được tham chiếu bởi `nodes` vào `iroh-blobs` (`FsStore`).
+/// Nếu `asset_ref` đang là tên tệp legacy (chưa phải mã BLAKE3), chuẩn hoá sang `assets/<blake3>.<ext>`,
+/// cache bản sao local và trả về danh sách `(node_id, canonical_ref)` đã đổi.
+async fn ingest_nodes_assets(
+    core: &FSDCore,
+    app_state: &AppState,
+    board_id: &str,
+    nodes: &mut [ShapeNode],
+) -> Vec<(String, String)> {
+    let assets_dir = app_state.boards_assets_dir(board_id);
+    let mut rewrites = Vec::new();
+
+    for node in nodes.iter_mut() {
+        let Some(asset_ref) = node.asset_ref.clone() else {
+            continue;
+        };
+        let Ok(name) = app_state.validate_board_asset_ref(board_id, &asset_ref) else {
+            continue;
+        };
+        let path = assets_dir.join(&name);
+        if !path.is_file() {
+            continue;
+        }
+        match core.add_asset_file(&path).await {
+            Ok(hash) => {
+                if FSDCore::extract_asset_blob_hash(&asset_ref).is_none() {
+                    let ext = Path::new(&name)
+                        .extension()
+                        .and_then(|e| e.to_str())
+                        .map(|e| e.to_ascii_lowercase())
+                        .filter(|e| !e.is_empty())
+                        .unwrap_or_else(|| "png".to_string());
+                    let canonical_ref = format!("assets/{hash}.{ext}");
+                    if let Ok(bytes) = fs::read(&path) {
+                        let _ = app_state.cache_board_asset(board_id, &canonical_ref, &bytes);
+                    }
+                    node.asset_ref = Some(canonical_ref.clone());
+                    rewrites.push((node.id.clone(), canonical_ref));
+                }
+            }
+            Err(err) => {
+                fsd_core::utils::log_warn(&format!(
+                    "[p2p] không nạp được ảnh {asset_ref} vào iroh-blobs ({board_id}): {err}"
+                ));
+            }
+        }
+    }
+
+    rewrites
+}
+
+/// Nạp toàn bộ ảnh có sẵn trong `boards/<board_id>/assets/` vào `iroh-blobs` (`FsStore`) trước khi seed phòng,
+/// đồng thời ghi ngược các `asset_ref` đã chuẩn hoá vào `AppState` để các delta về sau không bật ngược về tên legacy.
+async fn ingest_board_assets_for_seed(
+    core: &FSDCore,
+    app_state: &AppState,
+    board_id: &str,
+    nodes: &mut [ShapeNode],
+) -> Option<BoardDelta> {
+    let rewrites = ingest_nodes_assets(core, app_state, board_id, nodes).await;
+
+    // Nạp thêm các tệp ảnh còn lại trong thư mục `assets/` (ví dụ ảnh chỉ có trong snapshot lịch sử).
+    let assets_dir = app_state.boards_assets_dir(board_id);
+    if let Ok(entries) = fs::read_dir(&assets_dir) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_file() {
+                let _ = core.add_asset_file(&path).await;
+            }
+        }
+    }
+
+    if rewrites.is_empty() {
+        return None;
+    }
+    match app_state.rewrite_node_asset_refs(board_id, &rewrites).await {
+        Ok(delta) => delta,
+        Err(err) => {
+            fsd_core::utils::log_warn(&format!(
+                "[p2p] không ghi ngược được asset_ref đã chuẩn hoá vào AppState ({board_id}): {err}"
+            ));
+            None
+        }
+    }
+}
+
 #[tauri::command]
 pub async fn create_p2p_invite(
     app: tauri::AppHandle,
@@ -1745,34 +1939,40 @@ pub async fn create_p2p_invite(
         .as_ref()
         .and_then(|list| list.iter().find(|t| t.id == board_id))
         .map(|t| (t.title.clone(), t.order));
-    let seed_tabs: Vec<RoomTabState> = normalized_tabs
-        .as_ref()
-        .map(|list| {
-            list.iter()
-                .filter(|t| t.id != board_id)
-                .map(|t| {
-                    let tab_nodes = app_state
-                        .open_board_sync(&t.id)
-                        .map(|snap| {
-                            snap.nodes
-                                .into_iter()
-                                .filter_map(|n| serde_json::to_value(n).ok())
-                                .collect()
-                        })
-                        .unwrap_or_default();
-                    RoomTabState {
-                        id: t.id.clone(),
-                        title: t.title.clone(),
-                        order: t.order,
-                        nodes: tab_nodes,
+    let mut seed_tabs: Vec<RoomTabState> = Vec::new();
+    if let Some(list) = normalized_tabs.as_ref() {
+        for t in list.iter().filter(|t| t.id != board_id) {
+            let tab_nodes = match app_state.open_board_sync(&t.id) {
+                Ok(mut snap) => {
+                    if let Some(rewrite_delta) =
+                        ingest_board_assets_for_seed(&core, &app_state, &t.id, &mut snap.nodes)
+                            .await
+                    {
+                        let _ = app.emit(&format!("fsd://board/{}/delta", t.id), &rewrite_delta);
                     }
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+                    snap.nodes
+                        .into_iter()
+                        .filter_map(|n| serde_json::to_value(n).ok())
+                        .collect()
+                }
+                Err(_) => Vec::new(),
+            };
+            seed_tabs.push(RoomTabState {
+                id: t.id.clone(),
+                title: t.title.clone(),
+                order: t.order,
+                nodes: tab_nodes,
+            });
+        }
+    }
 
     let mut initial_title: Option<String> = None;
-    if let Ok(snapshot) = app_state.open_board_sync(&board_id) {
+    if let Ok(mut snapshot) = app_state.open_board_sync(&board_id) {
+        if let Some(rewrite_delta) =
+            ingest_board_assets_for_seed(&core, &app_state, &board_id, &mut snapshot.nodes).await
+        {
+            let _ = app.emit(&format!("fsd://board/{board_id}/delta"), &rewrite_delta);
+        }
         let seed_title = if is_placeholder_board_title(&board_id, &snapshot.meta.title) {
             ""
         } else {
@@ -2109,16 +2309,16 @@ pub async fn update_p2p_cursor(
     board_id: String,
     payload: CursorPublishPayload,
 ) -> Result<(), String> {
-    let Some(topic_hex) = room_state
-        .rooms_by_board
-        .read()
-        .await
-        .get(&board_id)
-        .filter(|e| e.local_role != BoardAccessRole::Kicked)
-        .map(|e| e.topic_hex.clone())
-    else {
+    let route = {
+        let guard = room_state.rooms_by_board.read().await;
+        resolve_delta_route(&guard, &board_id)
+    };
+    let Some((topic_hex, _)) = route else {
         return Ok(());
     };
+    if room_state.board_role(&board_id).await == BoardAccessRole::Kicked {
+        return Ok(());
+    }
     let core = room_state.require_core().await?;
     let topic_id = FSDCore::parse_topic_id_hex(&topic_hex).map_err(|e| e.to_string())?;
     let _ = &payload.peer_id;
@@ -2157,16 +2357,16 @@ pub async fn set_p2p_room_active(
             active_boards.remove(&board_id);
         }
     }
-    let Some(topic_hex) = room_state
-        .rooms_by_board
-        .read()
-        .await
-        .get(&board_id)
-        .filter(|e| e.local_role != BoardAccessRole::Kicked)
-        .map(|e| e.topic_hex.clone())
-    else {
+    let route = {
+        let guard = room_state.rooms_by_board.read().await;
+        resolve_delta_route(&guard, &board_id)
+    };
+    let Some((topic_hex, _)) = route else {
         return Ok(());
     };
+    if room_state.board_role(&board_id).await == BoardAccessRole::Kicked {
+        return Ok(());
+    }
     let Some(core) = room_state.core.read().await.clone() else {
         return Ok(());
     };
@@ -2941,6 +3141,7 @@ mod tests {
             is_ai: None,
             selected_ids: Vec::new(),
             peer_name: None,
+            seq: 0,
         };
         let regular_payload = build_cursor_ephemeral_payload(&regular, "An");
         assert_eq!(regular_payload["peerId"], "peer-123");
@@ -2955,6 +3156,7 @@ mod tests {
             is_ai: Some(true),
             selected_ids: Vec::new(),
             peer_name: Some("  Claude  ".to_string()),
+            seq: 0,
         };
         let ai_payload = build_cursor_ephemeral_payload(&ai, "An");
         assert_eq!(ai_payload["peerId"], "peer-123:ai");
@@ -2968,5 +3170,154 @@ mod tests {
         };
         let fallback_payload = build_cursor_ephemeral_payload(&fallback, "");
         assert_eq!(fallback_payload["peerName"], DEFAULT_AI_CURSOR_NAME);
+    }
+
+    #[tokio::test]
+    async fn read_board_asset_impl_blocks_kicked_peer_even_when_cached_locally() {
+        let dir = std::env::temp_dir().join(format!(
+            "fsd-p2p-kicked-asset-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let app_state = AppState::new(dir.clone());
+        let room_state = P2pRoomState::with_data_root(&dir);
+
+        let asset_ref = app_state
+            .add_board_asset("board-kicked", "png", b"\x89PNG\r\n\x1a\ncached")
+            .expect("write local asset");
+
+        room_state.rooms_by_board.write().await.insert(
+            "board-kicked".to_string(),
+            P2pRoomEntry {
+                topic_hex: "cc".repeat(32),
+                join_code: "code-kicked".to_string(),
+                local_role: BoardAccessRole::Kicked,
+                owner_peer_id: Some("peer-owner".to_string()),
+                local_peer_id: "peer-me".to_string(),
+                peers: HashMap::new(),
+                board_title: None,
+                use_remote_title: false,
+                tabs: None,
+                snapshots_migrated: false,
+                connected_peers: HashSet::new(),
+            },
+        );
+
+        let err = crate::read_board_asset_impl(
+            app_state,
+            Some(&room_state),
+            None,
+            "board-kicked".to_string(),
+            asset_ref,
+        )
+        .await;
+        assert!(err.is_err(), "kicked peer must not read locally cached board asset");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn ingest_board_assets_for_seed_loads_local_and_normalizes_legacy_refs() {
+        let dir = std::env::temp_dir().join(format!(
+            "fsd-p2p-ingest-seed-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let app_state = AppState::new(dir.clone());
+        let core = FSDCore::init(None, dir.join("p2p")).await.expect("init core");
+
+        let legacy_bytes = b"\x89PNG\r\n\x1a\nlegacy-fsd-image".to_vec();
+        let legacy_ref = app_state
+            .add_board_asset("board-seed", "png", &legacy_bytes)
+            .expect("save legacy asset");
+        assert!(
+            FSDCore::extract_asset_blob_hash(&legacy_ref).is_none(),
+            "legacy DefaultHasher ref should not be a 64-char BLAKE3 hash"
+        );
+
+        let mut nodes = vec![ShapeNode {
+            id: "img-1".to_string(),
+            kind: fsd_contract::ShapeKind::Image,
+            name: "Hero".to_string(),
+            x: 0.0,
+            y: 0.0,
+            width: 100.0,
+            height: 80.0,
+            rotation: 0.0,
+            z_index: 1,
+            locked: false,
+            visible: true,
+            group_id: None,
+            text: None,
+            asset_ref: Some(legacy_ref),
+            style: fsd_contract::ShapeStyle::default(),
+        }];
+
+        // Tạo sẵn board chứa node legacy trong AppState để kiểm tra rewrite ghi ngược vào AppState.
+        let _ = app_state
+            .dispatch_command_with_delta(
+                "board-seed",
+                fsd_contract::BoardCommand::CreateShapes {
+                    nodes: nodes.clone(),
+                },
+            )
+            .expect("create legacy image node in AppState");
+
+        let rewrite_delta =
+            ingest_board_assets_for_seed(&core, &app_state, "board-seed", &mut nodes)
+                .await
+                .expect("rewrite delta returned for legacy node");
+        assert_eq!(rewrite_delta.updated.len(), 1);
+
+        let normalized_ref = nodes[0].asset_ref.as_deref().expect("asset_ref kept");
+        let hash = FSDCore::extract_asset_blob_hash(normalized_ref)
+            .expect("legacy ref must be normalized to BLAKE3");
+        assert!(normalized_ref.ends_with(".png"));
+        assert_eq!(
+            rewrite_delta.updated[0].asset_ref.as_deref(),
+            Some(normalized_ref)
+        );
+        assert_eq!(
+            core.get_asset_bytes(&hash).await.expect("get blob"),
+            Some(legacy_bytes.clone())
+        );
+        assert_eq!(
+            app_state
+                .read_board_asset("board-seed", normalized_ref)
+                .expect("cached canonical local asset"),
+            legacy_bytes
+        );
+
+        // Di chuyển node sau khi seed: delta phát ra phải giữ nguyên mã BLAKE3 64 ký tự, không bật ngược về legacy_ref.
+        let (_, moved_delta) = app_state
+            .dispatch_command_with_delta(
+                "board-seed",
+                fsd_contract::BoardCommand::CommitTransform {
+                    transforms: vec![fsd_contract::ShapeTransform {
+                        id: "img-1".to_string(),
+                        x: 42.0,
+                        y: 64.0,
+                        width: 100.0,
+                        height: 80.0,
+                        rotation: 0.0,
+                    }],
+                },
+            )
+            .expect("commit transform after seed");
+        assert_eq!(moved_delta.updated.len(), 1);
+        assert_eq!(
+            moved_delta.updated[0].asset_ref.as_deref(),
+            Some(normalized_ref),
+            "subsequent CommitTransform must keep canonical BLAKE3 asset_ref in AppState"
+        );
+
+        core.shutdown().await;
+        let _ = fs::remove_dir_all(&dir);
     }
 }

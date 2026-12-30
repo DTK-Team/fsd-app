@@ -74,6 +74,7 @@ pub struct FSDCore {
     pub core_path: PathBuf,
 
     pub active_rooms: Arc<RwLock<HashMap<TopicId, RoomSession>>>,
+    cursor_seq: AtomicU64,
 }
 
 impl FSDCore {
@@ -119,6 +120,11 @@ impl FSDCore {
             .accept(BLOBS_ALPN, blobs.clone())
             .spawn();
 
+        let initial_cursor_seq = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+
         Result::Ok(FSDCore {
             endpoint,
             gossip,
@@ -127,6 +133,7 @@ impl FSDCore {
             blobs,
             core_path,
             active_rooms: Arc::new(RwLock::new(HashMap::new())),
+            cursor_seq: AtomicU64::new(initial_cursor_seq.wrapping_shl(16)),
         })
     }
 
@@ -908,6 +915,7 @@ impl FSDCore {
             session.sender.clone()
         };
 
+        let seq = self.cursor_seq.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let pkt = encode_cursor(&CursorUpdate {
             peer_id: self.endpoint.id().to_string(),
             x,
@@ -920,6 +928,7 @@ impl FSDCore {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty()),
             selected_ids,
+            seq,
         })?;
 
         sender.broadcast(pkt).await?;
@@ -1629,6 +1638,25 @@ impl FSDCore {
         Ok(false)
     }
 
+    /// Biến thể nhận danh sách `peer_id` dạng chuỗi để tầng Tauri không phải phụ thuộc trực tiếp `iroh::EndpointId`.
+    pub async fn ensure_asset_from_peer_ids(
+        &self,
+        topic_id: &TopicId,
+        hash_hex: &str,
+        peer_ids: &[String],
+        event_tx: mpsc::UnboundedSender<CoreEvent>,
+    ) -> anyhow::Result<bool> {
+        let peers: Vec<EndpointId> = peer_ids
+            .iter()
+            .filter_map(|id| EndpointId::from_str(id).ok())
+            .collect();
+        if peers.is_empty() {
+            let hash = HashFromBlobs::from_str(hash_hex).context("invalid asset hash")?;
+            return Ok(self.store.blobs().has(hash).await?);
+        }
+        self.ensure_asset(topic_id, hash_hex, peers, event_tx).await
+    }
+
     /// Hoàn tác 1 bước (Undo): chưa xóa ảnh ngay, đẩy hash vào pending_asset_gc
     pub async fn undo(&self, topic_id: &TopicId) -> anyhow::Result<bool> {
         let (sender, delta_bytes, did_undo, doc, snapshot_path, wal_frames, save_scheduled) = {
@@ -1781,6 +1809,20 @@ impl FSDCore {
         removed
     }
 
+    /// Chuẩn hoá `asset_hash` / `assetRef` (dạng `assets/<blake3>.<ext>` hoặc `<blake3>`) về chuỗi hex BLAKE3 64 ký tự.
+    pub fn extract_asset_blob_hash(raw: &str) -> Option<String> {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return None;
+        }
+        let name = trimmed.strip_prefix("assets/").unwrap_or(trimmed);
+        if name.contains(['/', '\\', '\0']) || name.contains("..") {
+            return None;
+        }
+        let stem = name.rsplit_once('.').map(|(s, _)| s).unwrap_or(name);
+        HashFromBlobs::from_str(stem).ok().map(|h| h.to_string())
+    }
+
     fn collect_all_asset_hashes_in_doc(doc: &LoroDoc) -> HashSet<String> {
         let mut hashes = HashSet::new();
 
@@ -1789,9 +1831,9 @@ impl FSDCore {
                 JsonValue::Object(map) => {
                     for key in ["asset_hash", "assetRef", "asset_ref"] {
                         if let Some(JsonValue::String(s)) = map.get(key)
-                            && !s.is_empty()
+                            && let Some(hash) = FSDCore::extract_asset_blob_hash(s)
                         {
-                            out.insert(s.clone());
+                            out.insert(hash);
                         }
                     }
                     for v in map.values() {
@@ -1807,7 +1849,7 @@ impl FSDCore {
             }
         }
 
-        for root_name in ["sheets", "nodes", "tabs"] {
+        for root_name in ["sheets", "nodes", "tabs", "components"] {
             if let Ok(json_val) = serde_json::to_value(doc.get_map(root_name).get_deep_value()) {
                 scan_json(&json_val, &mut hashes);
             }
@@ -1832,34 +1874,14 @@ impl FSDCore {
 
     fn collect_changed_asset_hashes(
         doc: &LoroDoc,
-        before_frontiers: &loro::Frontiers,
-        after_frontiers: &loro::Frontiers,
+        _before_frontiers: &loro::Frontiers,
+        _after_frontiers: &loro::Frontiers,
     ) -> Vec<String> {
-        let mut hashes = HashSet::new();
-
-        let Ok(diff_batch) = doc.diff(before_frontiers, after_frontiers) else {
-            return vec![];
-        };
-
-        // Thêm .iter() ở đây vì DiffBatch không implement trực tiếp IntoIterator
-        for (container_id, diff) in diff_batch.iter() {
-            if container_id.name().as_str() == "components"
-                && let loro::event::Diff::Map(map_diff) = diff
-            {
-                for val_opt in map_diff.updated.values() {
-                    if let Some(loro::ValueOrContainer::Value(LoroValue::Map(props))) = val_opt
-                        && let Some(LoroValue::String(h)) = props.get("asset_hash")
-                    {
-                        let s = h.as_str();
-                        if !s.is_empty() {
-                            hashes.insert(s.to_string());
-                        }
-                    }
-                }
-            }
-        }
-
-        hashes.into_iter().collect()
+        // Quét toàn bộ assetRef/asset_hash hiện có trong doc (nodes, sheets, tabs, components);
+        // `auto_fetch_hashes` tự bỏ qua mọi blob đã có sẵn trong FsStore local.
+        Self::collect_all_asset_hashes_in_doc(doc)
+            .into_iter()
+            .collect()
     }
 
     fn auto_fetch_hashes(
@@ -1943,6 +1965,7 @@ impl FSDCore {
             // Bỏ qua tick đầu tiên ngay lúc vừa subscribe để tránh spam trước khi NeighborUp
             sync_interval.tick().await;
             let mut known_neighbors: HashSet<EndpointId> = HashSet::new();
+            let mut last_cursor_seq: HashMap<String, u64> = HashMap::new();
             let mut reconnect_peers: HashSet<EndpointId> = bootstrap_peers
                 .into_iter()
                 .filter(|peer| *peer != my_endpoint_id)
@@ -2028,6 +2051,9 @@ impl FSDCore {
 
                     Ok(Event::NeighborDown(peer_id)) => {
                         known_neighbors.remove(&peer_id);
+                        let peer_key = peer_id.to_string();
+                        last_cursor_seq.remove(&peer_key);
+                        last_cursor_seq.remove(&format!("{peer_key}:ai"));
                         log_info(&format!(
                             "[P2P] NeighborDown peer={peer_id} topic={topic_id:?} (neighbors={})",
                             known_neighbors.len()
@@ -2388,6 +2414,19 @@ impl FSDCore {
 
                             Packet::Cursor(mut cursor) => {
                                 cursor.peer_id = msg.delivered_from.to_string();
+                                if cursor.seq > 0 {
+                                    let seq_key = if cursor.is_ai == Some(true) {
+                                        format!("{}:ai", cursor.peer_id)
+                                    } else {
+                                        cursor.peer_id.clone()
+                                    };
+                                    if let Some(&prev) = last_cursor_seq.get(&seq_key)
+                                        && cursor.seq <= prev
+                                    {
+                                        continue;
+                                    }
+                                    last_cursor_seq.insert(seq_key, cursor.seq);
+                                }
                                 let _ = event_tx.send(CoreEvent::CursorMoved { topic_id, cursor });
                             }
                         }
@@ -4853,5 +4892,27 @@ mod crdt_sync_tests {
         ro_core.shutdown().await;
         core2.shutdown().await;
         let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[test]
+    fn extract_asset_blob_hash_parses_asset_refs_and_rejects_invalid() {
+        let valid_hash = HashFromBlobs::new(b"hello-fsd-image").to_string();
+        assert_eq!(
+            FSDCore::extract_asset_blob_hash(&format!("assets/{valid_hash}.png")),
+            Some(valid_hash.clone())
+        );
+        assert_eq!(
+            FSDCore::extract_asset_blob_hash(&valid_hash),
+            Some(valid_hash)
+        );
+        assert_eq!(
+            FSDCore::extract_asset_blob_hash("assets/0123456789abcdef-42.png"),
+            None
+        );
+        assert_eq!(
+            FSDCore::extract_asset_blob_hash("assets/../manifest.json"),
+            None
+        );
+        assert_eq!(FSDCore::extract_asset_blob_hash(""), None);
     }
 }

@@ -126,15 +126,18 @@ let snapshotsBindToken = 0;
 let lastCursorSentAt = 0;
 let lastCursorSentX = -1;
 let lastCursorSentY = -1;
+let cursorSendInFlight = false;
+let cursorSendToken = 0;
+let hasPublishedSelection = false;
 let pendingCursorCoords: { x: number; y: number } | null = null;
 /** Vị trí chuột của mình trong vùng canvas lần gần nhất. */
 let lastPointer: { x: number; y: number } | null = null;
 let cursorTrailingTimer: ReturnType<typeof setTimeout> | null = null;
 let cachedViewportRect: DOMRect | null = null;
 let viewportResizeObserver: ResizeObserver | null = null;
-const CURSOR_THROTTLE_MS = 30;
+const CURSOR_THROTTLE_MS = 45;
 const CURSOR_EXPIRY_MS = 6000;
-const CURSOR_LERP_ALPHA = 0.38;
+const CURSOR_SMOOTH_SPEED = 18;
 const cursorExpiryTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
 interface CursorMotionState {
@@ -146,7 +149,9 @@ interface CursorMotionState {
 const cursorMotion = new Map<string, CursorMotionState>();
 const cursorElementRefs = new Map<string, HTMLDivElement>();
 const cursorProjections = ref<Record<string, ProjectedRemoteCursor>>({});
+const lastRulerPeerCoords = new Map<string, { x: number; y: number }>();
 let cursorRafId: number | null = null;
+let lastCursorFrameAt = 0;
 
 function getCurrentViewportTransform(): ViewportTransform {
   const stageApi = canvas.value;
@@ -191,7 +196,7 @@ function applyCursorProjection(peerId: string, motion: CursorMotionState): void 
     !prev ||
     prev.offscreen !== projected.offscreen ||
     prev.edge !== projected.edge ||
-    Math.abs(prev.angleDeg - projected.angleDeg) >= 1
+    (projected.offscreen && Math.abs(prev.angleDeg - projected.angleDeg) >= 2)
   ) {
     cursorProjections.value = { ...cursorProjections.value, [peerId]: projected };
   }
@@ -266,8 +271,11 @@ const peerHolds = computed(() =>
 
 /** Gửi lại lựa chọn dù chuột đứng yên, kẻo bên kia tưởng mình đã rời và nhả khoá. */
 function publishSelection(): void {
-  const at = lastPointer ?? { x: 0, y: 0 };
+  if (!lastPointer && selectedIds.value.length === 0 && !hasPublishedSelection) return;
+  const rect = getViewportRect();
+  const at = lastPointer ?? (rect ? { x: rect.width / 2, y: rect.height / 2 } : { x: 0, y: 0 });
   const { x, y } = screenToWorld(at, getCurrentViewportTransform());
+  hasPublishedSelection = selectedIds.value.length > 0;
   lastCursorSentX = Number.NaN;
   sendCursorPosition(x, y);
 }
@@ -306,8 +314,15 @@ watch(
   }
 );
 
-function stepCursorAnimation(): void {
+function stepCursorAnimation(now: number): void {
+  const dt =
+    lastCursorFrameAt > 0
+      ? Math.min(0.05, Math.max(0.001, (now - lastCursorFrameAt) / 1000))
+      : 1 / 60;
+  lastCursorFrameAt = now;
+  const alpha = 1 - Math.exp(-CURSOR_SMOOTH_SPEED * dt);
   let hasRemaining = false;
+  let rulerDirty = false;
   for (const [peerId, motion] of cursorMotion) {
     const dx = motion.targetX - motion.currentX;
     const dy = motion.targetY - motion.currentY;
@@ -315,22 +330,32 @@ function stepCursorAnimation(): void {
       motion.currentX = motion.targetX;
       motion.currentY = motion.targetY;
     } else {
-      motion.currentX += dx * CURSOR_LERP_ALPHA;
-      motion.currentY += dy * CURSOR_LERP_ALPHA;
+      motion.currentX += dx * alpha;
+      motion.currentY += dy * alpha;
       hasRemaining = true;
     }
     applyCursorProjection(peerId, motion);
+    const pt = screenPointOf(motion);
+    const rx = Math.round(pt.x);
+    const ry = Math.round(pt.y);
+    const prev = lastRulerPeerCoords.get(peerId);
+    if (!prev || prev.x !== rx || prev.y !== ry) {
+      lastRulerPeerCoords.set(peerId, { x: rx, y: ry });
+      rulerDirty = true;
+    }
   }
-  syncRulerPeers();
+  if (rulerDirty) syncRulerPeers();
   if (hasRemaining) {
     cursorRafId = requestAnimationFrame(stepCursorAnimation);
   } else {
     cursorRafId = null;
+    lastCursorFrameAt = 0;
   }
 }
 
 function ensureCursorAnimationLoop(): void {
   if (cursorRafId === null) {
+    lastCursorFrameAt = performance.now();
     cursorRafId = requestAnimationFrame(stepCursorAnimation);
   }
 }
@@ -359,11 +384,16 @@ function clearCursorExpiryTimers(): void {
     cursorTrailingTimer = null;
   }
   pendingCursorCoords = null;
+  cursorSendInFlight = false;
+  cursorSendToken += 1;
+  hasPublishedSelection = false;
   lastCursorSentX = -1;
   lastCursorSentY = -1;
   cursorMotion.clear();
+  lastRulerPeerCoords.clear();
   cursorProjections.value = {};
   stopCursorAnimationLoop();
+  lastCursorFrameAt = 0;
 }
 
 function removePeerCursor(peerId: string): void {
@@ -373,6 +403,7 @@ function removePeerCursor(peerId: string): void {
     cursorExpiryTimers.delete(peerId);
   }
   cursorMotion.delete(peerId);
+  lastRulerPeerCoords.delete(peerId);
   if (peerId in cursorProjections.value) {
     const nextProj = { ...cursorProjections.value };
     delete nextProj[peerId];
@@ -1025,12 +1056,19 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
 
 function sendCursorPosition(x: number, y: number): void {
   if (!roomIsShared.value || isKicked.value || !props.adapter.publishCursor) return;
+  // Single-flight coalescing: nếu lệnh trước đang bay qua IPC/mạng, chỉ giữ tọa độ mới nhất để gửi kế tiếp.
+  if (cursorSendInFlight) {
+    pendingCursorCoords = { x, y };
+    return;
+  }
   // Toạ độ bản vẽ: nhích chưa tới 1px trên màn hình thì không gửi lại.
   const step = 1 / (canvas.value?.view.scale ?? 1);
   if (Math.abs(x - lastCursorSentX) < step && Math.abs(y - lastCursorSentY) < step) return;
   lastCursorSentAt = performance.now();
   lastCursorSentX = x;
   lastCursorSentY = y;
+  cursorSendInFlight = true;
+  const token = ++cursorSendToken;
   const localPeer = roomPeers.value.find((p) => p.peerId === "local");
   const payload: EphemeralPayload & { sheetId?: string | null } = {
     peerId: "local",
@@ -1040,7 +1078,24 @@ function sendCursorPosition(x: number, y: number): void {
     draggingGhost: null,
     sheetId: activeSheetId.value,
   };
-  void props.adapter.publishCursor(activeBoardId.value, payload);
+  void Promise.resolve(props.adapter.publishCursor(activeBoardId.value, payload))
+    .catch(() => undefined)
+    .finally(() => {
+      if (token !== cursorSendToken) return;
+      cursorSendInFlight = false;
+      if (pendingCursorCoords && !cursorTrailingTimer) {
+        const wait = Math.max(0, CURSOR_THROTTLE_MS - (performance.now() - lastCursorSentAt));
+        cursorTrailingTimer = setTimeout(() => {
+          cursorTrailingTimer = null;
+          if (token !== cursorSendToken) return;
+          if (pendingCursorCoords) {
+            const next = pendingCursorCoords;
+            pendingCursorCoords = null;
+            sendCursorPosition(next.x, next.y);
+          }
+        }, wait);
+      }
+    });
 }
 
 function handlePointerMove(e: PointerEvent): void {

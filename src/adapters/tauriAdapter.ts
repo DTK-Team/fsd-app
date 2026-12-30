@@ -143,6 +143,13 @@ export class TauriAdapter implements BackendAdapter {
     return listenTauriEvent<FileDropEvent>("fsd://file-drop", listener);
   }
 
+  async subscribeAssetReady(
+    boardId: string,
+    listener: (hash: string) => void
+  ): Promise<Unsubscribe> {
+    return listenTauriEvent<string>(`fsd://board/${boardId}/asset-ready`, listener);
+  }
+
   async getLinkedFsdPath(boardId: string): Promise<string | null> {
     return getTauriInvoke()<string | null>("get_linked_fsd_path", { boardId });
   }
@@ -235,6 +242,7 @@ export class TauriAdapter implements BackendAdapter {
 
   async readAsset(boardId: string, assetRef: string): Promise<Uint8Array | null> {
     const buffer = await getTauriInvoke()<ArrayBuffer>("read_board_asset", { boardId, assetRef });
+    if (!buffer || buffer.byteLength === 0) return null;
     return new Uint8Array(buffer);
   }
 
