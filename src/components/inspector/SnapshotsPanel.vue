@@ -59,10 +59,8 @@ const props = withDefaults(
 const readOnlyNotice = computed(() => {
   if (props.readOnlyReason === "kicked") {
     return {
-      title: "Đã thu hồi quyền",
-      description: props.compact
-        ? "Không thể lưu mốc mới trong phòng này."
-        : "Không thể lưu hoặc khôi phục mốc.",
+      title: t("snap.kickedTitle"),
+      description: props.compact ? t("snap.kickedCompact") : t("snap.kickedFull"),
       icon: ShieldOff,
       cardClass:
         "border-[color-mix(in_srgb,var(--danger)_28%,transparent)] bg-[var(--danger-soft)]/80",
@@ -74,10 +72,8 @@ const readOnlyNotice = computed(() => {
   }
   if (props.readOnlyReason === "conflict") {
     return {
-      title: "Tạm khóa do xung đột",
-      description: props.compact
-        ? "Xử lý xong xung đột để lưu mốc."
-        : "Xử lý xong xung đột để lưu hoặc khôi phục mốc.",
+      title: t("snap.conflictTitle"),
+      description: props.compact ? t("snap.conflictCompact") : t("snap.conflictFull"),
       icon: GitMerge,
       cardClass:
         "border-[color-mix(in_srgb,var(--warning)_32%,transparent)] bg-[var(--warning-soft)]/80",
@@ -88,10 +84,8 @@ const readOnlyNotice = computed(() => {
     };
   }
   return {
-    title: "Chỉ xem",
-    description: props.compact
-      ? "Cần quyền chỉnh sửa để tạo mốc mới."
-      : "Cần quyền chỉnh sửa để lưu hoặc khôi phục mốc.",
+    title: t("snap.viewOnlyTitle"),
+    description: props.compact ? t("snap.viewOnlyCompact") : t("snap.viewOnlyFull"),
     icon: Eye,
     cardClass: "border-[var(--border-default)] bg-[var(--bg-surface)]/75",
     iconClass: "text-[var(--text-secondary)]",
@@ -396,7 +390,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
       <span class="flex-1">{{ error }}</span>
       <button
         type="button"
-        aria-label="Đóng thông báo lỗi"
+        :aria-label="t('snap.closeError')"
         class="cursor-pointer rounded p-0.5 hover:bg-black/10"
         @click="emit('clear-error')"
       >
@@ -478,13 +472,13 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
               >
                 <button
                   type="button"
-                  :aria-label="`Khôi phục ${snapshotDisplayTitle(item)}`"
+                  :aria-label="`${t('snap.restoreBtn')} ${snapshotDisplayTitle(item)}`"
                   :title="
                     !item.hasPayload
-                      ? 'Chưa có dữ liệu cục bộ cho mốc này'
+                      ? t('snap.noLocalData')
                       : !canEdit
-                        ? 'Bạn chỉ có quyền xem'
-                        : 'Khôi phục về mốc này'
+                        ? t('snap.viewOnlyTip')
+                        : t('snap.restoreTip')
                   "
                   class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                   :disabled="!canEdit || !item.hasPayload || isBusy"
@@ -495,8 +489,8 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
                 </button>
                 <button
                   type="button"
-                  aria-label="Xóa mốc"
-                  title="Xóa mốc"
+                  :aria-label="t('snap.deleteTip')"
+                  :title="t('snap.deleteTip')"
                   class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-[var(--text-secondary)]/75 transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-40"
                   :disabled="!canEdit || isBusy"
                   @click="requestDelete(item.id)"
@@ -513,9 +507,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
             >
               <p class="leading-snug text-[var(--warning-text)]">
                 {{
-                  isShared
-                    ? "Khôi phục sẽ ghi đè thay đổi hiện tại của phòng. Tiếp tục?"
-                    : "Tự lưu dự phòng trước khi khôi phục."
+                  isShared ? t("snap.restoreConfirmShared") : t("snap.restoreConfirmLocalCompact")
                 }}
               </p>
               <div class="mt-1.5 flex items-center justify-end gap-1">
@@ -524,7 +516,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
                   class="cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)]"
                   @click="confirmRestoreId = null"
                 >
-                  Hủy
+                  {{ t("snap.cancel") }}
                 </button>
                 <button
                   type="button"
@@ -533,7 +525,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
                   @click="confirmRestore(item.id)"
                 >
                   <Loader2 v-if="restoringId === item.id" class="h-2.5 w-2.5 animate-spin" />
-                  <span>Khôi phục</span>
+                  <span>{{ t("snap.restoreBtn") }}</span>
                 </button>
               </div>
             </div>
@@ -543,14 +535,16 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
               v-else-if="confirmDeleteId === item.id"
               class="mt-1.5 flex items-center justify-between gap-1.5 rounded bg-[var(--danger-soft)] px-2 py-1 text-[11px]"
             >
-              <span class="font-medium text-[var(--danger-text)]">Xóa mốc?</span>
+              <span class="font-medium text-[var(--danger-text)]">{{
+                t("snap.deleteConfirm")
+              }}</span>
               <div class="flex items-center gap-1">
                 <button
                   type="button"
                   class="cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)]"
                   @click="confirmDeleteId = null"
                 >
-                  Hủy
+                  {{ t("snap.cancel") }}
                 </button>
                 <button
                   type="button"
@@ -559,7 +553,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
                   @click="confirmDelete(item.id)"
                 >
                   <Loader2 v-if="deletingId === item.id" class="h-2.5 w-2.5 animate-spin" />
-                  <span>Xóa</span>
+                  <span>{{ t("snap.deleteBtn") }}</span>
                 </button>
               </div>
             </div>
@@ -573,7 +567,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
         class="mt-1 flex w-full cursor-pointer items-center justify-center gap-1 rounded-md py-1.5 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
         @click="emit('view-all')"
       >
-        <span>Xem tất cả {{ snapshots.length }} mốc</span>
+        <span>{{ t("snap.viewAllPrefix") }} {{ snapshots.length }} {{ t("snap.countUnit") }}</span>
         <ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
       </button>
     </div>
@@ -588,13 +582,13 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
     >
       <div class="mb-2.5 flex items-center justify-between gap-2">
         <p class="text-[11px] font-semibold tracking-wider text-[var(--text-secondary)] uppercase">
-          Lịch sử phiên bản
+          {{ t("snap.historyTitle") }}
         </p>
         <span
           v-if="snapshots.length > 0"
           class="shrink-0 text-[11px] text-[var(--text-secondary)] tabular-nums"
         >
-          {{ snapshots.length }} mốc
+          {{ snapshots.length }} {{ t("snap.countUnit") }}
         </span>
       </div>
 
@@ -633,8 +627,8 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
           <input
             v-model="labelInput"
             type="text"
-            placeholder="Đặt tên mốc (tùy chọn)"
-            aria-label="Tên bản snapshot"
+            :placeholder="t('snap.placeholderFull')"
+            :aria-label="t('snap.placeholderFull')"
             :aria-invalid="Boolean(validationError || isOverLimit)"
             class="min-w-0 flex-1 bg-transparent text-[12px] text-[var(--text-primary)] placeholder:text-[var(--text-secondary)]/70 outline-none"
             :disabled="isBusy"
@@ -646,7 +640,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
           >
             <Loader2 v-if="creating" class="h-3 w-3 animate-spin" aria-hidden="true" />
             <Plus v-else class="h-3 w-3 stroke-[2.2]" aria-hidden="true" />
-            <span>Lưu mốc</span>
+            <span>{{ t("snap.saveMilestone") }}</span>
           </button>
         </div>
 
@@ -680,7 +674,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
         v-if="snapshots.length > 0 && autoCount > 0"
         class="mt-1.5 flex items-center gap-4"
         role="tablist"
-        aria-label="Lọc loại snapshot"
+        :aria-label="t('snap.filterAria')"
       >
         <button
           v-for="tab in filterTabs"
@@ -722,7 +716,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
         <span class="flex-1">{{ error }}</span>
         <button
           type="button"
-          aria-label="Đóng thông báo lỗi"
+          :aria-label="t('snap.closeError')"
           class="cursor-pointer rounded p-0.5 hover:bg-black/10"
           @click="emit('clear-error')"
         >
@@ -750,14 +744,10 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
       >
         <Clock class="h-5 w-5 text-[var(--text-secondary)]/50" aria-hidden="true" />
         <p class="mt-2.5 text-[12.5px] font-medium text-[var(--text-primary)]">
-          {{ snapshots.length === 0 ? "Chưa có phiên bản nào" : "Không có mốc ở mục này" }}
+          {{ snapshots.length === 0 ? t("snap.emptyTitle") : t("snap.emptyFilterTitle") }}
         </p>
         <p class="mt-1 max-w-[210px] text-[11.5px] leading-relaxed text-[var(--text-secondary)]">
-          {{
-            snapshots.length === 0
-              ? "Nhấn Lưu mốc để đánh dấu phiên bản hiện tại."
-              : "Chuyển sang Tất cả để xem các mốc khác."
-          }}
+          {{ snapshots.length === 0 ? t("snap.emptyDesc") : t("snap.emptyFilterDesc") }}
         </p>
         <button
           v-if="snapshots.length > 0 && activeFilter !== 'all'"
@@ -765,7 +755,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
           class="mt-2.5 cursor-pointer text-[11.5px] font-medium text-[var(--accent-text)] hover:underline"
           @click="activeFilter = 'all'"
         >
-          Xem tất cả
+          {{ t("snap.viewAllShort") }}
         </button>
       </div>
 
@@ -819,7 +809,11 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
                       </span>
                       <span aria-hidden="true">·</span>
                       <span>
-                        {{ item.hasPayload ? `${item.nodeCount} khối` : "Không có dữ liệu" }}
+                        {{
+                          item.hasPayload
+                            ? `${item.nodeCount} ${t("snap.blocksUnit")}`
+                            : t("snap.noData")
+                        }}
                       </span>
                     </div>
                   </div>
@@ -830,13 +824,13 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
                   >
                     <button
                       type="button"
-                      :aria-label="`Khôi phục ${snapshotDisplayTitle(item)}`"
+                      :aria-label="`${t('snap.restoreBtn')} ${snapshotDisplayTitle(item)}`"
                       :title="
                         !item.hasPayload
-                          ? 'Chưa có dữ liệu cục bộ cho mốc này'
+                          ? t('snap.noLocalData')
                           : !canEdit
-                            ? 'Bạn chỉ có quyền xem'
-                            : 'Khôi phục về mốc này'
+                            ? t('snap.viewOnlyTip')
+                            : t('snap.restoreTip')
                       "
                       class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-[var(--text-secondary)] transition hover:bg-[var(--bg-canvas)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                       :disabled="!canEdit || !item.hasPayload || isBusy"
@@ -848,8 +842,8 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
 
                     <button
                       type="button"
-                      aria-label="Xóa mốc"
-                      title="Xóa mốc"
+                      :aria-label="t('snap.deleteTip')"
+                      :title="t('snap.deleteTip')"
                       class="inline-flex h-6 w-6 cursor-pointer items-center justify-center rounded text-[var(--text-secondary)]/75 transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger-text)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--danger)] disabled:cursor-not-allowed disabled:opacity-40"
                       :disabled="!canEdit || isBusy"
                       @click="requestDelete(item.id)"
@@ -866,9 +860,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
                 >
                   <p class="leading-snug text-[var(--warning-text)]">
                     {{
-                      isShared
-                        ? "Khôi phục sẽ ghi đè thay đổi hiện tại của phòng. Tiếp tục?"
-                        : "Tự động lưu mốc dự phòng trước khi khôi phục."
+                      isShared ? t("snap.restoreConfirmShared") : t("snap.restoreConfirmLocalFull")
                     }}
                   </p>
                   <div class="mt-1.5 flex items-center justify-end gap-1">
@@ -877,7 +869,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
                       class="cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)]"
                       @click="confirmRestoreId = null"
                     >
-                      Hủy
+                      {{ t("snap.cancel") }}
                     </button>
                     <button
                       type="button"
@@ -886,7 +878,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
                       @click="confirmRestore(item.id)"
                     >
                       <Loader2 v-if="restoringId === item.id" class="h-2.5 w-2.5 animate-spin" />
-                      <span>Khôi phục</span>
+                      <span>{{ t("snap.restoreBtn") }}</span>
                     </button>
                   </div>
                 </div>
@@ -896,14 +888,16 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
                   v-else-if="confirmDeleteId === item.id"
                   class="mt-1.5 flex items-center justify-between gap-1.5 rounded bg-[var(--danger-soft)] px-2 py-1 text-[11px]"
                 >
-                  <span class="font-medium text-[var(--danger-text)]">Xóa mốc này?</span>
+                  <span class="font-medium text-[var(--danger-text)]">{{
+                    t("snap.deleteConfirmFull")
+                  }}</span>
                   <div class="flex items-center gap-1">
                     <button
                       type="button"
                       class="cursor-pointer rounded px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--text-secondary)] hover:bg-black/5 hover:text-[var(--text-primary)]"
                       @click="confirmDeleteId = null"
                     >
-                      Hủy
+                      {{ t("snap.cancel") }}
                     </button>
                     <button
                       type="button"
@@ -912,7 +906,7 @@ function snapshotDotClass(snapshot: SnapshotSummary): string {
                       @click="confirmDelete(item.id)"
                     >
                       <Loader2 v-if="deletingId === item.id" class="h-2.5 w-2.5 animate-spin" />
-                      <span>Xóa</span>
+                      <span>{{ t("snap.deleteBtn") }}</span>
                     </button>
                   </div>
                 </div>

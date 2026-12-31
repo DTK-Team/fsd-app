@@ -2,7 +2,12 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { buildBlockNodes } from "../src/lib/canvas/blocks/build";
 import { unionBounds } from "../src/lib/canvas/frame";
-import { rotateParts, scaleParts } from "../src/lib/canvas/group";
+import {
+  resizeFontFactor,
+  rotateParts,
+  scalePartFontSizes,
+  scaleParts,
+} from "../src/lib/canvas/group";
 import { getBlock } from "../src/lib/canvas/library";
 
 test("đổi cỡ component: các phần co giãn theo khung, đường kẻ giữ độ mảnh", () => {
@@ -31,4 +36,28 @@ test("xoay nhiều khối quanh tâm chung giữ nguyên kích thước và cộ
     assert.equal(rotated[i].height, node.height);
     assert.equal(rotated[i].rotation, ((Math.round(node.rotation + 90) % 360) + 360) % 360);
   });
+});
+
+test("scalePartFontSizes phóng cỡ chữ/icon theo khung và giữ nguyên khi chỉ kéo ngang", () => {
+  const parts = buildBlockNodes(getBlock("card")!, { x: 0, y: 0 }, []);
+  const from = unionBounds(parts);
+
+  // Chỉ kéo ngang: giữ nguyên cỡ chữ
+  assert.equal(resizeFontFactor(2, 1), null);
+  const horizontalOnly = scalePartFontSizes(parts, from, { ...from, width: from.width * 2 });
+  assert.equal(horizontalOnly.size, 0);
+
+  // Kéo phóng to 2x cả 2 chiều: mọi phần chữ/nút đều tăng 2x cỡ chữ
+  const doubled = scalePartFontSizes(parts, from, {
+    ...from,
+    width: from.width * 2,
+    height: from.height * 2,
+  });
+  const textPart = parts.find((p) => p.kind === "text");
+  assert.ok(textPart);
+  assert.equal(doubled.get(textPart.id), textPart.style.fontSize * 2);
+  // Hình chữ nhật trơn không có chữ thì không phát sinh cập nhật fontSize
+  const plainRect = parts.find((p) => p.kind === "rect" && !p.text?.trim());
+  assert.ok(plainRect);
+  assert.equal(doubled.has(plainRect.id), false);
 });

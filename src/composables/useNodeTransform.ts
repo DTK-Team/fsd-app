@@ -12,9 +12,22 @@ import {
 import { groupCommands, withParent } from "../lib/canvas/membership";
 import { addsFrameOverlap, FRAME_OVERLAP_MESSAGE, freeShift } from "../lib/canvas/frameRules";
 import { nodeBounds, type BoxBounds } from "../lib/canvas/frame";
-import { rotateParts, scaleParts, withGroupMembers } from "../lib/canvas/group";
-import { MIN_NODE_SIZE } from "../lib/canvas/tokens";
+import {
+  canScaleNodeFont,
+  resizeFontFactor,
+  rotateParts,
+  scalePartFontSizes,
+  scaleParts,
+  withGroupMembers,
+} from "../lib/canvas/group";
+import { MAX_NODE_SIZE, MIN_NODE_SIZE } from "../lib/canvas/tokens";
 import { isConnector } from "../lib/canvas/connector";
+import {
+  isResponsiveTextNode,
+  measureAutoTextSize,
+  measureWrappedTextHeight,
+  scaleFontSize,
+} from "../lib/canvas/measureText";
 import type { Board } from "./useBoard";
 import type { Connectors } from "./useConnectors";
 import type { Selection } from "./useSelection";
@@ -45,7 +58,7 @@ const COMMIT_ERROR_MESSAGE = "Không thể lưu thay đổi. Vui lòng thử l�
 
 /** Khối vốn mảnh hơn mức tối thiểu (đường kẻ) giữ nguyên bề dày khi resize chiều còn lại. */
 const resized = (size: number, scale: number) =>
-  Math.max(Math.min(MIN_NODE_SIZE, size), size * scale);
+  Math.min(MAX_NODE_SIZE, Math.max(Math.min(MIN_NODE_SIZE, size), size * scale));
 
 /**
  * Kéo/resize chạy 60fps trên node Konva (Optimistic UI); chỉ gửi lệnh ở dragend/transformend,
@@ -279,12 +292,72 @@ export function useNodeTransform({
   }
 
   /** Resize không kéo khối con theo; gộp scale vào width/height rồi reset scale = 1. */
-  async function onTransformEnd(id: string) {
+  async function onTransformEnd(
+    id: string,
+    overrideBox?: { x: number; y: number; width: number; height: number }
+  ) {
     snapping.end();
+    const data = board.nodes.value.get(id);
+    const konvaNode = nodeById(id);
+    const isText = Boolean(data && isResponsiveTextNode(data));
+    const scaleX = konvaNode ? Math.abs(konvaNode.scaleX()) : 1;
+    const scaleY = konvaNode ? Math.abs(konvaNode.scaleY()) : 1;
+    // Kéo 4 góc (`keepRatio: true`) làm đổi `scaleY` -> phóng cỡ chữ; kéo 2 thanh dọc hai bên chỉ đổi `scaleX` -> chỉnh chiều ngang, giữ nguyên cỡ chữ.
+    const isCornerTextScale = isText && !overrideBox && Math.abs(scaleY - 1) > 0.005;
+    const isHorizontalTextResize =
+      isText && !overrideBox && !isCornerTextScale && Math.abs(scaleX - 1) > 0.005;
+    const singleFontFactor = !isText && !overrideBox ? resizeFontFactor(scaleX, scaleY) : null;
+    const singleCanScaleFont = Boolean(data && canScaleNodeFont(data));
+    const scaledTextFontSize =
+      data && isCornerTextScale
+        ? scaleFontSize(data.style.fontSize, scaleY)
+        : data && singleCanScaleFont && singleFontFactor !== null
+          ? (() => {
+              const next = scaleFontSize(data.style.fontSize, singleFontFactor);
+              return next !== data.style.fontSize ? next : null;
+            })()
+          : null;
+
     const resizedNode = collectTransforms([id], true);
+    if (data && resizedNode[0]) {
+      if (overrideBox) {
+        resizedNode[0] = {
+          ...resizedNode[0],
+          x: overrideBox.x,
+          y: overrideBox.y,
+          width: overrideBox.width,
+          height: overrideBox.height,
+        };
+      } else if (isCornerTextScale && scaledTextFontSize !== null) {
+        const nextStyle = { ...data.style, fontSize: scaledTextFontSize };
+        const prevNatural = measureAutoTextSize(data.text ?? "", data.style);
+        const wasWrapped = data.width < prevNatural.width - 4;
+        if (wasWrapped) {
+          const nextWidth = Math.max(MIN_NODE_SIZE, Math.round(resizedNode[0].width));
+          resizedNode[0] = {
+            ...resizedNode[0],
+            width: nextWidth,
+            height: measureWrappedTextHeight(data.text ?? "", nextWidth, nextStyle),
+          };
+        } else {
+          const fitted = measureAutoTextSize(data.text ?? "", nextStyle);
+          resizedNode[0] = {
+            ...resizedNode[0],
+            width: fitted.width,
+            height: fitted.height,
+          };
+        }
+      } else if (isHorizontalTextResize) {
+        const nextWidth = Math.max(MIN_NODE_SIZE, Math.round(resizedNode[0].width));
+        resizedNode[0] = {
+          ...resizedNode[0],
+          width: nextWidth,
+          height: measureWrappedTextHeight(data.text ?? "", nextWidth, data.style),
+        };
+      }
+    }
     if (rejectOverlap(resizedNode, [id])) return;
     // Trước khi đổi cỡ, ghi lại cha con đang suy từ vị trí: thu nhỏ Frame không làm rơi khối bên trong.
-    const data = board.nodes.value.get(id);
     const unit = data && unitOf(data, buildHierarchy(board.nodes.value.values()));
     const parents = storeParents(
       (unit ? [unit, ...unit.children] : []).flatMap((item) =>
@@ -293,13 +366,32 @@ export function useNodeTransform({
           : []
       )
     );
+    if (data && scaledTextFontSize !== null) {
+      board.patchNodes(new Map([[id, { style: { ...data.style, fontSize: scaledTextFontSize } }]]));
+    }
     const committing = commit([...resizedNode, ...connectors.followTransforms(resizedNode, null)]);
     // Kích thước mới đã lên màn hình ngay trong commit, nên bỏ scale luôn, không chờ backend.
     nodeById(id)?.scale({ x: 1, y: 1 });
     // Bị chặn hoặc lỗi: Transformer có thể đã đổi cả vị trí (kéo handle trái/trên) lẫn scale,
     // nên trả cả hai về dữ liệu thật.
-    if (await committing) await parents.save();
-    else {
+    if (await committing) {
+      if (data && scaledTextFontSize !== null) {
+        try {
+          await board.dispatch({
+            type: "UpdateProps",
+            id,
+            patch: { style: { fontSize: scaledTextFontSize } },
+          });
+        } catch {
+          board.patchNodes(new Map([[id, { style: data.style }]]));
+          notify(COMMIT_ERROR_MESSAGE);
+        }
+      }
+      await parents.save();
+    } else {
+      if (data && scaledTextFontSize !== null) {
+        board.patchNodes(new Map([[id, { style: data.style }]]));
+      }
       parents.undo();
       revert([id]);
     }
@@ -319,6 +411,7 @@ export function useNodeTransform({
     }
     const parts = ids.flatMap((id) => board.nodes.value.get(id) ?? []);
     const scaled = scaleParts(parts, from, to);
+    const fontUpdates = scalePartFontSizes(parts, from, to);
     if (rejectOverlap(scaled, ids)) return;
     const hierarchy = buildHierarchy(board.nodes.value.values());
     const units = new Set(parts.flatMap((node) => unitOf(node, hierarchy) ?? []));
@@ -331,12 +424,46 @@ export function useNodeTransform({
             : []
         )
     );
+    const prevStyles = new Map(
+      [...fontUpdates.keys()].flatMap((partId) => {
+        const cur = board.nodes.value.get(partId);
+        return cur ? [[partId, cur.style] as const] : [];
+      })
+    );
+    if (fontUpdates.size > 0) {
+      board.patchNodes(
+        new Map(
+          [...fontUpdates.entries()].flatMap(([partId, fontSize]) => {
+            const cur = prevStyles.get(partId);
+            return cur ? [[partId, { style: { ...cur, fontSize } }]] : [];
+          })
+        )
+      );
+    }
     // Dây bên trong component có thể nằm ở cả hai danh sách; bản tính theo khối mới được giữ.
     const transforms = new Map(
       [...scaled, ...connectors.followTransforms(scaled, null)].map((item) => [item.id, item])
     );
-    if (await commit([...transforms.values()])) await parents.save();
-    else {
+    if (await commit([...transforms.values()])) {
+      if (fontUpdates.size > 0) {
+        try {
+          for (const [partId, fontSize] of fontUpdates) {
+            await board.dispatch({
+              type: "UpdateProps",
+              id: partId,
+              patch: { style: { fontSize } },
+            });
+          }
+        } catch {
+          board.patchNodes(new Map([...prevStyles.entries()].map(([k, style]) => [k, { style }])));
+          notify(COMMIT_ERROR_MESSAGE);
+        }
+      }
+      await parents.save();
+    } else {
+      if (prevStyles.size > 0) {
+        board.patchNodes(new Map([...prevStyles.entries()].map(([k, style]) => [k, { style }])));
+      }
       parents.undo();
       revert(ids);
     }

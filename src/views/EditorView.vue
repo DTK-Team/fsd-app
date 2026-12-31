@@ -2036,10 +2036,14 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
             :layers="canvas.layers"
             :selected-ids="selectedIds"
             :can-edit="effectiveCanEdit"
+            :can-group="canvas.canGroup"
+            :can-ungroup="canvas.canUngroup"
             @select="canvas.selectLayer"
             @set-flags="canvas.setLayerFlags"
             @move="canvas.moveLayer"
             @rename="canvas.renameLayer"
+            @group="canvas.group"
+            @ungroup="canvas.ungroup"
           />
         </template>
         <template #snapshots-compact>

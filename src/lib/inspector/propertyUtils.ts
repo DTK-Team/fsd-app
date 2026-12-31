@@ -1,6 +1,7 @@
 import type { BoardCommand, ShapeKind, ShapeNode } from "@fsd/contract";
 
-export const MIN_SHAPE_DIMENSION = 8;
+export const MIN_SHAPE_DIMENSION = 1;
+export const MAX_SHAPE_DIMENSION = 10000;
 export const MAX_TEXT_LENGTH = 200;
 export const MAX_FRAME_NAME_LENGTH = 60;
 
@@ -47,8 +48,16 @@ export function validateCoordinate(raw: string): NumericValidationResult {
 
 export function validateDimension(raw: string): NumericValidationResult {
   const num = Number(raw.trim());
-  if (!raw.trim() || !Number.isFinite(num) || num < MIN_SHAPE_DIMENSION) {
-    return { ok: false, error: "Kích thước tối thiểu là 8 px." };
+  if (
+    !raw.trim() ||
+    !Number.isFinite(num) ||
+    num < MIN_SHAPE_DIMENSION ||
+    num > MAX_SHAPE_DIMENSION
+  ) {
+    return {
+      ok: false,
+      error: `Kích thước phải từ ${MIN_SHAPE_DIMENSION} đến ${MAX_SHAPE_DIMENSION} px.`,
+    };
   }
   return { ok: true, value: Math.round(num * 100) / 100 };
 }
@@ -100,12 +109,19 @@ export function computeConstrainedSize(
 ): { width: number; height: number } {
   const safeW = Math.max(MIN_SHAPE_DIMENSION, origWidth);
   const safeH = Math.max(MIN_SHAPE_DIMENSION, origHeight);
+  const clampedNext = Math.min(MAX_SHAPE_DIMENSION, Math.max(MIN_SHAPE_DIMENSION, nextValue));
   if (changed === "width") {
-    const scaledH = Math.round((nextValue * safeH) / safeW);
-    return { width: nextValue, height: Math.max(MIN_SHAPE_DIMENSION, scaledH) };
+    const scaledH = Math.round((clampedNext * safeH) / safeW);
+    return {
+      width: clampedNext,
+      height: Math.min(MAX_SHAPE_DIMENSION, Math.max(MIN_SHAPE_DIMENSION, scaledH)),
+    };
   }
-  const scaledW = Math.round((nextValue * safeW) / safeH);
-  return { width: Math.max(MIN_SHAPE_DIMENSION, scaledW), height: nextValue };
+  const scaledW = Math.round((clampedNext * safeW) / safeH);
+  return {
+    width: Math.min(MAX_SHAPE_DIMENSION, Math.max(MIN_SHAPE_DIMENSION, scaledW)),
+    height: clampedNext,
+  };
 }
 
 export type TransformField = "x" | "y" | "width" | "height" | "rotation";

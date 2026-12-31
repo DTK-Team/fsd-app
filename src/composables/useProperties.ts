@@ -1,5 +1,5 @@
 import { computed, onBeforeUnmount, onMounted, ref, shallowRef, watch, type Ref } from "vue";
-import type { ShapeNode, ShapeStylePatch } from "@fsd/contract";
+import type { ShapeNode, ShapeStylePatch, ShapeTransform } from "@fsd/contract";
 import type { BackendAdapter } from "../adapters/backendAdapter";
 import { useBoard, type Board } from "./useBoard";
 import { addsFrameOverlap, FRAME_OVERLAP_MESSAGE } from "../lib/canvas/frameRules";
@@ -11,6 +11,7 @@ import {
   type TransformField,
 } from "../lib/inspector/propertyUtils";
 import { notify } from "../lib/notify";
+import { fitTextSizePreservingWrap, isResponsiveTextNode } from "../lib/canvas/measureText";
 
 export function useProperties(
   adapter: BackendAdapter,
@@ -135,12 +136,42 @@ export function useProperties(
     const targets = selectedNodes.value.filter((node) => !node.locked);
     if (targets.length === 0) return;
     try {
+      const refitTransforms: ShapeTransform[] = [];
+      const typographyChanged =
+        stylePatch.fontSize !== undefined ||
+        stylePatch.fontFamily !== undefined ||
+        stylePatch.fontBold !== undefined ||
+        stylePatch.fontItalic !== undefined;
       for (const node of targets) {
         await board.dispatch({
           type: "UpdateProps",
           id: node.id,
           patch: { style: stylePatch },
         });
+        if (typographyChanged && isResponsiveTextNode(node)) {
+          const latest = board.nodes.value.get(node.id) ?? node;
+          const nextStyle = { ...latest.style, ...stylePatch };
+          const fitted = fitTextSizePreservingWrap(
+            latest.text ?? "",
+            node.text ?? "",
+            latest.width,
+            nextStyle,
+            node.style
+          );
+          if (latest.width !== fitted.width || latest.height !== fitted.height) {
+            refitTransforms.push({
+              id: latest.id,
+              x: latest.x,
+              y: latest.y,
+              width: fitted.width,
+              height: fitted.height,
+              rotation: latest.rotation,
+            });
+          }
+        }
+      }
+      if (refitTransforms.length > 0) {
+        await board.dispatch({ type: "CommitTransform", transforms: refitTransforms });
       }
     } catch (err: unknown) {
       console.error("[useProperties] UpdateProps(style) thất bại:", err);
@@ -161,12 +192,36 @@ export function useProperties(
       while (pendingTextPayload) {
         const current = pendingTextPayload;
         pendingTextPayload = null;
+        const refitTransforms: ShapeTransform[] = [];
         for (const id of current.ids) {
+          const prevNode = current.board.nodes.value.get(id);
           await current.board.dispatch({
             type: "UpdateProps",
             id,
             patch: { text: current.text },
           });
+          const latest = current.board.nodes.value.get(id);
+          if (latest && isResponsiveTextNode(latest)) {
+            const fitted = fitTextSizePreservingWrap(
+              current.text,
+              prevNode?.text ?? "",
+              latest.width,
+              latest.style
+            );
+            if (latest.width !== fitted.width || latest.height !== fitted.height) {
+              refitTransforms.push({
+                id: latest.id,
+                x: latest.x,
+                y: latest.y,
+                width: fitted.width,
+                height: fitted.height,
+                rotation: latest.rotation,
+              });
+            }
+          }
+        }
+        if (refitTransforms.length > 0) {
+          await current.board.dispatch({ type: "CommitTransform", transforms: refitTransforms });
         }
       }
     } catch (err: unknown) {

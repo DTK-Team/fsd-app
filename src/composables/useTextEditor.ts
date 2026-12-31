@@ -2,6 +2,11 @@ import { shallowRef, watch } from "vue";
 import type Konva from "konva";
 import type { ShapeNode } from "@fsd/contract";
 import { isConnector } from "../lib/canvas/connector";
+import {
+  fitTextSizePreservingWrap,
+  isResponsiveTextNode,
+  measureAutoTextSize,
+} from "../lib/canvas/measureText";
 import { canEditText, readField, resolveTextEdit, TEXT_FIELD_NAME } from "../lib/canvas/textEdit";
 import { NODE_COLORS } from "../lib/canvas/tokens";
 import { groupOf } from "../lib/canvas/membership";
@@ -130,12 +135,16 @@ export function useTextEditor(options: Options) {
     if (!field || !layout) return;
     const fieldIndex = Number(field.getAttr("fieldIndex") ?? 0);
     selection.select([node.id]);
+    const isUnwrappedText =
+      isResponsiveTextNode(node) &&
+      node.width >= measureAutoTextSize(node.text ?? "", node.style).width - 4;
     editing.value = {
       nodeId: node.id,
       fieldIndex,
       value: readField(node, fieldIndex),
       multiline: node.kind === "text",
-      autoWidth: isConnector(node) || (node.kind === "navbar" && layout.align === "left"),
+      autoWidth:
+        isUnwrappedText || isConnector(node) || (node.kind === "navbar" && layout.align === "left"),
       layout,
     };
   }
@@ -159,9 +168,33 @@ export function useTextEditor(options: Options) {
     }
     cancel();
     if (result.type === "save" && ensureCanEdit()) {
-      board
-        .dispatch({ type: "UpdateProps", id: node.id, patch: { text: result.text } })
-        .catch(() => notify(SAVE_ERROR_MESSAGE));
+      const saveText = async () => {
+        await board.dispatch({ type: "UpdateProps", id: node.id, patch: { text: result.text } });
+        if (!isResponsiveTextNode(node)) return;
+        const latest = board.nodes.value.get(node.id) ?? node;
+        const fitted = fitTextSizePreservingWrap(
+          result.text,
+          node.text ?? "",
+          latest.width,
+          latest.style
+        );
+        if (latest.width !== fitted.width || latest.height !== fitted.height) {
+          await board.dispatch({
+            type: "CommitTransform",
+            transforms: [
+              {
+                id: latest.id,
+                x: latest.x,
+                y: latest.y,
+                width: fitted.width,
+                height: fitted.height,
+                rotation: latest.rotation,
+              },
+            ],
+          });
+        }
+      };
+      void saveText().catch(() => notify(SAVE_ERROR_MESSAGE));
     }
     return true;
   }

@@ -12,6 +12,7 @@ import {
 import type { ShapeNode, ShapeStylePatch } from "@fsd/contract";
 import type { ZOrderOp } from "../../lib/canvas/zorder";
 import {
+  MAX_SHAPE_DIMENSION,
   MIN_SHAPE_DIMENSION,
   readSharedValue,
   validateAngle,
@@ -124,7 +125,7 @@ function applyDelta(key: TransformField, delta: number) {
   if (!Number.isFinite(current)) return;
   let next = current + delta;
   if (key === "width" || key === "height") {
-    next = Math.max(MIN_SHAPE_DIMENSION, next);
+    next = Math.min(MAX_SHAPE_DIMENSION, Math.max(MIN_SHAPE_DIMENSION, next));
   } else if (key === "rotation") {
     next = ((next % 360) + 360) % 360;
   }

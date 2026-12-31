@@ -31,7 +31,8 @@ export const ELLIPSE_RADIUS = 9999;
 /** Khối mảnh tới mức này là đường kẻ. */
 export const MAX_LINE_THICKNESS = 2;
 export const CONNECTOR_HANDLE_NAME = "connector-handle";
-export const MIN_NODE_SIZE = 8; // đề xuất
+export const MIN_NODE_SIZE = 1;
+export const MAX_NODE_SIZE = 10000;
 export const PASTE_OFFSET = 16; // đề xuất
 export const ROTATE_ENABLED = true;
 export const SELECTION_STROKE_WIDTH = 2;

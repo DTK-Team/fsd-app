@@ -13,12 +13,15 @@ import { isConnector } from "../../lib/canvas/connector";
 import type { HandleKey } from "../../composables/useConnectors";
 import type { Bounds } from "../../lib/canvas/frame";
 import { TEXT_FIELD_NAME } from "../../lib/canvas/textEdit";
+import { ICON_FONT_FAMILY } from "../../lib/canvas/blocks/icons";
+import { isResponsiveTextNode, measureWrappedTextHeight } from "../../lib/canvas/measureText";
 import { freedomOf } from "../../lib/canvas/membership";
 import { selectedGroups } from "../../lib/canvas/group";
 import {
   CANVAS_COLORS,
   CONNECTOR_HANDLE_NAME,
   MAX_LINE_THICKNESS,
+  MAX_NODE_SIZE,
   MIN_NODE_SIZE,
   ROTATE_ENABLED,
   SELECTION_STROKE_WIDTH,
@@ -47,7 +50,16 @@ const props = defineProps<{
   getScale: () => number;
 }>();
 const emit = defineEmits<{
-  (e: "transformend", id: string): void;
+  (
+    e: "transformend",
+    id: string,
+    overrideBox?: { x: number; y: number; width: number; height: number }
+  ): void;
+  (
+    e: "text-preview",
+    id: string,
+    box: { x: number; y: number; width: number; height: number }
+  ): void;
   (e: "group-resize", ids: string[], from: BoxBounds, to: BoxBounds): void;
   (e: "group-preview", ids: string[], from: BoxBounds, to: BoxBounds): void;
   (e: "group-rotate", ids: string[], center: { x: number; y: number }, deltaDeg: number): void;
@@ -185,6 +197,7 @@ type RotateGuide = {
 const ROTATE_GUIDE_EXTEND_PX = 36;
 const ROTATE_GUIDE_DASH_PX = 4;
 const rotatingGuide = ref<RotateGuide | null>(null);
+const liveTextBoxes = new Map<string, { x: number; y: number; width: number; height: number }>();
 
 function setRotateGuideFromBox(box: BoxBounds) {
   const extend = ROTATE_GUIDE_EXTEND_PX / props.getScale();
@@ -201,7 +214,33 @@ function onNodeTransform(id: string) {
   const tr = transformers.get(id)?.getNode();
   const node = props.resolveNode(id);
   const data = props.nodes.get(id);
-  if (!tr || !node || !data || tr.getActiveAnchor() !== "rotater") {
+  if (!tr || !node || !data) {
+    if (rotatingGuide.value) rotatingGuide.value = null;
+    return;
+  }
+  const anchor = tr.getActiveAnchor();
+  // Kéo thanh dọc trái/phải của khung chữ: cập nhật width + xuống dòng trực tiếp 60fps, không kéo méo chữ.
+  if (isResponsiveTextNode(data) && (anchor === "middle-left" || anchor === "middle-right")) {
+    if (rotatingGuide.value) rotatingGuide.value = null;
+    const prevWidth = liveTextBoxes.get(id)?.width ?? data.width;
+    const nextWidth = Math.min(
+      MAX_NODE_SIZE,
+      Math.max(MIN_NODE_SIZE, Math.round(prevWidth * Math.abs(node.scaleX())))
+    );
+    const nextHeight = measureWrappedTextHeight(data.text ?? "", nextWidth, data.style);
+    const liveBox = { x: node.x(), y: node.y(), width: nextWidth, height: nextHeight };
+    liveTextBoxes.set(id, liveBox);
+    node.scale({ x: 1, y: 1 });
+    const group = node as Konva.Group;
+    const box = group.findOne<Konva.Rect>("Rect");
+    const textField = group.findOne<Konva.Text>(`.${TEXT_FIELD_NAME}`);
+    box?.setAttrs({ width: nextWidth, height: nextHeight });
+    textField?.setAttrs({ width: nextWidth, height: nextHeight });
+    tr.forceUpdate();
+    emit("text-preview", id, liveBox);
+    return;
+  }
+  if (anchor !== "rotater") {
     if (rotatingGuide.value) rotatingGuide.value = null;
     return;
   }
@@ -224,7 +263,9 @@ function onNodeTransform(id: string) {
 
 function onNodeTransformEnd(id: string) {
   rotatingGuide.value = null;
-  emit("transformend", id);
+  const liveBox = liveTextBoxes.get(id);
+  liveTextBoxes.delete(id);
+  emit("transformend", id, liveBox);
 }
 
 function onGroupTransform({ key, ids, box }: ResizedGroup) {
@@ -384,6 +425,7 @@ watch(
   () => props.ids,
   () => {
     rotatingGuide.value = null;
+    liveTextBoxes.clear();
   }
 );
 watch([() => props.ids, () => props.nodes, () => props.canEdit], attach);
@@ -461,6 +503,26 @@ function styleRotateAnchor(anchor: Konva.Rect) {
   });
 }
 
+const TEXT_SIDE_PILL_WIDTH = 5;
+const TEXT_SIDE_PILL_HEIGHT = 16;
+
+function styleTextAnchor(anchor: Konva.Rect) {
+  if (anchor.hasName("rotater")) {
+    styleRotateAnchor(anchor);
+    return;
+  }
+  if (anchor.hasName("middle-left") || anchor.hasName("middle-right")) {
+    anchor.width(TEXT_SIDE_PILL_WIDTH);
+    anchor.height(TEXT_SIDE_PILL_HEIGHT);
+    anchor.offsetX(TEXT_SIDE_PILL_WIDTH / 2);
+    anchor.offsetY(TEXT_SIDE_PILL_HEIGHT / 2);
+    anchor.cornerRadius(TEXT_SIDE_PILL_WIDTH / 2);
+    anchor.fill("#FFFFFF");
+    anchor.stroke(CANVAS_COLORS.accent);
+    anchor.strokeWidth(1.25);
+  }
+}
+
 const config = computed(() => ({
   rotateEnabled: props.canEdit && ROTATE_ENABLED && !multiTransformGroup.value,
   rotateAnchorOffset: ROTATE_ANCHOR_OFFSET,
@@ -480,11 +542,15 @@ const config = computed(() => ({
     oldBox: { width: number; height: number },
     newBox: { width: number; height: number }
   ) {
-    const min = MIN_NODE_SIZE * props.getScale();
-    const tooSmall =
+    const scale = props.getScale();
+    const min = MIN_NODE_SIZE * scale;
+    const max = MAX_NODE_SIZE * scale;
+    const outOfRange =
       (newBox.width < min && newBox.width < oldBox.width) ||
-      (newBox.height < min && newBox.height < oldBox.height);
-    return tooSmall ? (oldBox as typeof newBox) : newBox;
+      (newBox.height < min && newBox.height < oldBox.height) ||
+      (newBox.width > max && newBox.width > oldBox.width) ||
+      (newBox.height > max && newBox.height > oldBox.height);
+    return outOfRange ? (oldBox as typeof newBox) : newBox;
   },
 }));
 
@@ -494,8 +560,7 @@ const multiTransformConfig = computed(() => {
     ...config.value,
     rotateEnabled: props.canEdit && ROTATE_ENABLED,
     resizeEnabled: props.canEdit,
-    borderStrokeWidth: 1,
-    borderDash: [4, 4],
+    borderEnabled: false,
   };
   return group ? withSnap(group.ids, base, () => multiTransformerRef.value?.getNode()) : base;
 });
@@ -537,6 +602,30 @@ function configFor(id: string) {
       ...config.value,
       boundBoxFunc: (oldBox: TransformBox, newBox: TransformBox) =>
         stopAtFrames(id, oldBox, boundBoxFunc(oldBox, newBox) as TransformBox),
+    };
+  }
+  // Khối chữ đơn lẻ (kiểu Canva): 4 góc phóng to/thu nhỏ cỡ chữ, 2 thanh dọc hai bên chỉnh chiều ngang không đổi cỡ chữ.
+  if (isResponsiveTextNode(node)) {
+    return {
+      ...withSnap([id], config.value, () => transformers.get(id)?.getNode()),
+      keepRatio: true,
+      anchorStyleFunc: styleTextAnchor,
+      enabledAnchors: [
+        "top-left",
+        "top-right",
+        "bottom-left",
+        "bottom-right",
+        "middle-left",
+        "middle-right",
+      ],
+    };
+  }
+  // Icon đơn lẻ giữ tỉ lệ khi kéo 4 góc để không bị méo khung.
+  if (node?.kind === "text" && node.style.fontFamily === ICON_FONT_FAMILY) {
+    return {
+      ...withSnap([id], config.value, () => transformers.get(id)?.getNode()),
+      keepRatio: true,
+      enabledAnchors: ["top-left", "top-right", "bottom-left", "bottom-right"],
     };
   }
   // Khối đã có ảnh giữ tỉ lệ: kéo lệch sẽ cắt mất một phần ảnh.

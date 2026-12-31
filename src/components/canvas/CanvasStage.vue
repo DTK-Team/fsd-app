@@ -68,8 +68,14 @@ import {
   type DeviceId,
 } from "../../lib/canvas/device";
 import { minimapVisible, quickBarVisible } from "../../composables/useCanvasPanels";
-import { rotateParts, scaleParts, withGroupMembers } from "../../lib/canvas/group";
+import {
+  rotateParts,
+  scalePartFontSizes,
+  scaleParts,
+  withGroupMembers,
+} from "../../lib/canvas/group";
 import { canEditText } from "../../lib/canvas/textEdit";
+import { isResponsiveTextNode, measureAutoTextSize } from "../../lib/canvas/measureText";
 import { getBlock } from "../../lib/canvas/library";
 import {
   buildDrawnNode,
@@ -272,7 +278,7 @@ const marqueeTool = useMarquee(getContentLayer, selection, withGroup, (box) => {
     sorted,
     { left: box.x, top: box.y, right: box.x + box.width, bottom: box.y + box.height },
     connectorBoundsOf(sorted)
-  ).filter(frameScope.isInScope);
+  ).filter((id) => frameScope.isInScope(id) && !board.nodes.value.get(id)?.locked);
 });
 const connectors = useConnectors({
   board,
@@ -357,11 +363,18 @@ const resizePreview = shallowRef(new Map<string, ShapeNode>());
 
 function onGroupPreview(ids: string[], from: BoxBounds, to: BoxBounds) {
   const parts = ids.flatMap((id) => board.nodes.value.get(id) ?? []);
+  const fontUpdates = scalePartFontSizes(parts, from, to);
   resizePreview.value = new Map(
-    scaleParts(parts, from, to).map((placement) => [
-      placement.id,
-      { ...board.nodes.value.get(placement.id)!, ...placement },
-    ])
+    scaleParts(parts, from, to).map((placement) => {
+      const base = board.nodes.value.get(placement.id)!;
+      const nextFontSize = fontUpdates.get(placement.id);
+      return [
+        placement.id,
+        nextFontSize !== undefined
+          ? { ...base, ...placement, style: { ...base.style, fontSize: nextFontSize } }
+          : { ...base, ...placement },
+      ];
+    })
   );
 }
 
@@ -383,6 +396,20 @@ function onGroupRotatePreview(ids: string[], center: { x: number; y: number }, d
 function onGroupRotate(ids: string[], center: { x: number; y: number }, deltaDeg: number) {
   resizePreview.value = new Map();
   void transform.onGroupRotate(ids, center, deltaDeg);
+}
+
+function onTextPreview(id: string, box: { x: number; y: number; width: number; height: number }) {
+  const existing = board.nodes.value.get(id);
+  if (!existing) return;
+  resizePreview.value = new Map([[id, { ...existing, ...box }]]);
+}
+
+function onTransformEnd(
+  id: string,
+  overrideBox?: { x: number; y: number; width: number; height: number }
+) {
+  if (resizePreview.value.has(id)) resizePreview.value = new Map();
+  void transform.onTransformEnd(id, overrideBox);
 }
 
 /** Dây nằm trong component đang đổi cỡ thì vẽ theo đầu dây mới. */
@@ -713,9 +740,16 @@ function onMouseDown(e: Konva.KonvaEventObject<MouseEvent>) {
     return;
   }
   if (nodeId) {
+    const isLocked = Boolean(board.nodes.value.get(nodeId)?.locked);
+    // Khối bị khóa không kéo di chuyển được: kéo chuột trên đó để quét chọn các khối con nằm trên nó.
+    if (isLocked && e.evt.button === 0) {
+      if (!additive && !selection.has(nodeId)) selection.select(withGroup([nodeId]));
+      marqueeTool.start(additive);
+      return;
+    }
     if (additive) toggleGroup(nodeId);
     else if (!selection.has(nodeId)) selection.select(withGroup([nodeId]));
-    else narrowOnClickId = nodeId;
+    else if (!isLocked) narrowOnClickId = nodeId;
     return;
   }
   if (!additive) selection.clear();
@@ -929,7 +963,11 @@ async function createBlockAt(blockId: string, point?: { x: number; y: number }) 
       ? pointInsideFrame(frame, blockSize(block))
       : viewCenterWorld();
   const nodes = connectOnCreate(
-    buildBlockNodes(block, target, board.nodes.value.values()),
+    buildBlockNodes(block, target, board.nodes.value.values()).map((node) => {
+      if (!isResponsiveTextNode(node)) return node;
+      const fitted = measureAutoTextSize(node.text ?? "Text", node.style);
+      return { ...node, width: fitted.width, height: fitted.height };
+    }),
     Boolean(point)
   );
   await insertNodes(nodes);
@@ -1042,8 +1080,12 @@ async function createDrawn(tool: DrawToolId, start: Point, end: Point | null) {
   const existing = [...board.nodes.value.values()];
   // Bấm (không kéo) bằng công cụ Khung: chưa có cỡ, đặt frame chờ chọn.
   if (tool === "frame" && !end) return createPendingFrame(start);
-  const drawn = buildDrawnNode(tool, start, end, existing);
-  if (!drawn) return;
+  const rawDrawn = buildDrawnNode(tool, start, end, existing);
+  if (!rawDrawn) return;
+  const drawn =
+    tool === "text" && !end
+      ? { ...rawDrawn, ...measureAutoTextSize(rawDrawn.text ?? "Text", rawDrawn.style) }
+      : rawDrawn;
   // Khung vẽ quanh khối có sẵn là để gom chúng lại, không che bằng bảng chọn.
   const asksLayout = tool === "frame" && findContainedNodes(drawn, existing).length === 0;
   const framed = asksLayout
@@ -1471,6 +1513,10 @@ defineExpose({
   setLayerFlags,
   moveLayer,
   renameLayer,
+  group: actions.group,
+  ungroup: actions.ungroup,
+  canGroup: grouping.canGroup,
+  canUngroup: grouping.canUngroup,
   zoomIn: viewport.zoomIn,
   zoomOut: viewport.zoomOut,
   zoomTo: viewport.zoomTo,
@@ -1564,7 +1610,8 @@ defineExpose({
         :marquee="marqueeTool.marquee.value"
         :resolve-node="nodeById"
         :get-scale="() => getStage()?.scaleX() ?? 1"
-        @transformend="transform.onTransformEnd"
+        @transformend="onTransformEnd"
+        @text-preview="onTextPreview"
         @group-resize="onGroupResize"
         @group-preview="onGroupPreview"
         @group-rotate="onGroupRotate"

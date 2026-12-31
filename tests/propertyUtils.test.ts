@@ -54,20 +54,21 @@ test("readSharedValue detects uniform vs mixed values across selected nodes", ()
   );
 });
 
-test("validateDimension enforces >= 8 px", () => {
+test("validateDimension enforces 1..10000 px", () => {
   assert.deepEqual(validateDimension("240"), { ok: true, value: 240 });
-  assert.deepEqual(validateDimension("8"), { ok: true, value: 8 });
-  assert.deepEqual(validateDimension("7"), {
-    ok: false,
-    error: "Kích thước tối thiểu là 8 px.",
-  });
+  assert.deepEqual(validateDimension("1"), { ok: true, value: 1 });
+  assert.deepEqual(validateDimension("10000"), { ok: true, value: 10000 });
   assert.deepEqual(validateDimension("0"), {
     ok: false,
-    error: "Kích thước tối thiểu là 8 px.",
+    error: "Kích thước phải từ 1 đến 10000 px.",
+  });
+  assert.deepEqual(validateDimension("10001"), {
+    ok: false,
+    error: "Kích thước phải từ 1 đến 10000 px.",
   });
   assert.deepEqual(validateDimension("abc"), {
     ok: false,
-    error: "Kích thước tối thiểu là 8 px.",
+    error: "Kích thước phải từ 1 đến 10000 px.",
   });
 });
 
@@ -119,10 +120,12 @@ test("validateAngle accepts finite degrees and rejects non-numeric strings", () 
   assert.equal(validateAngle("abc").ok, false);
 });
 
-test("computeConstrainedSize scales the opposite dimension proportionally with min 8px", () => {
+test("computeConstrainedSize scales the opposite dimension proportionally within 1..10000px", () => {
   assert.deepEqual(computeConstrainedSize(200, 100, "width", 400), { width: 400, height: 200 });
   assert.deepEqual(computeConstrainedSize(200, 100, "height", 50), { width: 100, height: 50 });
-  assert.deepEqual(computeConstrainedSize(200, 100, "width", 10), { width: 10, height: 8 });
+  assert.deepEqual(computeConstrainedSize(200, 100, "width", 10), { width: 10, height: 5 });
+  assert.deepEqual(computeConstrainedSize(200, 100, "width", 1), { width: 1, height: 1 });
+  assert.deepEqual(computeConstrainedSize(100, 200, "width", 8000), { width: 8000, height: 10000 });
 });
 
 test("buildTransformCommand supports rotation updates", () => {
