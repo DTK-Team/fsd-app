@@ -227,7 +227,7 @@ defineExpose({ focusSearch: openSearch });
           @click="emit('create-team')"
         >
           <Plus class="h-4 w-4" />
-          <span>{{ creatingBoard ? "Đang tạo..." : "Tạo board mới" }}</span>
+          <span>{{ creatingBoard ? t("home.creating") : t("home.createBoard") }}</span>
         </button>
       </div>
     </div>

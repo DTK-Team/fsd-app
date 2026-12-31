@@ -3,7 +3,7 @@ import { buildBlockNodes } from "./blocks/build";
 import { link, preset, type BlockPreset } from "./blocks/parts";
 import { geometryBetween, type Point } from "./connector";
 import { getBlock } from "./library";
-import { MIN_NODE_SIZE } from "./tokens";
+import { MAX_NODE_SIZE, MIN_NODE_SIZE } from "./tokens";
 
 export type ToolId = "select" | "hand" | "frame" | "rect" | "ellipse" | "line" | "arrow" | "text";
 export type DrawToolId = Exclude<ToolId, "select" | "hand">;
@@ -52,8 +52,8 @@ export function drawnBox(start: Point, end: Point) {
   return {
     x: Math.round(Math.min(start.x, end.x)),
     y: Math.round(Math.min(start.y, end.y)),
-    width: Math.max(MIN_NODE_SIZE, Math.round(Math.abs(end.x - start.x))),
-    height: Math.max(MIN_NODE_SIZE, Math.round(Math.abs(end.y - start.y))),
+    width: Math.min(MAX_NODE_SIZE, Math.max(MIN_NODE_SIZE, Math.round(Math.abs(end.x - start.x)))),
+    height: Math.min(MAX_NODE_SIZE, Math.max(MIN_NODE_SIZE, Math.round(Math.abs(end.y - start.y)))),
   };
 }
 

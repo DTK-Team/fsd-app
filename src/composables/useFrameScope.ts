@@ -25,14 +25,20 @@ export function useFrameScope(
     if (ids.length > 0) entered.value = frameHolding(ids, frameOf.value);
   });
 
-  /** Khối chưa bấm trúng được. */
+  const isLockedFrame = (frameId: string | undefined) =>
+    Boolean(frameId && nodes().get(frameId)?.locked);
+
+  /** Khối chưa bấm trúng được (frame đang bị khóa không niêm phong các khối con trên nó). */
   const isSealed = (id: string) => {
     const frame = frameOf.value.get(id);
-    return frame !== undefined && frame !== entered.value;
+    return frame !== undefined && frame !== entered.value && !isLockedFrame(frame);
   };
-  /** Thuộc phạm vi đang thao tác: trong frame đã vào, hoặc ngoài mọi frame. */
-  const isInScope = (id: string) =>
-    entered.value ? frameOf.value.get(id) === entered.value : !frameOf.value.has(id);
+  /** Thuộc phạm vi đang thao tác: trong frame đã vào, ngoài mọi frame, hoặc nằm trên frame đang bị khóa. */
+  const isInScope = (id: string) => {
+    if (entered.value) return frameOf.value.get(id) === entered.value;
+    const frame = frameOf.value.get(id);
+    return frame === undefined || isLockedFrame(frame);
+  };
 
   return { entered, occupied, isSealed, isInScope };
 }

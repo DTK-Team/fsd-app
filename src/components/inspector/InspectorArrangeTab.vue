@@ -12,6 +12,7 @@ import {
 import type { ShapeNode, ShapeStylePatch } from "@fsd/contract";
 import type { ZOrderOp } from "../../lib/canvas/zorder";
 import {
+  MAX_SHAPE_DIMENSION,
   MIN_SHAPE_DIMENSION,
   readSharedValue,
   validateAngle,
@@ -124,7 +125,7 @@ function applyDelta(key: TransformField, delta: number) {
   if (!Number.isFinite(current)) return;
   let next = current + delta;
   if (key === "width" || key === "height") {
-    next = Math.max(MIN_SHAPE_DIMENSION, next);
+    next = Math.min(MAX_SHAPE_DIMENSION, Math.max(MIN_SHAPE_DIMENSION, next));
   } else if (key === "rotation") {
     next = ((next % 360) + 360) % 360;
   }
@@ -168,42 +169,46 @@ function rotate90Clockwise() {
       <span class="block text-[11px] font-medium text-[var(--text-secondary)]">{{
         t("props.layerOrder")
       }}</span>
-      <div class="grid grid-cols-2 gap-1.5">
+      <div class="grid grid-cols-2 gap-2">
         <button
           type="button"
           :disabled="disabled"
-          class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
+          :title="t('props.toFront')"
+          class="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
           @click="emit('reorder', 'front')"
         >
-          <ArrowUpToLine class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          {{ t("props.toFront") }}
+          <ArrowUpToLine class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+          <span class="truncate">{{ t("props.toFront") }}</span>
         </button>
         <button
           type="button"
           :disabled="disabled"
-          class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
+          :title="t('props.toBack')"
+          class="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
           @click="emit('reorder', 'back')"
         >
-          <ArrowDownToLine class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          {{ t("props.toBack") }}
+          <ArrowDownToLine class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+          <span class="truncate">{{ t("props.toBack") }}</span>
         </button>
         <button
           type="button"
           :disabled="disabled"
-          class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
+          :title="t('props.bringForward')"
+          class="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
           @click="emit('reorder', 'forward')"
         >
-          <ArrowUp class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          {{ t("props.bringForward") }}
+          <ArrowUp class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+          <span class="truncate">{{ t("props.bringForward") }}</span>
         </button>
         <button
           type="button"
           :disabled="disabled"
-          class="inline-flex h-7 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2 text-[11px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
+          :title="t('props.sendBackward')"
+          class="inline-flex h-8 min-w-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 text-[11.5px] font-medium text-[var(--text-primary)] transition hover:border-[var(--border-strong)] hover:bg-[var(--bg-canvas)] disabled:cursor-not-allowed disabled:opacity-50"
           @click="emit('reorder', 'backward')"
         >
-          <ArrowDown class="h-3.5 w-3.5 text-[var(--text-secondary)]" />
-          {{ t("props.sendBackward") }}
+          <ArrowDown class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
+          <span class="truncate">{{ t("props.sendBackward") }}</span>
         </button>
       </div>
     </section>

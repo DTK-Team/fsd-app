@@ -1,8 +1,48 @@
 import type { ShapeNode, ShapeTransform } from "@fsd/contract";
 import { isConnector } from "./connector";
 import type { BoxBounds } from "./frame";
+import { scaleFontSize } from "./measureText";
 import { MAX_LINE_THICKNESS } from "./tokens";
 import { bodyOf, freedomOf, groupOf } from "./membership";
+
+/** Khối có chữ/icon thực sự cần phóng/thu `fontSize` khi đổi cỡ khung (bỏ qua dây nối và hình trơn). */
+export function canScaleNodeFont(node: ShapeNode): boolean {
+  if (isConnector(node)) return false;
+  if (node.kind === "rect") return Boolean(node.text?.trim());
+  return (
+    node.kind === "text" ||
+    node.kind === "button" ||
+    node.kind === "input" ||
+    node.kind === "navbar"
+  );
+}
+
+/** Tỉ lệ phóng cỡ chữ khi kéo giãn khung; kéo ngang đơn thuần (scaleY ≈ 1) giữ nguyên cỡ chữ. */
+export function resizeFontFactor(scaleX: number, scaleY: number): number | null {
+  if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) || scaleX <= 0 || scaleY <= 0) {
+    return null;
+  }
+  if (Math.abs(scaleY - 1) <= 0.005) return null;
+  return Math.abs(scaleX - 1) <= 0.005 ? scaleY : Math.min(scaleX, scaleY);
+}
+
+/** Tính cỡ chữ mới cho các phần có chữ/icon khi đổi cỡ component/nhóm từ `from` sang `to`. */
+export function scalePartFontSizes(
+  parts: readonly ShapeNode[],
+  from: BoxBounds,
+  to: BoxBounds
+): Map<string, number> {
+  const updates = new Map<string, number>();
+  if (from.width <= 0 || from.height <= 0) return updates;
+  const factor = resizeFontFactor(to.width / from.width, to.height / from.height);
+  if (factor === null || Math.abs(factor - 1) <= 0.005) return updates;
+  for (const node of parts) {
+    if (!canScaleNodeFont(node)) continue;
+    const next = scaleFontSize(node.style.fontSize, factor);
+    if (next !== node.style.fontSize) updates.set(node.id, next);
+  }
+  return updates;
+}
 
 /** Vị trí mới của các phần khi khung chung của component đổi từ `from` sang `to`. */
 export function scaleParts(

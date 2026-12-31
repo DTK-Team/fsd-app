@@ -6,7 +6,7 @@ import { NODE_COLORS } from "./tokens";
 export const DEFAULT_SIZE: Record<ShapeKind, { width: number; height: number }> = {
   frame: { width: 1440, height: 900 },
   rect: { width: 160, height: 100 },
-  text: { width: 200, height: 32 },
+  text: { width: 38, height: 16 },
   button: { width: 120, height: 40 },
   input: { width: 240, height: 40 },
   image: { width: 240, height: 160 },

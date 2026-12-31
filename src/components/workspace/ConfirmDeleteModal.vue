@@ -2,7 +2,10 @@
 import { computed, nextTick, ref, watch } from "vue";
 import { Loader2, Trash2, X } from "lucide-vue-next";
 import type { WorkspaceBoardItem } from "../../composables/useBoards";
+import { useLocale } from "../../composables/useLocale";
 import WorkspaceItemIcon from "./WorkspaceItemIcon.vue";
+
+const { t } = useLocale();
 
 const props = defineProps<{
   item: WorkspaceBoardItem | null;
@@ -23,7 +26,7 @@ const metaLine = computed(() => {
   if (!props.item) return "";
   const parts = [`${sheetCount.value} sheet`, isTeamSpace.value ? "Team Space" : "Local"];
   if (isTeamSpace.value && props.item.peersOnline > 0) {
-    parts.push(`${props.item.peersOnline} đang online`);
+    parts.push(`${props.item.peersOnline} ${t("deleteModal.onlineUnit")}`);
   }
   return parts.join(" · ");
 });
@@ -73,23 +76,19 @@ watch(
                   id="delete-board-title"
                   class="text-[15px] font-semibold leading-5 tracking-[-0.015em] text-[var(--text-primary)]"
                 >
-                  Xóa tệp vĩnh viễn?
+                  {{ t("deleteModal.title") }}
                 </h2>
                 <p
                   id="delete-board-desc"
                   class="mt-1 text-[13px] leading-[1.48] text-[var(--text-secondary)]"
                 >
-                  {{
-                    isTeamSpace
-                      ? "Tệp sẽ bị xóa khỏi máy và ngắt kết nối khỏi phòng P2P. Không thể hoàn tác."
-                      : "Toàn bộ nội dung và sheet trong tệp này sẽ bị xóa khỏi máy. Không thể hoàn tác."
-                  }}
+                  {{ isTeamSpace ? t("deleteModal.descTeam") : t("deleteModal.descLocal") }}
                 </p>
               </div>
 
               <button
                 type="button"
-                aria-label="Đóng"
+                :aria-label="t('export.close')"
                 :disabled="deleting"
                 class="-mr-1 -mt-1 inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-40"
                 @click="handleCancel"
@@ -133,7 +132,7 @@ watch(
               class="inline-flex h-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] font-medium text-[var(--text-primary)] transition hover:bg-[var(--bg-surface)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-50"
               @click="handleCancel"
             >
-              Hủy
+              {{ t("deleteModal.cancel") }}
             </button>
             <button
               type="button"
@@ -146,7 +145,7 @@ watch(
                 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none"
                 aria-hidden="true"
               />
-              <span>{{ deleting ? "Đang xóa…" : "Xóa tệp" }}</span>
+              <span>{{ deleting ? t("deleteModal.deleting") : t("deleteModal.confirm") }}</span>
             </button>
           </div>
         </div>

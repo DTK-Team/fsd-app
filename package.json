@@ -12,6 +12,12 @@
     "tauri": "tauri"
   },
   "dependencies": {
+    "@fontsource/be-vietnam-pro": "^6.0.2",
+    "@fontsource/jetbrains-mono": "^6.0.2",
+    "@fontsource/merriweather": "^6.0.2",
+    "@fontsource/patrick-hand": "^6.0.2",
+    "@fontsource/plus-jakarta-sans": "^6.0.2",
+    "@fontsource/roboto": "^6.0.1",
     "@fsd/contract": "file:./packages/contract",
     "@tauri-apps/plugin-notification": "^2.8.1",
     "@tauri-apps/plugin-updater": "^2.14.1",
