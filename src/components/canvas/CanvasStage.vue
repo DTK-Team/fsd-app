@@ -412,6 +412,10 @@ function onTransformEnd(
   void transform.onTransformEnd(id, overrideBox);
 }
 
+watch(selection.ids, () => {
+  if (resizePreview.value.size > 0) resizePreview.value = new Map();
+});
+
 /** Dây nằm trong component đang đổi cỡ thì vẽ theo đầu dây mới. */
 function geometryOf(id: string) {
   const preview = resizePreview.value.get(id);

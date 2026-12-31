@@ -425,7 +425,24 @@ watch(
   () => props.ids,
   () => {
     rotatingGuide.value = null;
-    liveTextBoxes.clear();
+    if (liveTextBoxes.size > 0) {
+      for (const id of liveTextBoxes.keys()) {
+        const node = props.resolveNode(id);
+        const data = props.nodes.get(id);
+        if (!node) continue;
+        node.scale({ x: 1, y: 1 });
+        if (data) {
+          node.position({ x: data.x, y: data.y });
+          const group = node as Konva.Group;
+          const box = group.findOne<Konva.Rect>("Rect");
+          const textField = group.findOne<Konva.Text>(`.${TEXT_FIELD_NAME}`);
+          box?.setAttrs({ width: data.width, height: data.height });
+          textField?.setAttrs({ width: data.width, height: data.height });
+        }
+        node.getLayer()?.batchDraw();
+      }
+      liveTextBoxes.clear();
+    }
   }
 );
 watch([() => props.ids, () => props.nodes, () => props.canEdit], attach);
