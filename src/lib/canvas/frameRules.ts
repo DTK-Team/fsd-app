@@ -1,12 +1,19 @@
 import type { ShapeNode, ShapeTransform } from "@fsd/contract";
 import { nodeBounds, type Bounds } from "./frame";
+import { groupOf } from "./membership";
 
-/* Quy tắc: hai Frame không đè lên nhau và không lồng vào nhau. Chạm mép thì được. */
+/*
+ * Quy tắc: hai Frame không đè lên nhau và không lồng vào nhau. Chạm mép thì được.
+ * Khung hệ thống (frame nằm trong một component) không theo quy tắc này.
+ */
 
 /** Khoảng hở chừa lại khi phải đẩy frame ra chỗ trống. */
 const FRAME_GAP = 24;
 
 export const FRAME_OVERLAP_MESSAGE = "Các frame không được chồng lên nhau.";
+
+export const isExclusiveFrame = (node: ShapeNode) =>
+  node.kind === "frame" && groupOf(node) === null;
 
 const overlaps = (a: Bounds, b: Bounds) =>
   a.left < b.right && b.left < a.right && a.top < b.bottom && b.top < a.bottom;
@@ -44,7 +51,7 @@ export function freeShift(moving: readonly Bounds[], fixed: readonly Bounds[]) {
 /** Quãng dời cho một cụm khối sắp được thêm vào board, để frame trong đó rơi vào chỗ trống. */
 export function newFramesShift(created: readonly ShapeNode[], existing: Iterable<ShapeNode>) {
   const boundsOfFrames = (nodes: readonly ShapeNode[]) =>
-    nodes.filter((node) => node.kind === "frame").map(nodeBounds);
+    nodes.filter(isExclusiveFrame).map(nodeBounds);
   return freeShift(boundsOfFrames(created), boundsOfFrames([...existing]));
 }
 
@@ -54,7 +61,7 @@ export function addsFrameOverlap(
   transforms: readonly ShapeTransform[]
 ): boolean {
   const next = new Map(transforms.map((item) => [item.id, item]));
-  const frames = [...nodes.values()].filter((node) => node.kind === "frame");
+  const frames = [...nodes.values()].filter(isExclusiveFrame);
   const after = (node: ShapeNode) => nodeBounds({ ...node, ...next.get(node.id) });
   return frames.some(
     (frame) =>

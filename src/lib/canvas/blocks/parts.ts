@@ -1,6 +1,7 @@
 import type { ShapeKind, ShapeStyle } from "@fsd/contract";
 import type { ConnectorCap, ConnectorRoute, Via } from "../connector";
-import { ELLIPSE_RADIUS, NODE_COLORS } from "../tokens";
+import type { PolygonKind } from "../shapes";
+import { NODE_COLORS } from "../tokens";
 import { ICON_FONT_FAMILY, ICONS, type IconName } from "./icons";
 
 /** Một khối v1 trong element ghép; toạ độ tính từ góc trên-trái của element. */
@@ -15,6 +16,8 @@ export interface BlockPart {
   style?: Partial<ShapeStyle>;
   /** Mẫu gồm nhiều component: các phần cùng `unit` dính liền, khác `unit` kéo riêng được. */
   unit?: string;
+  /** Phần của một tác nhân (actor). */
+  actor?: boolean;
   connector?: ConnectorPart;
 }
 
@@ -63,7 +66,11 @@ export const box = (
   width: number,
   height: number,
   style: Partial<ShapeStyle> = {}
-): BlockPart => ({ kind: "rect", x, y, width, height, style });
+): BlockPart => {
+  // Ô vuông bo tới nửa cạnh là hình tròn: dùng elip thật, kéo to vẫn tròn.
+  const isRound = width === height && (style.borderRadius ?? 0) * 2 >= width;
+  return { kind: isRound ? "ellipse" : "rect", x, y, width, height, style };
+};
 
 export const fill = (
   x: number,
@@ -74,11 +81,23 @@ export const fill = (
   borderRadius = 0
 ) => box(x, y, width, height, { fill: color, stroke: null, strokeWidth: 0, borderRadius });
 
-export const hline = (x: number, y: number, width: number, color: string = C.border) =>
+export const hline = (x: number, y: number, width: number, color: string = C.divider) =>
   fill(x, y, width, 1, color);
 
 export const circle = (x: number, y: number, size: number, style: Partial<ShapeStyle> = {}) =>
-  box(x, y, size, size, { borderRadius: size / 2, ...style });
+  shape("ellipse", x, y, size, size, style);
+
+/** Một hình cơ bản thật (elip, tam giác, thoi, lục giác, sao). */
+export function shape(
+  kind: "ellipse" | PolygonKind,
+  x: number,
+  y: number,
+  width: number,
+  height: number,
+  style: Partial<ShapeStyle> = {}
+): BlockPart {
+  return { kind, x, y, width, height, style };
+}
 
 /** Đoạn thẳng nối hai điểm, dựng bằng một khối mảnh xoay quanh góc trên-trái. */
 export function segment(
@@ -245,12 +264,7 @@ export const ellipse = (
   height: number,
   text: string,
   style: Partial<ShapeStyle> = {}
-) =>
-  outlineButton(x, y, width, height, text, {
-    borderRadius: ELLIPSE_RADIUS,
-    wordWrap: true,
-    ...style,
-  });
+): BlockPart => ({ ...shape("ellipse", x, y, width, height, style), text });
 
 export const picture = (x: number, y: number, width: number, height: number): BlockPart => ({
   kind: "image",

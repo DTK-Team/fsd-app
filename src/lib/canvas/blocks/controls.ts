@@ -154,7 +154,7 @@ export const CONTROL_BLOCKS = [
   preset("progress", "Thanh tiến độ", "Progress bar", [
     muted(0, 0, 150, "Tiến độ"),
     muted(180, 0, 60, "60%", { textAlign: "right" }),
-    fill(0, 22, 240, 8, C.border, 4),
+    fill(0, 22, 240, 8, C.divider, 4),
     fill(0, 22, 144, 8, C.primary, 4),
   ]),
   preset(
@@ -169,7 +169,7 @@ export const CONTROL_BLOCKS = [
     icon(172, 36, "calendar", 16),
   ]),
   preset("scrollbar", "Thanh cuộn", "Scrollbar", [
-    fill(0, 0, 10, 200, C.border, 5),
+    fill(0, 0, 10, 200, C.divider, 5),
     fill(0, 0, 10, 70, C.borderStrong, 5),
   ]),
 ];

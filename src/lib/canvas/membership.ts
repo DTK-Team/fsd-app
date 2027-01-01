@@ -11,6 +11,9 @@ import type { BoardCommand, ShapeNode } from "@fsd/contract";
  */
 const FORMAT = /^(.*?)(?:@(free|loose))?(?:@in:(.*))?$/s;
 
+/** Tiền tố groupId của tác nhân (actor), để khung hệ thống không tự nhận vào. */
+export const ACTOR_PREFIX = "actor-";
+
 export type Freedom = "free" | "loose";
 
 function parse({ groupId }: ShapeNode) {
@@ -30,6 +33,8 @@ export function groupOf(node: ShapeNode): string | null {
 
 /** Tên để nhận ra cả component: groupId của nhóm, hoặc id của khối đơn. */
 export const refOf = (node: ShapeNode) => groupOf(node) ?? node.id;
+
+export const isActor = (node: ShapeNode) => groupOf(node)?.startsWith(ACTOR_PREFIX) ?? false;
 
 /** Khối cha đã ghi; "" là ở ngoài cùng, undefined là chưa ghi. */
 export const parentRefOf = (node: ShapeNode): string | undefined => parse(node).parent;

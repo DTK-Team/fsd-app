@@ -9,6 +9,7 @@ import {
 } from "../connector";
 import { createNode } from "../defaults";
 import { makeId } from "../id";
+import { ACTOR_PREFIX } from "../membership";
 import { ICON_FONT_FAMILY } from "./icons";
 import type { BlockPart, BlockPreset, ConnectorPart } from "./parts";
 
@@ -53,10 +54,11 @@ export function buildBlockNodes(
   const x = Math.round(origin.x);
   const y = Math.round(origin.y);
   const units = new Map<string, { size: number; groupId: string }>();
-  for (const { unit = "", connector } of block.parts) {
+  for (const { unit = "", connector, actor } of block.parts) {
     if (connector) continue; // dây nối luôn là khối riêng
     const known = units.get(unit);
-    units.set(unit, { size: (known?.size ?? 0) + 1, groupId: known?.groupId ?? makeId() });
+    const groupId = known?.groupId ?? (actor ? ACTOR_PREFIX : "") + makeId();
+    units.set(unit, { size: (known?.size ?? 0) + 1, groupId });
   }
   const nodes = block.parts.map((part, index): ShapeNode => {
     const owner = part.connector ? undefined : units.get(part.unit ?? "");

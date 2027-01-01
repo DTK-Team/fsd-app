@@ -9,13 +9,9 @@ import Konva from "konva";
 import type { Context } from "konva/lib/Context";
 import type { Shape } from "konva/lib/Shape";
 import type { VueKonvaRef } from "vue-konva";
+import { isEllipseShape, isPolygonKind, outlinePoints } from "../../lib/canvas/shapes";
 import type { ShadowDirection, ShapeNode } from "@fsd/contract";
-import {
-  CANVAS_COLORS,
-  ELLIPSE_RADIUS,
-  MAX_LINE_THICKNESS,
-  NODE_COLORS,
-} from "../../lib/canvas/tokens";
+import { CANVAS_COLORS, MAX_LINE_THICKNESS, NODE_COLORS } from "../../lib/canvas/tokens";
 import { measureTextBounds } from "../../lib/canvas/measureText";
 import { parseNavbarText } from "../../lib/canvas/navbar";
 import { nodeText, TEXT_FIELD_NAME } from "../../lib/canvas/textEdit";
@@ -191,6 +187,7 @@ const groupConfig = computed(() => ({
 
 const isTextKind = computed(() => props.node.kind === "text");
 const isButton = computed(() => props.node.kind === "button");
+const isShape = computed(() => props.node.kind === "ellipse" || isPolygonKind(props.node.kind));
 const label = computed(() => nodeText(props.node));
 
 /** Thuộc tính chung của chữ sửa được: trình sửa chữ tìm Konva.Text theo tên và fieldIndex. */
@@ -257,6 +254,16 @@ const deviceParts = computed(() => {
   }));
 });
 
+/** Tam giác, thoi, lục giác, sao: tô, viền và vùng bấm đều theo các đỉnh. */
+function drawPolygon(ctx: Context, shape: Shape) {
+  const kind = props.node.kind;
+  if (!isPolygonKind(kind)) return;
+  ctx.beginPath();
+  for (const [x, y] of outlinePoints(kind, shape.width(), shape.height())) ctx.lineTo(x, y);
+  ctx.closePath();
+  ctx.fillStrokeShape(shape);
+}
+
 const boxConfig = computed(() => {
   const { width, height, style } = props.node;
   const useGradient = Boolean(style.gradientEnabled && style.fill);
@@ -279,13 +286,19 @@ const boxConfig = computed(() => {
           ? [10, 3, 2, 3]
           : undefined;
 
-  const isEllipse = style.borderRadius >= ELLIPSE_RADIUS;
+  const isEllipse = isEllipseShape(props.node);
   const isDashedLine = Boolean(dash) && Math.min(width, height) <= MAX_LINE_THICKNESS;
 
   return {
     width,
     height,
-    sceneFunc: isEllipse ? drawEllipse : isDashedLine ? drawDashedLine : undefined,
+    sceneFunc: isEllipse
+      ? drawEllipse
+      : isPolygonKind(props.node.kind)
+        ? drawPolygon
+        : isDashedLine
+          ? drawDashedLine
+          : undefined,
     // Màu nằm trong style của node (đã ghi lúc tạo). "transparent" giữ vùng bắt chuột cho khối text.
     fill: useGradient ? undefined : (style.fill ?? "transparent"),
     fillLinearGradientStartPoint: useGradient ? gradientPoints.start : undefined,
@@ -325,14 +338,21 @@ const typographyStyle = computed(() => {
   };
 });
 
+const ROOMY_LINE_HEIGHT = 1.25;
+
 const textConfig = computed(() => {
   const { width, height, style } = props.node;
-  const centered = isButton.value;
+  const centered = isButton.value || isShape.value;
   const full = isTextKind.value || centered;
   const shouldWrap = style.wordWrap ?? isTextKind.value;
 
+  // Chữ nhiều dòng được giãn ra cho dễ đọc, chỉ khi khung đủ cao để không mất dòng nào.
+  const lines = label.value.split("\n").length;
+  const roomy = lines > 1 && height >= lines * (style.fontSize ?? 14) * ROOMY_LINE_HEIGHT;
+
   return {
     ...textField(0),
+    lineHeight: roomy ? ROOMY_LINE_HEIGHT : 1,
     text: label.value,
     x: full ? 0 : TEXT_PADDING,
     width: full ? width : Math.max(0, width - TEXT_PADDING * 2),
@@ -352,7 +372,8 @@ const textConfig = computed(() => {
 });
 // Khối chữ/nút/ô nhập luôn có Konva.Text, kể cả khi rỗng, để double-click gõ lại được.
 const hasTextField = computed(
-  () => Boolean(label.value) || ["text", "button", "input"].includes(props.node.kind)
+  () =>
+    Boolean(label.value) || isShape.value || ["text", "button", "input"].includes(props.node.kind)
 );
 
 // Đo kích thước thực tế của vùng chữ bằng helper dùng chung (có cache)

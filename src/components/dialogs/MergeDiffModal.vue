@@ -217,6 +217,12 @@ const ENUM_LABELS: Record<string, string> = {
   input: "Ô nhập liệu",
   image: "Hình ảnh",
   navbar: "Thanh điều hướng",
+  ellipse: "Hình elip",
+  triangle: "Tam giác",
+  diamond: "Hình thoi",
+  hexagon: "Lục giác",
+  star: "Ngôi sao",
+  note: "Ghi chú",
 };
 
 const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;

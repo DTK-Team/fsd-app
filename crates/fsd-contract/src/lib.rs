@@ -61,6 +61,12 @@ pub enum ShapeKind {
     Input,
     Image,
     Navbar,
+    Ellipse,
+    Triangle,
+    Diamond,
+    Hexagon,
+    Star,
+    Note,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import type { ScreenBox } from "../../composables/useSnapping";
 import { nodeBounds } from "../../lib/canvas/frame";
-import { clampResize } from "../../lib/canvas/frameRules";
+import { clampResize, isExclusiveFrame } from "../../lib/canvas/frameRules";
 import { unionBounds, type BoxBounds } from "../../lib/canvas/frame";
 import { computed, nextTick, ref, watch } from "vue";
 import type Konva from "konva";
@@ -26,6 +26,7 @@ import {
   ROTATE_ENABLED,
   SELECTION_STROKE_WIDTH,
 } from "../../lib/canvas/tokens";
+import { isEllipseShape } from "../../lib/canvas/shapes";
 
 const props = defineProps<{
   ids: string[];
@@ -595,7 +596,7 @@ function stopAtFrames(id: string, oldBox: TransformBox, newBox: TransformBox): T
     return { left: start.x, top: start.y, right: end.x, bottom: end.y };
   };
   const others = [...props.nodes.values()]
-    .filter((node) => node.kind === "frame" && node.id !== id)
+    .filter((node) => isExclusiveFrame(node) && node.id !== id)
     .map(nodeBounds);
   const to = boundsOf(newBox);
   const stopped = clampResize(boundsOf(oldBox), to, others);
@@ -613,7 +614,7 @@ function configFor(id: string) {
   if (isGrouped(id) && !isUnlocked) {
     return { ...config.value, resizeEnabled: false, rotateEnabled: false };
   }
-  if (node?.kind === "frame") {
+  if (node && isExclusiveFrame(node)) {
     const { boundBoxFunc } = config.value;
     return {
       ...config.value,
@@ -649,6 +650,14 @@ function configFor(id: string) {
   if (node?.kind === "image" && node.assetRef) {
     return {
       ...config.value,
+      keepRatio: true,
+      enabledAnchors: ["top-left", "top-right", "bottom-left", "bottom-right"],
+    };
+  }
+  // Hình tròn giữ tỉ lệ khi đổi cỡ, để không thành hình elip.
+  if (node && isEllipseShape(node) && Math.abs(node.width - node.height) < 1) {
+    return {
+      ...withSnap([id], config.value, () => transformers.get(id)?.getNode()),
       keepRatio: true,
       enabledAnchors: ["top-left", "top-right", "bottom-left", "bottom-right"],
     };

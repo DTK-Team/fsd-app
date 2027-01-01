@@ -10,14 +10,18 @@ import {
   type Unit,
 } from "../lib/canvas/hierarchy";
 import { groupCommands, withParent } from "../lib/canvas/membership";
-import { addsFrameOverlap, FRAME_OVERLAP_MESSAGE, freeShift } from "../lib/canvas/frameRules";
+import {
+  addsFrameOverlap,
+  FRAME_OVERLAP_MESSAGE,
+  freeShift,
+  isExclusiveFrame,
+} from "../lib/canvas/frameRules";
 import { nodeBounds, type BoxBounds } from "../lib/canvas/frame";
 import {
   canScaleNodeFont,
   resizeFontFactor,
   rotateParts,
-  scalePartFontSizes,
-  scaleParts,
+  resizeParts,
   withGroupMembers,
 } from "../lib/canvas/group";
 import { MAX_NODE_SIZE, MIN_NODE_SIZE } from "../lib/canvas/tokens";
@@ -213,7 +217,7 @@ export function useNodeTransform({
     const moving = new Map(
       moved.filter((t) => nodes.get(t.id)?.locked === false).map((t) => [t.id, t])
     );
-    const frames = [...nodes.values()].filter((node) => node.kind === "frame");
+    const frames = [...nodes.values()].filter(isExclusiveFrame);
     return freeShift(
       frames
         .filter((node) => moving.has(node.id))
@@ -410,8 +414,7 @@ export function useNodeTransform({
       return;
     }
     const parts = ids.flatMap((id) => board.nodes.value.get(id) ?? []);
-    const scaled = scaleParts(parts, from, to);
-    const fontUpdates = scalePartFontSizes(parts, from, to);
+    const { transforms: scaled, fonts: fontUpdates } = resizeParts(parts, from, to);
     if (rejectOverlap(scaled, ids)) return;
     const hierarchy = buildHierarchy(board.nodes.value.values());
     const units = new Set(parts.flatMap((node) => unitOf(node, hierarchy) ?? []));

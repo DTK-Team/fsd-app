@@ -23,7 +23,7 @@ test("SHAPE_KINDS matches document.schema.json enum", () => {
   assert.deepEqual([...SHAPE_KINDS], docSchema.$defs.ShapeKind.enum);
 });
 
-test("TypeScript contract shapes cover 7 v1 blocks, BoardSnapshot, BoardCommand, BoardDelta, EphemeralPayload", () => {
+test("TypeScript contract shapes cover every shape kind, BoardSnapshot, BoardCommand, BoardDelta, EphemeralPayload", () => {
   const nodes: ShapeNode[] = SHAPE_KINDS.map((kind, i) => ({
     id: `node-${i}`,
     kind,
@@ -91,7 +91,7 @@ test("TypeScript contract shapes cover 7 v1 blocks, BoardSnapshot, BoardCommand,
     draggingGhost: [{ id: "node-0", x: 55, y: 65 }],
   };
 
-  assert.equal(snapshot.nodes.length, 7);
+  assert.equal(snapshot.nodes.length, SHAPE_KINDS.length);
   assert.equal(cmd.type, "CommitTransform");
   assert.equal(delta.added.length, 1);
   assert.equal(ephemeral.draggingGhost?.length, 1);

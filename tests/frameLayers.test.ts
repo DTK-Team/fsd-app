@@ -1,0 +1,64 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { buildBlockNodes } from "../src/lib/canvas/blocks/build";
+import { createNode } from "../src/lib/canvas/defaults";
+import { addsFrameOverlap } from "../src/lib/canvas/frameRules";
+import { resizeParts } from "../src/lib/canvas/group";
+import { buildHierarchy, unitOf } from "../src/lib/canvas/hierarchy";
+import { getBlock } from "../src/lib/canvas/library";
+import { computeReorder } from "../src/lib/canvas/zorder";
+
+const block = (id: string, x: number, y: number) => buildBlockNodes(getBlock(id)!, { x, y }, []);
+const map = <T extends { id: string }>(nodes: T[]) => new Map(nodes.map((n) => [n.id, n]));
+
+test("đẩy xuống dưới cùng: frame chứa khối vẫn nằm dưới khối đó", () => {
+  const at = (id: string, zIndex: number) => ({
+    ...createNode("rect", { x: 0, y: 0 }, []),
+    id,
+    zIndex,
+  });
+  const nodes = [at("other", 0), at("frame", 1), at("a", 2), at("b", 3)];
+  const changes = computeReorder(nodes, ["b"], "back", () => ["frame"]);
+  const z = new Map(nodes.map((n) => [n.id, n.zIndex]));
+  for (const change of changes) z.set(change.id, change.zIndex);
+  assert.deepEqual(
+    [...z].sort((a, b) => a[1] - b[1]).map(([id]) => id),
+    ["frame", "b", "other", "a"]
+  );
+});
+
+test("khung hệ thống được đè frame khác", () => {
+  const first = block("uc-boundary", 0, 0);
+  const second = block("uc-boundary", 1000, 0);
+  const frame = second.find((n) => n.kind === "frame")!;
+  const moved = { id: frame.id, x: 0, y: 0, width: 360, height: 400, rotation: 0 };
+  assert.equal(addsFrameOverlap(map([...first, ...second]), [moved]), false);
+});
+
+test("khung hệ thống không tự nhận tác nhân, vẫn nhận use case", () => {
+  const system = block("uc-boundary", 0, 0);
+  const actor = block("uc-actor", 40, 100).map((n) => ({ ...n, zIndex: n.zIndex + 10 }));
+  const useCase = block("uc-use-case", 160, 100).map((n) => ({ ...n, zIndex: n.zIndex + 20 }));
+  const hierarchy = buildHierarchy([...system, ...actor, ...useCase]);
+  assert.equal(unitOf(actor[0], hierarchy)!.parent, null);
+  assert.ok(unitOf(useCase[0], hierarchy)!.parent);
+});
+
+test("kéo to thẻ: chữ giữ cỡ và chiều cao, ảnh nhận phần dư", () => {
+  const card = block("card", 0, 0);
+  const right = Math.max(...card.map((n) => n.x + n.width));
+  const bottom = Math.max(...card.map((n) => n.y + n.height));
+  const from = { left: 0, top: 0, width: right, height: bottom };
+  const { transforms, fonts } = resizeParts(card, from, {
+    ...from,
+    width: right * 2,
+    height: bottom + 200,
+  });
+  const next = map(transforms);
+  assert.equal(fonts.size, 0);
+  for (const node of card) {
+    const after = next.get(node.id)!;
+    if (node.kind === "text") assert.equal(after.height, node.height);
+    if (node.kind === "image") assert.equal(after.height, node.height + 200);
+  }
+});

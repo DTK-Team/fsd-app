@@ -4,7 +4,7 @@ import { SHAPE_KINDS, type BoardDelta, type ShapeNode } from "@fsd/contract";
 import { MockAdapter } from "../src/adapters/mockAdapter";
 import { createNode } from "../src/lib/canvas/defaults";
 
-test("MockAdapter supports all 7 v1 shapes and emits BoardDelta on Create/Transform/Update/Delete", async () => {
+test("MockAdapter supports every shape kind and emits BoardDelta on Create/Transform/Update/Delete", async () => {
   const adapter = new MockAdapter();
   const boards = await adapter.listBoards();
   assert.ok(boards.length >= 1);
@@ -21,7 +21,7 @@ test("MockAdapter supports all 7 v1 shapes and emits BoardDelta on Create/Transf
   }
 
   let snap = await adapter.openBoard(boardId);
-  assert.equal(snap.nodes.length, 7);
+  assert.equal(snap.nodes.length, SHAPE_KINDS.length);
   assert.deepEqual(
     snap.nodes.map((n) => n.kind),
     [...SHAPE_KINDS]
@@ -72,7 +72,7 @@ test("MockAdapter supports all 7 v1 shapes and emits BoardDelta on Create/Transf
   // DeleteShapes (TC-07)
   await adapter.dispatchCommand(boardId, { type: "DeleteShapes", ids: [target.id] });
   snap = await adapter.openBoard(boardId);
-  assert.equal(snap.nodes.length, 6);
+  assert.equal(snap.nodes.length, SHAPE_KINDS.length - 1);
   assert.equal(
     snap.nodes.some((n) => n.id === target.id),
     false

@@ -15,8 +15,13 @@ const blocks = [
 ];
 const idsOf = (items: { id: string }[]) => items.map((item) => item.id);
 
-test("every v1 shape kind stays available as a single block", () => {
-  for (const kind of SHAPE_KINDS) assert.equal(getBlock(kind)?.parts.length, 1);
+test("every shape kind can be placed from the library", () => {
+  for (const kind of SHAPE_KINDS) {
+    assert.ok(
+      blocks.some((block) => block.parts.some((part) => part.kind === kind)),
+      kind
+    );
+  }
 });
 
 test("block ids are unique and every category has blocks", () => {

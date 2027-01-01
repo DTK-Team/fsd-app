@@ -1,7 +1,7 @@
 import { refOf } from "./membership";
 import type { ShapeNode } from "@fsd/contract";
 import { nodeBounds, type Bounds } from "./frame";
-import { ELLIPSE_RADIUS } from "./tokens";
+import { isEllipseShape } from "./shapes";
 
 /**
  * Dây nối. Contract v1 chưa có loại khối này nên dùng quy ước: node `rect` mảnh, `x, y` là đầu
@@ -162,7 +162,7 @@ function targetOf(parts: ShapeNode[] | undefined, shift?: Shift | null): Target 
     top: Math.min(...bounds.map((b) => b.top)) + dy,
     right: Math.max(...bounds.map((b) => b.right)) + dx,
     bottom: Math.max(...bounds.map((b) => b.bottom)) + dy,
-    ellipse: parts.length === 1 && parts[0].style.borderRadius >= ELLIPSE_RADIUS,
+    ellipse: parts.length === 1 && isEllipseShape(parts[0]),
   };
 }
 

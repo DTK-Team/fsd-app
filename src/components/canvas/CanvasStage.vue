@@ -68,12 +68,7 @@ import {
   type DeviceId,
 } from "../../lib/canvas/device";
 import { minimapVisible, quickBarVisible } from "../../composables/useCanvasPanels";
-import {
-  rotateParts,
-  scalePartFontSizes,
-  scaleParts,
-  withGroupMembers,
-} from "../../lib/canvas/group";
+import { rotateParts, resizeParts, withGroupMembers } from "../../lib/canvas/group";
 import { canEditText } from "../../lib/canvas/textEdit";
 import { isResponsiveTextNode, measureAutoTextSize } from "../../lib/canvas/measureText";
 import { getBlock } from "../../lib/canvas/library";
@@ -363,9 +358,9 @@ const resizePreview = shallowRef(new Map<string, ShapeNode>());
 
 function onGroupPreview(ids: string[], from: BoxBounds, to: BoxBounds) {
   const parts = ids.flatMap((id) => board.nodes.value.get(id) ?? []);
-  const fontUpdates = scalePartFontSizes(parts, from, to);
+  const { transforms: placements, fonts: fontUpdates } = resizeParts(parts, from, to);
   resizePreview.value = new Map(
-    scaleParts(parts, from, to).map((placement) => {
+    placements.map((placement) => {
       const base = board.nodes.value.get(placement.id)!;
       const nextFontSize = fontUpdates.get(placement.id);
       return [

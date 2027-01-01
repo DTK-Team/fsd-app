@@ -1,6 +1,7 @@
 import type { ShapeNode, ShapeTransform } from "@fsd/contract";
 import { isConnector } from "./connector";
 import type { BoxBounds } from "./frame";
+import { isFluid, layoutParts } from "./responsive";
 import { scaleFontSize } from "./measureText";
 import { MAX_LINE_THICKNESS } from "./tokens";
 import { bodyOf, freedomOf, groupOf } from "./membership";
@@ -85,6 +86,14 @@ export function scaleParts(
       rotation,
     };
   });
+}
+
+/** Đổi cỡ component: dàn lại nếu được, không thì co giãn đều cả hình lẫn cỡ chữ. */
+export function resizeParts(parts: readonly ShapeNode[], from: BoxBounds, to: BoxBounds) {
+  if (isFluid(parts)) {
+    return { transforms: layoutParts(parts, from, to), fonts: new Map<string, number>() };
+  }
+  return { transforms: scaleParts(parts, from, to), fonts: scalePartFontSizes(parts, from, to) };
 }
 
 /** Xoay tất cả các phần quanh tâm chung `center` thêm `deltaDeg` độ. */

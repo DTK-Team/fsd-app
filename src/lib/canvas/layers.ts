@@ -6,7 +6,7 @@ import { buildHierarchy, type Unit } from "./hierarchy";
 import { nodeBounds } from "./frame";
 import { freedomOf } from "./membership";
 import { canEditText } from "./textEdit";
-import { ELLIPSE_RADIUS } from "./tokens";
+import { isEllipseShape } from "./shapes";
 
 export type LayerIcon =
   "frame" | "group" | "text" | "image" | "ellipse" | "connector" | "icon" | "shape";
@@ -37,7 +37,7 @@ function iconOf(node: ShapeNode): LayerIcon {
   if (node.kind === "frame" || node.kind === "image") return node.kind;
   if (node.style.fontFamily === ICON_FONT_FAMILY) return "icon";
   if (node.kind === "text") return "text";
-  return node.style.borderRadius >= ELLIPSE_RADIUS ? "ellipse" : "shape";
+  return isEllipseShape(node) ? "ellipse" : "shape";
 }
 
 function labelOf(node: ShapeNode, prefix = ""): string {

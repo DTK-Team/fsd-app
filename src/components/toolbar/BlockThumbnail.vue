@@ -11,7 +11,8 @@ import {
   routePath,
 } from "../../lib/canvas/connector";
 import { DEFAULT_TEXT, KIND_STYLE } from "../../lib/canvas/defaults";
-import { ELLIPSE_RADIUS, MAX_LINE_THICKNESS, NODE_COLORS } from "../../lib/canvas/tokens";
+import { isEllipseShape, isPolygonKind, outlinePoints } from "../../lib/canvas/shapes";
+import { MAX_LINE_THICKNESS, NODE_COLORS } from "../../lib/canvas/tokens";
 
 const props = defineProps<{
   block: BlockPreset;
@@ -80,7 +81,7 @@ function textLines(part: BlockPart, style: ShapeStyle) {
 function cornerRadius(part: BlockPart, style: ShapeStyle) {
   const rx = part.width / 2;
   const ry = part.height / 2;
-  if (style.borderRadius >= ELLIPSE_RADIUS) return { rx, ry };
+  if (isEllipseShape({ kind: part.kind, style })) return { rx, ry };
   const radius = Math.min(style.borderRadius, rx, ry);
   return { rx: radius, ry: radius };
 }
@@ -124,6 +125,9 @@ const shapes = computed(() =>
         fill: themed(style.fill),
         stroke: style.strokeWidth > 0 ? themed(style.stroke) : "none",
         radius: cornerRadius(part, style),
+        polygon: isPolygonKind(part.kind)
+          ? outlinePoints(part.kind, part.width, part.height).join(" ")
+          : null,
         dash: style.strokeStyle === "dashed" ? "4 2" : undefined,
         // Đường nét đứt: chỉ vẽ một cạnh, hai cạnh chồng nhau sẽ thành nét liền.
         isDashedLine: style.strokeStyle === "dashed" && part.height <= MAX_LINE_THICKNESS,

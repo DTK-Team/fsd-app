@@ -13,6 +13,8 @@ import {
   parentRefOf,
   refOf,
   withGroup,
+  ACTOR_PREFIX,
+  isActor,
 } from "../lib/canvas/membership";
 import { makeId } from "../lib/canvas/id";
 import type { Board } from "./useBoard";
@@ -128,9 +130,13 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
     for (const node of source) {
       refs.set(node.id, makeId());
       const group = groupOf(node);
-      if (group && !refs.has(group)) refs.set(group, makeId());
+      if (group && !refs.has(group)) {
+        refs.set(group, (isActor(node) ? ACTOR_PREFIX : "") + makeId());
+      }
     }
     const existing = new Set([...board.nodes.value.values()].map(refOf));
+    const isSystemFrame = (ref: string) =>
+      [...board.nodes.value.values()].some((n) => n.kind === "frame" && groupOf(n) === ref);
     const frames = source.filter((node) => node.kind === "frame");
     const isInsideCopiedFrame = (node: ShapeNode) =>
       parentRefOf(node) === undefined &&
@@ -141,7 +147,8 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
       const ref = refs.get(group ?? node.id) ?? makeId();
       const parent = parentRefOf(node);
       // Khối ngoài cùng của phần được dán chuyển sang frame nhận; khối con của bản sao thì giữ nguyên.
-      if (into !== undefined && !(parent && refs.has(parent)) && !isInsideCopiedFrame(node)) {
+      const isMovedIn = into !== undefined && !(isActor(node) && isSystemFrame(into));
+      if (isMovedIn && !(parent && refs.has(parent)) && !isInsideCopiedFrame(node)) {
         return group ? withGroup(node, ref, into) : membershipOf(ref, into);
       }
       const isKept = parent !== undefined && (parent === "" || existing.has(parent));
