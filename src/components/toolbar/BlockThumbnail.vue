@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { columnKeys, entityMetrics, isEntity, readEntity } from "../../lib/canvas/entity";
 import { computed } from "vue";
 import type { ShapeKind, ShapeStyle } from "@fsd/contract";
 import { blockSize, buildBlockNodes } from "../../lib/canvas/blocks/build";
@@ -11,7 +12,8 @@ import {
   routePath,
 } from "../../lib/canvas/connector";
 import { DEFAULT_TEXT, KIND_STYLE } from "../../lib/canvas/defaults";
-import { ELLIPSE_RADIUS, MAX_LINE_THICKNESS, NODE_COLORS } from "../../lib/canvas/tokens";
+import { isEllipseShape, isPolygonKind, outlinePoints } from "../../lib/canvas/shapes";
+import { MAX_LINE_THICKNESS, NODE_COLORS } from "../../lib/canvas/tokens";
 
 const props = defineProps<{
   block: BlockPreset;
@@ -62,7 +64,22 @@ const viewBox = computed(() => {
   return `${left + (size.width - width) / 2} ${top + (size.height - height) / 2} ${width} ${height}`;
 });
 
+/** Thực thể: tên ở trên, dưới là từng dòng "khóa tên: kiểu". */
+function entityLines(part: BlockPart, style: ShapeStyle) {
+  const { name, columns } = readEntity(part.text);
+  const { header, row, padding } = entityMetrics(style.fontSize);
+  const title = { text: name, x: part.width / 2, y: header / 2, anchor: "middle" };
+  const rows = columns.map((column, i) => ({
+    text: [columnKeys(column), column.name, column.type].filter(Boolean).join("  "),
+    x: padding,
+    y: header + padding / 2 + row * (i + 0.5),
+    anchor: "start",
+  }));
+  return [title, ...rows];
+}
+
 function textLines(part: BlockPart, style: ShapeStyle) {
+  if (isEntity({ kind: part.kind, text: part.text ?? null })) return entityLines(part, style);
   const content = part.text ?? DEFAULT_TEXT[part.kind];
   if (!content) return [];
   const align = style.textAlign ?? (part.kind === "button" ? "center" : "left");
@@ -80,7 +97,7 @@ function textLines(part: BlockPart, style: ShapeStyle) {
 function cornerRadius(part: BlockPart, style: ShapeStyle) {
   const rx = part.width / 2;
   const ry = part.height / 2;
-  if (style.borderRadius >= ELLIPSE_RADIUS) return { rx, ry };
+  if (isEllipseShape({ kind: part.kind, style })) return { rx, ry };
   const radius = Math.min(style.borderRadius, rx, ry);
   return { rx: radius, ry: radius };
 }
@@ -124,6 +141,9 @@ const shapes = computed(() =>
         fill: themed(style.fill),
         stroke: style.strokeWidth > 0 ? themed(style.stroke) : "none",
         radius: cornerRadius(part, style),
+        polygon: isPolygonKind(part.kind)
+          ? outlinePoints(part.kind, part.width, part.height).join(" ")
+          : null,
         dash: style.strokeStyle === "dashed" ? "4 2" : undefined,
         // Đường nét đứt: chỉ vẽ một cạnh, hai cạnh chồng nhau sẽ thành nét liền.
         isDashedLine: style.strokeStyle === "dashed" && part.height <= MAX_LINE_THICKNESS,

@@ -7,8 +7,10 @@ import {
   writeConnector,
   type ConnectorEnd,
 } from "../connector";
-import { createNode } from "../defaults";
+import { createNode, shapeName } from "../defaults";
+import { isEntity, readEntity } from "../entity";
 import { makeId } from "../id";
+import { ACTOR_PREFIX } from "../membership";
 import { ICON_FONT_FAMILY } from "./icons";
 import type { BlockPart, BlockPreset, ConnectorPart } from "./parts";
 
@@ -18,11 +20,12 @@ function partName(block: BlockPreset, part: BlockPart): string {
   return `${block.label} · ${detail}`;
 }
 
-/** Hộp bao của element, có tính các phần đã xoay quanh góc trên-trái của chúng. */
-export function blockSize(block: BlockPreset) {
+/** Bốn mép của element tính từ gốc đặt khối, có tính các phần đã xoay. Mép trái, trên có thể âm. */
+export function blockExtent(block: BlockPreset) {
   const corners = block.parts.flatMap((part) => {
     const angle = ((part.rotation ?? 0) * Math.PI) / 180;
     return [
+      [0, 0],
       [part.width, 0],
       [0, part.height],
       [part.width, part.height],
@@ -32,9 +35,17 @@ export function blockSize(block: BlockPreset) {
     }));
   });
   return {
-    width: Math.max(...corners.map((corner) => corner.x)),
-    height: Math.max(...corners.map((corner) => corner.y)),
+    left: Math.min(...corners.map((corner) => corner.x)),
+    top: Math.min(...corners.map((corner) => corner.y)),
+    right: Math.max(...corners.map((corner) => corner.x)),
+    bottom: Math.max(...corners.map((corner) => corner.y)),
   };
+}
+
+/** Kích thước element tính từ gốc đặt khối. */
+export function blockSize(block: BlockPreset) {
+  const { right, bottom } = blockExtent(block);
+  return { width: right, height: bottom };
 }
 
 /** Góc trên-trái để tâm của element nằm đúng tại `center`. */
@@ -53,10 +64,11 @@ export function buildBlockNodes(
   const x = Math.round(origin.x);
   const y = Math.round(origin.y);
   const units = new Map<string, { size: number; groupId: string }>();
-  for (const { unit = "", connector } of block.parts) {
+  for (const { unit = "", connector, actor } of block.parts) {
     if (connector) continue; // dây nối luôn là khối riêng
     const known = units.get(unit);
-    units.set(unit, { size: (known?.size ?? 0) + 1, groupId: known?.groupId ?? makeId() });
+    const groupId = known?.groupId ?? (actor ? ACTOR_PREFIX : "") + makeId();
+    units.set(unit, { size: (known?.size ?? 0) + 1, groupId });
   }
   const nodes = block.parts.map((part, index): ShapeNode => {
     const owner = part.connector ? undefined : units.get(part.unit ?? "");
@@ -79,7 +91,13 @@ export function buildBlockNodes(
       text: part.text ?? base.text,
     };
   });
-  return attachConnectors(block, nodes);
+  // Bảng Layers hiện tên thực thể thay cho "Rect 3".
+  const renamed = nodes.map((node) =>
+    isEntity(node) ? { ...node, name: readEntity(node.text).name || node.name } : node
+  );
+  const named =
+    renamed.length === 1 ? [{ ...renamed[0], name: shapeName(renamed[0], others) }] : renamed;
+  return attachConnectors(block, named);
 }
 
 /** Điền khối được nối vào các dây của mẫu và đặt dây đúng vị trí ngay khi tạo. */

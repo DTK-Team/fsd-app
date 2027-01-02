@@ -4,6 +4,7 @@ import {
   CARDINALITY_BLOCKS,
   CDM_RELATION_BLOCKS,
   CDM_SAMPLE_BLOCKS,
+  FD_BLOCKS,
   ENTITY_BLOCKS,
 } from "./blocks/cdm";
 import { CONTENT_BLOCKS } from "./blocks/content";
@@ -39,6 +40,7 @@ export type CategoryId =
   | "attributes"
   | "relations"
   | "cardinality"
+  | "dependencies"
   | "notes"
   | "samples";
 
@@ -163,12 +165,20 @@ const USE_CASE_CATEGORIES: readonly LibraryCategory[] = [
 
 const CDM_COMMON_IDS = [
   ...["cdm-entity", "cdm-entity-simple", "cdm-one-one", "cdm-one-many", "cdm-many-many"],
-  ...["cdm-association", "cdm-inheritance", "cdm-identifier-row", "cdm-attribute-row", "uml-note"],
+  ...[
+    "cdm-fd",
+    "cdm-association",
+    "cdm-inheritance",
+    "cdm-identifier-row",
+    "cdm-attribute-row",
+    "uml-note",
+  ],
 ];
 const CDM_ALL = [
   ...ENTITY_BLOCKS,
   ...ATTRIBUTE_BLOCKS,
   ...CDM_RELATION_BLOCKS,
+  ...FD_BLOCKS,
   ...CARDINALITY_BLOCKS,
   ...CDM_SAMPLE_BLOCKS,
   ...NOTE_BLOCKS,
@@ -180,6 +190,7 @@ const CDM_CATEGORIES: readonly LibraryCategory[] = [
   { id: "entities", label: "Thực thể", blocks: ENTITY_BLOCKS },
   { id: "attributes", label: "Thuộc tính", blocks: ATTRIBUTE_BLOCKS },
   { id: "relations", label: "Quan hệ", blocks: [...CDM_RELATION_BLOCKS, ...ROUTED_LINK_BLOCKS] },
+  { id: "dependencies", label: "Phụ thuộc hàm", blocks: FD_BLOCKS },
   { id: "cardinality", label: "Bản số", blocks: CARDINALITY_BLOCKS },
   { id: "notes", label: "Ghi chú", blocks: NOTE_BLOCKS },
   { id: "samples", label: "Mẫu có sẵn", blocks: CDM_SAMPLE_BLOCKS },

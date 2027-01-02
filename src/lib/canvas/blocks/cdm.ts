@@ -1,22 +1,21 @@
+import type { ShapeStyle } from "@fsd/contract";
+import { ENTITY_FONT_SIZE, entityHeight, writeEntity } from "../entity";
 import { NODE_COLORS as C } from "../tokens";
 import {
   box,
   ellipse,
-  fill,
   hline,
   label,
   link,
   muted,
-  outline,
   place,
   preset,
-  repeat,
   unit,
+  shape,
   type BlockPart,
 } from "./parts";
 
 const ROW_HEIGHT = 24;
-const HEADER_HEIGHT = 32;
 const ENTITY_WIDTH = 220;
 const centered = { textAlign: "center" } as const;
 
@@ -34,15 +33,23 @@ const attributeRow = ({ name, type, identifier }: Attribute, y: number): BlockPa
 ];
 
 function entity(name: string, attributes: Attribute[]): BlockPart[] {
-  const height = HEADER_HEIGHT + 12 + attributes.length * ROW_HEIGHT;
+  const data = {
+    name,
+    columns: attributes.map(({ name, type, identifier }) => ({
+      name,
+      type,
+      ...(identifier && { pk: true }),
+    })),
+  };
   return [
-    box(0, 0, ENTITY_WIDTH, height),
-    fill(1, 1, ENTITY_WIDTH - 2, HEADER_HEIGHT - 1, C.muted),
-    hline(0, HEADER_HEIGHT, ENTITY_WIDTH, C.text),
-    label(0, 8, ENTITY_WIDTH, name, { ...centered, fontBold: true }),
-    ...repeat(attributes, (attribute, i) =>
-      attributeRow(attribute, HEADER_HEIGHT + 10 + i * ROW_HEIGHT)
-    ),
+    {
+      ...box(0, 0, ENTITY_WIDTH, entityHeight(data, ENTITY_FONT_SIZE), {
+        stroke: C.text,
+        strokeWidth: 1,
+        fontSize: ENTITY_FONT_SIZE,
+      }),
+      text: writeEntity(data),
+    },
   ];
 }
 
@@ -68,13 +75,8 @@ const plainLink = (from: string, to: string, fromLabel = "", toLabel = "") =>
 /** Chỉ một đầu có bản số. */
 const lineEnd = (cardinality: Cardinality) => link({ to: { cap: "crow", label: cardinality } });
 
-const diamond = (width: number, height: number, inset = 0) =>
-  outline([
-    [width / 2, inset],
-    [width - inset * 2, height / 2],
-    [width / 2, height - inset],
-    [inset * 2, height / 2],
-  ]);
+const diamond = (width: number, height: number, inset = 0, style: Partial<ShapeStyle> = {}) =>
+  shape("diamond", inset * 2, inset, width - inset * 4, height - inset * 2, style);
 
 const association = (name: string, attributes: string[]): BlockPart[] => [
   box(0, 0, 160, 36 + attributes.length * ROW_HEIGHT + 8, { borderRadius: 16 }),
@@ -84,20 +86,22 @@ const association = (name: string, attributes: string[]): BlockPart[] => [
 ];
 
 const inheritance = (): BlockPart[] => [
-  ...outline([
-    [30, 0],
-    [60, 40],
-    [0, 40],
-  ]),
+  shape("triangle", 0, 0, 60, 40),
   label(0, 20, 60, "ISA", { ...centered, fontSize: 12, fontBold: true }),
 ];
 
+const fdBox = (text: string): BlockPart[] => [
+  box(0, 0, 120, 40, { borderRadius: 4, stroke: C.text, strokeWidth: 1 }),
+  label(0, 11, 120, text, centered),
+];
+
+/** Mũi tên từ vế xác định sang vế phụ thuộc. */
+const determines = (from: string, to: string) =>
+  link({ from: { unit: from }, to: { unit: to, cap: "arrow" } });
+
 export const ENTITY_BLOCKS = [
   preset("cdm-entity", "Thực thể", "Entity có thuộc tính", entity("Thực thể", DEFAULT_ATTRIBUTES)),
-  preset("cdm-entity-simple", "Thực thể rút gọn", "Entity chỉ có tên", [
-    box(0, 0, 160, 56),
-    label(0, 20, 160, "Thực thể", { ...centered, fontBold: true }),
-  ]),
+  preset("cdm-entity-simple", "Thực thể rút gọn", "Entity chỉ có tên", entity("Thực thể", [])),
   preset("cdm-weak-entity", "Thực thể yếu", "Weak entity", [
     box(0, 0, 160, 60),
     box(5, 5, 150, 50),
@@ -105,7 +109,7 @@ export const ENTITY_BLOCKS = [
   ]),
   preset("cdm-associative-entity", "Thực thể kết hợp", "Associative entity", [
     box(0, 0, 180, 84),
-    ...diamond(180, 84),
+    diamond(180, 84, 0, { fill: null }),
     label(0, 34, 180, "Kết hợp", { ...centered, fontBold: true }),
   ]),
 ];
@@ -130,20 +134,43 @@ export const ATTRIBUTE_BLOCKS = [
   ]),
 ];
 
+export const FD_BLOCKS = [
+  preset("cdm-fd", "Phụ thuộc hàm", "Functional dependency FD xác định", [
+    ...unit("x", fdBox("MaSV")),
+    ...unit("y", place(fdBox("HoTen"), 220, 0)),
+    determines("x", "y"),
+  ]),
+  preset("cdm-fd-many", "Phụ thuộc hàm nhiều vế", "Functional dependency FD nhiều thuộc tính", [
+    ...unit("x", place(fdBox("MaSV"), 0, 60)),
+    ...unit("a", place(fdBox("HoTen"), 220, 0)),
+    ...unit("b", place(fdBox("NgaySinh"), 220, 60)),
+    ...unit("c", place(fdBox("Lop"), 220, 120)),
+    determines("x", "a"),
+    determines("x", "b"),
+    determines("x", "c"),
+  ]),
+];
+
 export const CDM_RELATION_BLOCKS = [
   preset("cdm-one-one", "Quan hệ 1 - 1", "One to one relationship", [relationship("1,1", "1,1")]),
   preset("cdm-one-many", "Quan hệ 1 - n", "One to many relationship", [relationship("1,1", "0,n")]),
   preset("cdm-many-many", "Quan hệ n - n", "Many to many relationship", [
     relationship("0,n", "0,n"),
   ]),
+  preset("cdm-non-identifying", "Quan hệ không định danh", "Non identifying relationship nét đứt", [
+    {
+      ...relationship("1,1", "0,n"),
+      style: { fill: null, strokeStyle: "dashed" },
+    },
+  ]),
   preset("cdm-link", "Đường nối", "Link line", [link()]),
   preset("cdm-relationship", "Quan hệ (Chen)", "Hình thoi Relationship diamond Chen", [
-    ...diamond(150, 80),
+    diamond(150, 80),
     label(0, 32, 150, "Quan hệ", centered),
   ]),
   preset("cdm-identifying", "Định danh (Chen)", "Quan hệ Identifying relationship", [
-    ...diamond(160, 88),
-    ...diamond(160, 88, 6),
+    diamond(160, 88),
+    diamond(160, 88, 6),
     label(0, 36, 160, "Định danh", centered),
   ]),
   preset(
@@ -182,10 +209,8 @@ const PRODUCT: Attribute[] = [
   { name: "Tên", type: "Text" },
 ];
 
-const simpleEntity = (name: string): BlockPart[] => [
-  box(0, 0, 160, 48),
-  label(0, 16, 160, name, { ...centered, fontBold: true }),
-];
+const simpleEntity = (name: string): BlockPart[] =>
+  entity(name, [{ name: "Mã", type: "Integer", identifier: true }]);
 
 export const CDM_SAMPLE_BLOCKS = [
   preset("cdm-sample-one-many", "Mẫu 1 - n", "Mẫu one to many", [
@@ -201,10 +226,10 @@ export const CDM_SAMPLE_BLOCKS = [
     plainLink("detail", "product", "", "0,n"),
   ]),
   preset("cdm-sample-inheritance", "Mẫu kế thừa", "Mẫu inheritance ISA", [
-    ...unit("parent", place(simpleEntity("Người dùng"), 100, 0)),
-    ...unit("isa", place(inheritance(), 150, 88)),
-    ...unit("child-1", place(simpleEntity("Chủ trọ"), 0, 180)),
-    ...unit("child-2", place(simpleEntity("Người thuê"), 200, 180)),
+    ...unit("parent", place(simpleEntity("Người dùng"), 130, 0)),
+    ...unit("isa", place(inheritance(), 210, 100)),
+    ...unit("child-1", place(simpleEntity("Chủ trọ"), 0, 190)),
+    ...unit("child-2", place(simpleEntity("Người thuê"), 260, 190)),
     plainLink("parent", "isa"),
     plainLink("isa", "child-1"),
     plainLink("isa", "child-2"),

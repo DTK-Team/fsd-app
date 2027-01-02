@@ -2,30 +2,31 @@ import { NODE_COLORS as C } from "../tokens";
 import {
   box,
   ellipse,
-  fill,
   hline,
   label,
   link,
   muted,
-  outline,
   place,
-  polyline,
   preset,
   segment,
   unit,
+  shape,
   type BlockPart,
 } from "./parts";
 
 const centered = { textAlign: "center" } as const;
 
-const actor = (name: string): BlockPart[] => [
-  box(26, 0, 28, 28, { borderRadius: 14 }),
-  segment(40, 28, 40, 68),
-  segment(16, 42, 64, 42),
-  segment(40, 68, 20, 98),
-  segment(40, 68, 60, 98),
-  label(-20, 106, 120, name, { ...centered, fontBold: true }),
-];
+const asActor = (parts: BlockPart[]) => parts.map((part) => ({ ...part, actor: true }));
+
+const actor = (name: string): BlockPart[] =>
+  asActor([
+    box(26, 0, 28, 28, { borderRadius: 14 }),
+    segment(40, 28, 40, 68),
+    segment(16, 42, 64, 42),
+    segment(40, 68, 20, 98),
+    segment(40, 68, 60, 98),
+    label(-20, 106, 120, name, { ...centered, fontBold: true }),
+  ]);
 
 const useCase = (text: string) => ellipse(0, 0, 160, 72, text);
 
@@ -49,20 +50,7 @@ const systemBoundary = (width: number, height: number, name: string): BlockPart[
 ];
 
 export const NOTE_BLOCK = preset("uml-note", "Ghi chú", "Note comment", [
-  fill(0, 0, 164, 90, C.muted),
-  fill(164, 16, 16, 74, C.muted),
-  ...outline([
-    [0, 0],
-    [164, 0],
-    [180, 16],
-    [180, 90],
-    [0, 90],
-  ]),
-  ...polyline([
-    [164, 0],
-    [164, 16],
-    [180, 16],
-  ]),
+  shape("note", 0, 0, 180, 90),
   label(12, 14, 144, "Nội dung ghi chú", { fontSize: 13 }),
 ]);
 
@@ -72,11 +60,16 @@ export const NOTE_LINK_BLOCK = preset("uml-note-link", "Nối ghi chú", "Note l
 
 export const ACTOR_BLOCKS = [
   preset("uc-actor", "Tác nhân", "Actor người dùng", actor("Tác nhân")),
-  preset("uc-actor-system", "Hệ thống ngoài", "External system actor", [
-    box(0, 0, 160, 64),
-    label(0, 13, 160, "«actor»", { ...centered, fontSize: 12 }),
-    label(0, 33, 160, "Hệ thống ngoài", { ...centered, fontBold: true }),
-  ]),
+  preset(
+    "uc-actor-system",
+    "Hệ thống ngoài",
+    "External system actor",
+    asActor([
+      box(0, 0, 160, 64),
+      label(0, 13, 160, "«actor»", { ...centered, fontSize: 12 }),
+      label(0, 33, 160, "Hệ thống ngoài", { ...centered, fontBold: true }),
+    ])
+  ),
 ];
 
 export const USE_CASE_BLOCKS = [

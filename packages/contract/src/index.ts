@@ -2,7 +2,21 @@ export const INVALID_FSD_MESSAGE = "Tệp .fsd không hợp lệ hoặc bị h�
 
 export const CURRENT_SCHEMA_VERSION = 1 as const;
 
-export const SHAPE_KINDS = ["frame", "rect", "text", "button", "input", "image", "navbar"] as const;
+export const SHAPE_KINDS = [
+  "frame",
+  "rect",
+  "text",
+  "button",
+  "input",
+  "image",
+  "navbar",
+  "ellipse",
+  "triangle",
+  "diamond",
+  "hexagon",
+  "star",
+  "note",
+] as const;
 
 export type ShapeKind = (typeof SHAPE_KINDS)[number];
 
@@ -146,6 +160,8 @@ export interface ShapeTransform {
   width: number;
   height: number;
   rotation: number;
+  /** Đổi kèm tên lớp trong cùng bước Hoàn tác; bỏ trống là giữ nguyên. */
+  name?: string;
   /** Đổi kèm `text` trong cùng bước Hoàn tác; bỏ trống là giữ nguyên. */
   text?: string;
 }

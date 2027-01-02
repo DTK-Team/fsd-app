@@ -1,6 +1,8 @@
 import type { ShapeNode, ShapeTransform } from "@fsd/contract";
 import { isConnector } from "./connector";
+import { resizeFontFactor } from "./fontScale";
 import type { BoxBounds } from "./frame";
+import { isFluid, layoutParts } from "./responsive";
 import { scaleFontSize } from "./measureText";
 import { MAX_LINE_THICKNESS } from "./tokens";
 import { bodyOf, freedomOf, groupOf } from "./membership";
@@ -15,15 +17,6 @@ export function canScaleNodeFont(node: ShapeNode): boolean {
     node.kind === "input" ||
     node.kind === "navbar"
   );
-}
-
-/** Tỉ lệ phóng cỡ chữ khi kéo giãn khung; kéo ngang đơn thuần (scaleY ≈ 1) giữ nguyên cỡ chữ. */
-export function resizeFontFactor(scaleX: number, scaleY: number): number | null {
-  if (!Number.isFinite(scaleX) || !Number.isFinite(scaleY) || scaleX <= 0 || scaleY <= 0) {
-    return null;
-  }
-  if (Math.abs(scaleY - 1) <= 0.005) return null;
-  return Math.abs(scaleX - 1) <= 0.005 ? scaleY : Math.min(scaleX, scaleY);
 }
 
 /** Tính cỡ chữ mới cho các phần có chữ/icon khi đổi cỡ component/nhóm từ `from` sang `to`. */
@@ -87,6 +80,20 @@ export function scaleParts(
   });
 }
 
+const isStretched = (from: number, to: number) => Math.abs(to / from - 1) > 0.005;
+
+/**
+ * Đổi cỡ component. Kéo góc (cả hai chiều đổi): phóng to thu nhỏ cả hình lẫn cỡ chữ. Kéo cạnh
+ * (một chiều): dàn lại, chữ giữ cỡ.
+ */
+export function resizeParts(parts: readonly ShapeNode[], from: BoxBounds, to: BoxBounds) {
+  const isCorner = isStretched(from.width, to.width) && isStretched(from.height, to.height);
+  if (!isCorner && isFluid(parts)) {
+    return { transforms: layoutParts(parts, from, to), fonts: new Map<string, number>() };
+  }
+  return { transforms: scaleParts(parts, from, to), fonts: scalePartFontSizes(parts, from, to) };
+}
+
 /** Xoay tất cả các phần quanh tâm chung `center` thêm `deltaDeg` độ. */
 export function rotateParts(
   parts: readonly ShapeNode[],
@@ -142,3 +149,5 @@ export function selectedGroups(ids: readonly string[], nodes: Map<string, ShapeN
     .filter((parts) => parts.length > 1 && parts.every((part) => selected.has(part.id)))
     .map((parts) => parts.map((part) => part.id));
 }
+
+export { resizeFontFactor };

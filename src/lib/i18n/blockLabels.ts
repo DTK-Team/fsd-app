@@ -18,6 +18,7 @@ const CATEGORY_EN: Record<CategoryId, string> = {
   attributes: "Attributes",
   relations: "Relations",
   cardinality: "Cardinality",
+  dependencies: "Dependencies",
   notes: "Notes",
   samples: "Samples",
 };
@@ -148,6 +149,9 @@ const BLOCK_EN: Record<string, string> = {
   "cdm-relationship": "Relationship (Chen)",
   "cdm-identifying": "Identifying (Chen)",
   "cdm-inheritance": "Inheritance",
+  "cdm-fd": "Functional dependency",
+  "cdm-non-identifying": "Non-identifying relationship",
+  "cdm-fd-many": "Multi-attribute dependency",
   "cdm-end-one": "Exactly one (1,1)",
   "cdm-end-zero-one": "Zero or one",
   "cdm-end-one-many": "One or many",

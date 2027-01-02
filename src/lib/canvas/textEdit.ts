@@ -5,6 +5,7 @@ import { isConnector, readConnector, writeConnector, type Connector } from "./co
 import { DEFAULT_TEXT } from "./defaults";
 import { groupOf } from "./membership";
 import { parseNavbarText, replaceNavbarField } from "./navbar";
+import { isEllipseShape, isPolygonKind } from "./shapes";
 
 /** Tên gắn cho Konva.Text sửa được, kèm thuộc tính `fieldIndex` (navbar có nhiều chữ). */
 export const TEXT_FIELD_NAME = "text-field";
@@ -14,7 +15,9 @@ export function canEditText(node: ShapeNode | undefined): boolean {
   if (!node || node.style.fontFamily === ICON_FONT_FAMILY) return false;
   if (isConnector(node)) return true;
   if (groupOf(node) && !node.text) return false;
-  return ["text", "button", "input", "navbar"].includes(node.kind);
+  return isEllipseShape(node) || isPolygonKind(node.kind)
+    ? true
+    : ["text", "button", "input", "navbar"].includes(node.kind);
 }
 
 export function nodeText(node: ShapeNode): string {

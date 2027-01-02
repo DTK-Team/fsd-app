@@ -21,6 +21,7 @@ import {
   TextCursorInput,
   Type,
   Workflow,
+  ArrowRight,
   AppWindow,
   Database,
   UserRound,
@@ -66,6 +67,7 @@ const CATEGORY_ICONS: Record<CategoryId, Component> = {
   attributes: ListTree,
   relations: Spline,
   cardinality: Hash,
+  dependencies: ArrowRight,
   notes: StickyNote,
   samples: Workflow,
 };

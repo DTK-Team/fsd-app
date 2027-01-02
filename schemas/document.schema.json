@@ -24,7 +24,21 @@
   "$defs": {
     "ShapeKind": {
       "type": "string",
-      "enum": ["frame", "rect", "text", "button", "input", "image", "navbar"]
+      "enum": [
+        "frame",
+        "rect",
+        "text",
+        "button",
+        "input",
+        "image",
+        "navbar",
+        "ellipse",
+        "triangle",
+        "diamond",
+        "hexagon",
+        "star",
+        "note"
+      ]
     },
     "ShapeStyle": {
       "type": "object",

@@ -3886,6 +3886,7 @@ mod tests {
                         width: 100.0,
                         height: 80.0,
                         rotation: 0.0,
+                        name: None,
                         text: None,
                     }],
                 },

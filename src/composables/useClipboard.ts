@@ -13,6 +13,8 @@ import {
   parentRefOf,
   refOf,
   withGroup,
+  ACTOR_PREFIX,
+  isActor,
 } from "../lib/canvas/membership";
 import { makeId } from "../lib/canvas/id";
 import type { Board } from "./useBoard";
@@ -78,6 +80,8 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
     if (units.size !== 1 || !unit?.isFrame) return null;
     // Chép cả frame thì không dán vào trong frame khác.
     if (clipboard.value.some((node) => node.kind === "frame")) return null;
+    // Tác nhân đứng ngoài hệ thống: khung nằm trong component không nhận tác nhân dán vào.
+    if (unit.nodes.length > 1 && clipboard.value.some(isActor)) return null;
     const copied = new Set(clipboard.value.map((node) => node.id));
     return unit.nodes.some((node) => copied.has(node.id)) ? null : unit;
   }
@@ -128,7 +132,9 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
     for (const node of source) {
       refs.set(node.id, makeId());
       const group = groupOf(node);
-      if (group && !refs.has(group)) refs.set(group, makeId());
+      if (group && !refs.has(group)) {
+        refs.set(group, (isActor(node) ? ACTOR_PREFIX : "") + makeId());
+      }
     }
     const existing = new Set([...board.nodes.value.values()].map(refOf));
     const frames = source.filter((node) => node.kind === "frame");

@@ -3,7 +3,6 @@ import { DEFAULT_SIZE } from "../defaults";
 import type { ShapeKind } from "@fsd/contract";
 import {
   box,
-  button,
   circle,
   ellipse,
   fill,
@@ -11,10 +10,10 @@ import {
   icon,
   label,
   muted,
-  outline,
   picture,
   preset,
   repeat,
+  shape,
 } from "./parts";
 
 const single = (kind: ShapeKind, name: string, keywords: string) =>
@@ -65,40 +64,26 @@ export const LAYOUT_BLOCKS = [
   preset("line", "Đường thẳng", "Line", [fill(0, 0, 240, 2, C.text)]),
 ];
 
-const onCircle = (count: number, radius: number, center: number): [number, number][] =>
-  Array.from({ length: count }, (_, i) => {
-    const angle = (i / count) * Math.PI * 2 - Math.PI / 2;
-    return [center + Math.cos(angle) * radius, center + Math.sin(angle) * radius];
-  });
-const outer = onCircle(5, 60, 60);
-const starPoints = outer.flatMap((point, i): [number, number][] => {
-  const angle = ((i + 0.5) / 5) * Math.PI * 2 - Math.PI / 2;
-  return [point, [60 + Math.cos(angle) * 24, 60 + Math.sin(angle) * 24]];
-});
-
 export const SHAPE_BLOCKS = [
   preset("circle", "Hình tròn", "Circle", [circle(0, 0, 120)]),
   preset("ellipse", "Hình elip", "Ellipse", [ellipse(0, 0, 180, 110, "")]),
-  preset(
-    "triangle",
-    "Tam giác",
-    "Triangle",
-    outline([
-      [60, 0],
-      [120, 104],
-      [0, 104],
-    ])
-  ),
-  preset("polygon", "Lục giác", "Polygon đa giác", outline(onCircle(6, 60, 60))),
-  preset("diamond", "Hình thoi", "Diamond", [{ ...box(60, 0, 85, 85), rotation: 45 }]),
-  preset("star", "Ngôi sao", "Star sao", outline(starPoints)),
+  preset("triangle", "Tam giác", "Triangle", [shape("triangle", 0, 0, 120, 104)]),
+  preset("polygon", "Lục giác", "Polygon đa giác", [shape("hexagon", 0, 0, 104, 120)]),
+  preset("diamond", "Hình thoi", "Diamond", [shape("diamond", 0, 0, 120, 120)]),
+  preset("star", "Ngôi sao", "Star sao", [shape("star", 0, 0, 120, 114)]),
   preset("message-bubble", "Bong bóng chat", "Message bubble tin nhắn", [
     box(0, 0, 240, 56, { fill: C.muted, borderRadius: 14 }),
     label(16, 12, 208, "Mai mình họp nhé?"),
     muted(16, 34, 208, "09:41", { fontSize: 10, textAlign: "right" }),
   ]),
   preset("annotation", "Đánh số chú thích", "Annotation marker số", [
-    button(0, 0, 32, 32, "1", { borderRadius: 16, fontBold: true }),
+    ellipse(0, 0, 32, 32, "1", {
+      fill: C.primary,
+      stroke: null,
+      strokeWidth: 0,
+      color: C.onPrimary,
+      fontBold: true,
+    }),
   ]),
 ];
 

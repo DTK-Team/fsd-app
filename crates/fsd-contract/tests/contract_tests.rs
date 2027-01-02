@@ -46,7 +46,7 @@ fn sample_node(id: &str, kind: ShapeKind, z_index: i32) -> ShapeNode {
 }
 
 #[test]
-fn roundtrip_all_seven_v1_blocks_losslessly() {
+fn roundtrip_all_v1_shape_kinds_losslessly() {
     let nodes = vec![
         sample_node("n1", ShapeKind::Frame, 0),
         sample_node("n2", ShapeKind::Rect, 1),
@@ -55,6 +55,12 @@ fn roundtrip_all_seven_v1_blocks_losslessly() {
         sample_node("n5", ShapeKind::Input, 4),
         sample_node("n6", ShapeKind::Image, 5),
         sample_node("n7", ShapeKind::Navbar, 6),
+        sample_node("n8", ShapeKind::Ellipse, 7),
+        sample_node("n9", ShapeKind::Triangle, 8),
+        sample_node("n10", ShapeKind::Diamond, 9),
+        sample_node("n11", ShapeKind::Hexagon, 10),
+        sample_node("n12", ShapeKind::Star, 11),
+        sample_node("n13", ShapeKind::Note, 12),
     ];
 
     let doc = BoardDocument {
@@ -72,7 +78,7 @@ fn roundtrip_all_seven_v1_blocks_losslessly() {
     let parsed = parse_document(&json).expect("parse BoardDocument");
 
     assert_eq!(parsed, doc);
-    assert_eq!(parsed.nodes.len(), 7);
+    assert_eq!(parsed.nodes.len(), 13);
     assert_eq!(
         parsed.nodes[5].asset_ref.as_deref(),
         Some("assets/hero.png")
@@ -177,6 +183,7 @@ fn roundtrip_board_snapshot_commands_deltas_and_ephemeral() {
                 width: 200.0,
                 height: 44.0,
                 rotation: 15.0,
+                name: None,
                 text: None,
             }],
         },

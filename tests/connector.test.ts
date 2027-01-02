@@ -19,6 +19,7 @@ import {
   writeConnector,
   type ConnectorGeometry,
 } from "../src/lib/canvas/connector";
+import { refOf } from "../src/lib/canvas/connector";
 import { createNode } from "../src/lib/canvas/defaults";
 import { getBlock } from "../src/lib/canvas/library";
 import { readField, resolveTextEdit } from "../src/lib/canvas/textEdit";
@@ -58,7 +59,7 @@ test("the wire follows a block while it is being dragged", () => {
 });
 
 test("a component is one target: the wire uses the bounds of the whole group", () => {
-  const entity = buildBlockNodes(getBlock("cdm-entity")!, { x: 0, y: 0 }, []);
+  const entity = buildBlockNodes(getBlock("cdm-weak-entity")!, { x: 0, y: 0 }, []);
   const ref = entity[0].groupId!;
   const [, , toX] = ends(
     resolveGeometry(wire("a", ref), indexByRef([make("a", -300, 0), ...entity]))
@@ -71,7 +72,7 @@ test("samples are connected as soon as they are created", () => {
   const nodes = buildBlockNodes(getBlock("cdm-sample-one-many")!, { x: 0, y: 0 }, []);
   const node = nodes.find(isConnector)!;
   const { from, to } = readConnector(node);
-  const refs = new Set(nodes.map((item) => item.groupId));
+  const refs = new Set(nodes.map(refOf));
   assert.ok(from.ref && to.ref && refs.has(from.ref) && refs.has(to.ref) && from.ref !== to.ref);
   assert.equal(Math.round(node.width), 180);
 });

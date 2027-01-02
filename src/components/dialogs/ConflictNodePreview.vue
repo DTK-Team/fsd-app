@@ -1,9 +1,11 @@
 <script setup lang="ts">
+import { entitySummary, isEntity } from "../../lib/canvas/entity";
 import { computed, type CSSProperties } from "vue";
 import { EyeOff, Image as ImageIcon, Trash2 } from "lucide-vue-next";
 import type { GradientDirection, ShadowDirection, ShapeNode } from "@fsd/contract";
 import { nodeBounds, unionBounds, type BoxBounds } from "../../lib/canvas/frame";
-import { ELLIPSE_RADIUS, NODE_COLORS } from "../../lib/canvas/tokens";
+import { isEllipseShape, isPolygonKind, outlinePoints } from "../../lib/canvas/shapes";
+import { NODE_COLORS } from "../../lib/canvas/tokens";
 
 const TEXT_PADDING = 12;
 
@@ -90,6 +92,7 @@ function getBackgroundStyle(node: ShapeNode): string {
 }
 
 function getDisplayText(node: ShapeNode, allowEmptyPlaceholder: boolean): string {
+  if (isEntity(node)) return entitySummary(node.text ?? "");
   // `text` của frame là kiểu thiết bị (`device:…`), không phải chữ người dùng gõ.
   if (node.kind !== "frame" && typeof node.text === "string" && node.text.trim()) {
     return node.text.trim();
@@ -116,8 +119,7 @@ function getNodeVisualStyle(
   const strokeColor = hasKonvaStroke ? s.stroke?.trim() || NODE_COLORS.border : "";
   const scaledStroke =
     strokeColor && strokeWidth > 0 ? Math.max(0.75, Math.min(strokeWidth * scaleValue, 4)) : 0;
-  const radius =
-    s.borderRadius >= ELLIPSE_RADIUS ? "9999px" : `${Math.max(0, s.borderRadius * scaleValue)}px`;
+  const radius = isEllipseShape(node) ? "50%" : `${Math.max(0, s.borderRadius * scaleValue)}px`;
 
   // Match Konva Group transform order in NodeView.vue: rotate around top-left (0, 0), then flip.
   const transforms: string[] = [];
@@ -149,6 +151,11 @@ function getNodeVisualStyle(
           ? "1px dashed var(--border-strong)"
           : "none",
     borderRadius: radius,
+    clipPath: isPolygonKind(node.kind)
+      ? `polygon(${outlinePoints(node.kind, 100, 100)
+          .map(([x, y]) => `${x}% ${y}%`)
+          .join(", ")})`
+      : undefined,
     boxShadow: s.shadow ? SHADOW_CSS[s.shadowDirection ?? "bottom-right"] : "none",
     opacity: node.visible ? opacity : Math.min(opacity, 0.35),
     transformOrigin: "0 0",

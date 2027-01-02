@@ -804,6 +804,12 @@ fn node_kind_str(node: &ShapeNode) -> &'static str {
         fsd_contract::ShapeKind::Input => "input",
         fsd_contract::ShapeKind::Image => "image",
         fsd_contract::ShapeKind::Navbar => "navbar",
+        fsd_contract::ShapeKind::Ellipse => "ellipse",
+        fsd_contract::ShapeKind::Triangle => "triangle",
+        fsd_contract::ShapeKind::Diamond => "diamond",
+        fsd_contract::ShapeKind::Hexagon => "hexagon",
+        fsd_contract::ShapeKind::Star => "star",
+        fsd_contract::ShapeKind::Note => "note",
     }
 }
 
@@ -845,7 +851,7 @@ fn tool_error(message: String) -> Value {
 fn tool_definitions() -> Value {
     let shape_kind_schema = json!({
         "type": "string",
-        "enum": ["frame", "rect", "text", "button", "input", "image", "navbar"]
+        "enum": ["frame", "rect", "text", "button", "input", "image", "navbar", "ellipse", "triangle", "diamond", "hexagon", "star", "note"]
     });
     let board_id_prop = json!({
         "type": "string",

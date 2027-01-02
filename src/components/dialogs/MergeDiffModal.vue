@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { entitySummary, isEntity } from "../../lib/canvas/entity";
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
   AlertTriangle,
@@ -217,6 +218,12 @@ const ENUM_LABELS: Record<string, string> = {
   input: "Ô nhập liệu",
   image: "Hình ảnh",
   navbar: "Thanh điều hướng",
+  ellipse: "Hình elip",
+  triangle: "Tam giác",
+  diamond: "Hình thoi",
+  hexagon: "Lục giác",
+  star: "Ngôi sao",
+  note: "Ghi chú",
 };
 
 const HEX_COLOR_RE = /^#(?:[0-9a-f]{3}|[0-9a-f]{4}|[0-9a-f]{6}|[0-9a-f]{8})$/i;
@@ -323,7 +330,9 @@ function summarizeNodeObject(node: ShapeNode): {
   const kindLabel = ENUM_LABELS[node.kind] ?? (node.kind || "Khối");
   const text =
     node.kind !== "frame" && typeof node.text === "string" && node.text.trim()
-      ? node.text.trim()
+      ? isEntity(node)
+        ? entitySummary(node.text)
+        : node.text.trim()
       : null;
   const size = `${Math.round(node.width)}×${Math.round(node.height)}px`;
   const rawFill = typeof node.style.fill === "string" ? node.style.fill.trim() : "";

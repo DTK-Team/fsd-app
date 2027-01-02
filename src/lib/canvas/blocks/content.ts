@@ -90,9 +90,9 @@ export const CONTENT_BLOCKS = [
     muted(0, 50, 100, "Đang tải...", { textAlign: "center" }),
   ]),
   preset("skeleton", "Khung chờ tải", "Skeleton loader", [
-    fill(0, 0, 44, 44, C.border, 22),
-    fill(60, 4, 180, 10, C.border, 5),
-    fill(60, 26, 120, 10, C.border, 5),
+    fill(0, 0, 44, 44, C.divider, 22),
+    fill(60, 4, 180, 10, C.divider, 5),
+    fill(60, 26, 120, 10, C.divider, 5),
   ]),
   preset("map", "Bản đồ", "Map", [
     box(0, 0, 320, 200, { fill: C.muted }),

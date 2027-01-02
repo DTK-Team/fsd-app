@@ -14,7 +14,18 @@ export const FILL_PRESETS = [
   { label: "Hồng nhạt", value: "#FFF1F2" },
 ] as const;
 
-const TEXT_CAPABLE_KINDS = new Set<ShapeKind>(["text", "button", "input", "navbar"]);
+const TEXT_CAPABLE_KINDS = new Set<ShapeKind>([
+  "text",
+  "button",
+  "input",
+  "navbar",
+  "ellipse",
+  "triangle",
+  "diamond",
+  "hexagon",
+  "star",
+  "note",
+]);
 
 export type SharedValue<T> = { mixed: false; value: T } | { mixed: true; value: undefined };
 

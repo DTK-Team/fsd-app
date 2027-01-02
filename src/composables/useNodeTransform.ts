@@ -10,14 +10,18 @@ import {
   type Unit,
 } from "../lib/canvas/hierarchy";
 import { groupCommands, withParent } from "../lib/canvas/membership";
-import { addsFrameOverlap, FRAME_OVERLAP_MESSAGE, freeShift } from "../lib/canvas/frameRules";
+import {
+  addsFrameOverlap,
+  FRAME_OVERLAP_MESSAGE,
+  freeShift,
+  isExclusiveFrame,
+} from "../lib/canvas/frameRules";
 import { nodeBounds, type BoxBounds } from "../lib/canvas/frame";
 import {
   canScaleNodeFont,
   resizeFontFactor,
   rotateParts,
-  scalePartFontSizes,
-  scaleParts,
+  resizeParts,
   withGroupMembers,
 } from "../lib/canvas/group";
 import { MAX_NODE_SIZE, MIN_NODE_SIZE } from "../lib/canvas/tokens";
@@ -28,6 +32,7 @@ import {
   measureWrappedTextHeight,
   scaleFontSize,
 } from "../lib/canvas/measureText";
+import type { LiveBox } from "../lib/canvas/resizeText";
 import type { Board } from "./useBoard";
 import type { Connectors } from "./useConnectors";
 import type { Selection } from "./useSelection";
@@ -213,7 +218,7 @@ export function useNodeTransform({
     const moving = new Map(
       moved.filter((t) => nodes.get(t.id)?.locked === false).map((t) => [t.id, t])
     );
-    const frames = [...nodes.values()].filter((node) => node.kind === "frame");
+    const frames = [...nodes.values()].filter(isExclusiveFrame);
     return freeShift(
       frames
         .filter((node) => moving.has(node.id))
@@ -292,10 +297,7 @@ export function useNodeTransform({
   }
 
   /** Resize không kéo khối con theo; gộp scale vào width/height rồi reset scale = 1. */
-  async function onTransformEnd(
-    id: string,
-    overrideBox?: { x: number; y: number; width: number; height: number }
-  ) {
+  async function onTransformEnd(id: string, overrideBox?: LiveBox) {
     snapping.end();
     const data = board.nodes.value.get(id);
     const konvaNode = nodeById(id);
@@ -308,15 +310,21 @@ export function useNodeTransform({
       isText && !overrideBox && !isCornerTextScale && Math.abs(scaleX - 1) > 0.005;
     const singleFontFactor = !isText && !overrideBox ? resizeFontFactor(scaleX, scaleY) : null;
     const singleCanScaleFont = Boolean(data && canScaleNodeFont(data));
+    // Xem trước trong lúc kéo đã tính cỡ chữ: dùng đúng số đó.
+    const liveFontSize =
+      overrideBox?.fontSize !== undefined && overrideBox.fontSize !== data?.style.fontSize
+        ? overrideBox.fontSize
+        : null;
     const scaledTextFontSize =
-      data && isCornerTextScale
+      liveFontSize ??
+      (data && isCornerTextScale
         ? scaleFontSize(data.style.fontSize, scaleY)
         : data && singleCanScaleFont && singleFontFactor !== null
           ? (() => {
               const next = scaleFontSize(data.style.fontSize, singleFontFactor);
               return next !== data.style.fontSize ? next : null;
             })()
-          : null;
+          : null);
 
     const resizedNode = collectTransforms([id], true);
     if (data && resizedNode[0]) {
@@ -410,8 +418,7 @@ export function useNodeTransform({
       return;
     }
     const parts = ids.flatMap((id) => board.nodes.value.get(id) ?? []);
-    const scaled = scaleParts(parts, from, to);
-    const fontUpdates = scalePartFontSizes(parts, from, to);
+    const { transforms: scaled, fonts: fontUpdates } = resizeParts(parts, from, to);
     if (rejectOverlap(scaled, ids)) return;
     const hierarchy = buildHierarchy(board.nodes.value.values());
     const units = new Set(parts.flatMap((node) => unitOf(node, hierarchy) ?? []));

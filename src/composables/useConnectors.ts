@@ -50,6 +50,7 @@ interface ViaDrag {
 interface BendDrag {
   id: string;
   bend: number;
+  point: Point;
 }
 
 const isSide = (key: HandleKey): key is ConnectorSide => key === "from" || key === "to";
@@ -112,7 +113,10 @@ export function useConnectors({ board, selectedIds, ensureCanEdit, notify }: Opt
         attached: Boolean(drag ? drag.ref : connector[side].ref),
       };
     });
-    const grip = bendHandle(geometry, connector.route);
+    // Đang kéo đoạn giữa mà đường phải né khối thì vẫn giữ chốt dưới con trỏ, kẻo mất giữa chừng.
+    const dragged = bendDrag.value?.id === node.id ? bendDrag.value : null;
+    const grip =
+      bendHandle(geometry, connector.route) ?? (dragged ? { point: dragged.point } : null);
     if (grip) {
       const key: HandleKey = "bend";
       return [
@@ -166,8 +170,11 @@ export function useConnectors({ board, selectedIds, ensureCanEdit, notify }: Opt
       const index = indexByRef(board.nodes.value.values());
       // Đo từ chính giữa, theo phương mà đoạn giữa trượt được.
       const centered = { ...node, text: writeConnector({ ...connector, bend: 0 }) };
-      const middle = bendHandle(resolveGeometry(centered, index), connector.route);
-      if (middle) bendDrag.value = { id, bend: point[middle.axis] - middle.point[middle.axis] };
+      const straight = { ...resolveGeometry(centered, index), path: undefined };
+      const middle = bendHandle(straight, connector.route);
+      if (middle) {
+        bendDrag.value = { id, bend: point[middle.axis] - middle.point[middle.axis], point };
+      }
       return;
     }
     if (!isSide(side)) {

@@ -1,7 +1,7 @@
 import type { ShapeNode } from "@fsd/contract";
 import { isConnector } from "./connector";
 import { nodeBounds, type Bounds } from "./frame";
-import { bodyOf, freedomOf, parentRefOf, refOf, withParent } from "./membership";
+import { bodyOf, freedomOf, isActor, parentRefOf, refOf, withParent } from "./membership";
 
 /** Một khối đơn, cả component ghép, hoặc một phần đã mở khóa của component (con của component đó). */
 export interface Unit {
@@ -46,12 +46,17 @@ export function boundsOf(nodes: readonly ShapeNode[]): Bounds {
 
 const bottomZ = (unit: Unit) => unit.nodes[unit.nodes.length - 1].zIndex;
 
+const isSystemBoundary = (unit: Unit) =>
+  unit.nodes.length > 1 && unit.nodes.some((node) => node.kind === "frame");
+
 /** Frame trong cùng nằm dưới khối và chứa trọn khối. */
 export function frameAround(unit: Unit, candidates: Iterable<Unit>): Unit | null {
   let best: Unit | null = null;
   for (const frame of candidates) {
     if (!frame.isFrame || frame === unit || bottomZ(frame) >= bottomZ(unit)) continue;
     if (!contains(frame.bounds, unit.bounds)) continue;
+    // Tác nhân đứng ngoài hệ thống: khung nằm trong component không tự nhận.
+    if (isSystemBoundary(frame) && unit.nodes.some(isActor)) continue;
     if (!best || bottomZ(frame) > bottomZ(best)) best = frame;
   }
   return best;
