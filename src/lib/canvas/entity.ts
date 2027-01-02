@@ -1,5 +1,7 @@
 import type { ShapeNode } from "@fsd/contract";
 import { resizeFontFactor } from "./fontScale";
+import { scaleFontSize } from "./measureText";
+import { MAX_NODE_SIZE, MIN_NODE_SIZE } from "./tokens";
 
 /*
  * Thực thể (ERD) là một khối `rect`, dữ liệu nằm trong `text` giống cách dây nối lưu: không phải
@@ -102,9 +104,19 @@ export function entityWidth(entity: Entity, fontSize: number): number {
 export function resizeEntity(node: ShapeNode, width: number, height: number) {
   const factor = resizeFontFactor(width / node.width, height / node.height);
   const current = node.style.fontSize ?? ENTITY_FONT_SIZE;
-  const fontSize = factor === null ? current : Math.max(6, Math.round(current * factor));
-  return { width, height: entityHeight(readEntity(node.text), fontSize), fontSize };
+  const fontSize = factor === null ? current : scaleFontSize(current, factor);
+  return {
+    ...clampEntitySize(width, entityHeight(readEntity(node.text), fontSize)),
+    fontSize,
+  };
 }
+
+const clampSide = (value: number) => Math.min(MAX_NODE_SIZE, Math.max(MIN_NODE_SIZE, value));
+
+export const clampEntitySize = (width: number, height: number) => ({
+  width: clampSide(width),
+  height: clampSide(height),
+});
 
 type Measure = (text: string) => number;
 

@@ -278,7 +278,9 @@ function previewScaledText(id: string, data: ShapeNode, node: Konva.Node, tr: Ko
   const liveBox = { x: node.x(), y: node.y(), ...next };
   liveTextBoxes.set(id, liveBox);
   node.scale({ x: 1, y: 1 });
-  (node as Konva.Group).findOne<Konva.Rect>("Rect")?.setAttrs(next);
+  (node as Konva.Group)
+    .findOne<Konva.Rect>("Rect")
+    ?.setAttrs({ width: next.width, height: next.height });
   emit("text-preview", id, liveBox);
   void nextTick(() => tr.forceUpdate());
 }

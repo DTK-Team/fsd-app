@@ -23,7 +23,24 @@ test("đẩy xuống dưới cùng: frame chứa khối vẫn nằm dưới kh�
   for (const change of changes) z.set(change.id, change.zIndex);
   assert.deepEqual(
     [...z].sort((a, b) => a[1] - b[1]).map(([id]) => id),
-    ["frame", "b", "other", "a"]
+    ["other", "frame", "b", "a"]
+  );
+  assert.ok(!changes.some((change) => change.id === "frame" || change.id === "other"));
+});
+
+test("đẩy nhiều khối xuống dưới cùng: giữ thứ tự với nhau, frame đứng yên", () => {
+  const at = (id: string, zIndex: number) => ({
+    ...createNode("rect", { x: 0, y: 0 }, []),
+    id,
+    zIndex,
+  });
+  const nodes = [at("other", 0), at("frame", 1), at("a", 2), at("b", 3), at("c", 4)];
+  const changes = computeReorder(nodes, ["b", "c"], "back", () => ["frame"]);
+  const z = new Map(nodes.map((n) => [n.id, n.zIndex]));
+  for (const change of changes) z.set(change.id, change.zIndex);
+  assert.deepEqual(
+    [...z].sort((a, b) => a[1] - b[1]).map(([id]) => id),
+    ["other", "frame", "b", "c", "a"]
   );
 });
 

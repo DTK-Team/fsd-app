@@ -56,3 +56,15 @@ test("bấm đúng vào chữ thì biết ô nào, bấm chỗ trống hay cột
   assert.equal(hit(150, middle), null);
   assert.equal(hit(46, middle + row), null);
 });
+
+test("kéo thực thể cực lớn hay cực nhỏ thì cỡ chữ và cỡ khối vẫn trong giới hạn", () => {
+  const [node] = buildBlockNodes(getBlock("cdm-entity")!, { x: 0, y: 0 }, []);
+  for (const [width, height] of [
+    [90_000, 50_000],
+    [10, 10],
+  ]) {
+    const box = resizeWithText(node, width, height);
+    assert.ok(box.fontSize! >= 8 && box.fontSize! <= 256, `fontSize ${box.fontSize}`);
+    assert.ok(box.width <= 10_000 && box.height >= 1 && box.height <= 10_000);
+  }
+});

@@ -22,7 +22,7 @@ export function computeReorder(
   nodes: readonly ShapeNode[],
   ids: readonly string[],
   op: ZOrderOp,
-  /** Các khối chứa khối `id`, trong ra ngoài: không bao giờ bị đẩy lên trên nó. */
+  /** Các khối chứa khối `id`, trong ra ngoài: không bao giờ bị đẩy xuống dưới nó. */
   holdersOf: (id: string) => readonly string[] = () => []
 ): ZChange[] {
   const ordered = [...nodes].sort((a, b) => a.zIndex - b.zIndex).map((n) => n.id);
@@ -54,15 +54,14 @@ export function computeReorder(
   }
 
   if (op === "back" || op === "backward") {
-    for (const id of ordered.filter((item) => selected.has(item))) {
-      let above = id;
-      for (const holder of holdersOf(id)) {
-        const at = next.indexOf(holder);
-        if (at > next.indexOf(above) && !selected.has(holder)) {
-          next.splice(at, 1);
-          next.splice(next.indexOf(above), 0, holder);
-        }
-        above = holder;
+    // Làm từ trên xuống: nhiều khối cùng dừng trên một frame thì vẫn giữ thứ tự với nhau.
+    for (const id of ordered.filter((item) => selected.has(item)).reverse()) {
+      const holders = holdersOf(id).filter((holder) => !selected.has(holder));
+      const floor = Math.max(-1, ...holders.map((holder) => next.indexOf(holder)));
+      const at = next.indexOf(id);
+      if (at < floor) {
+        next.splice(at, 1);
+        next.splice(floor, 0, id);
       }
     }
   }

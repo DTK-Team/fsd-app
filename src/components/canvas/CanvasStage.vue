@@ -54,7 +54,7 @@ import {
   routeBounds,
 } from "../../lib/canvas/connector";
 import { findContainedNodes, nodeBounds, type Bounds } from "../../lib/canvas/frame";
-import { newFramesShift } from "../../lib/canvas/frameRules";
+import { newFramesShift, isExclusiveFrame } from "../../lib/canvas/frameRules";
 import { useZoomReveal } from "../../composables/useZoomReveal";
 import { DETAIL_MIN_SCALE, filterVisibleNodes, nodesInBox } from "../../lib/canvas/cull";
 import CanvasMiniMap from "./CanvasMiniMap.vue";
@@ -111,6 +111,7 @@ import {
   isEntity,
   readEntity,
   writeEntity,
+  clampEntitySize,
   entityCell,
   entityTextAt,
   type Entity,
@@ -643,8 +644,10 @@ const fitEntity = (node: ShapeNode, entity: Entity) => {
   return {
     ...node,
     text: writeEntity(entity),
-    width: Math.max(node.width, entityWidth(entity, fontSize)),
-    height: entityHeight(entity, fontSize),
+    ...clampEntitySize(
+      Math.max(node.width, entityWidth(entity, fontSize)),
+      entityHeight(entity, fontSize)
+    ),
   };
 };
 const draftNode = computed(() => {
@@ -1016,6 +1019,16 @@ function viewCenterWorld() {
   return { x: (stage.width() / 2 - stage.x()) / s, y: (stage.height() / 2 - stage.y()) / s };
 }
 
+const OUTSIDE_FRAME_GAP = 24;
+
+/** Góc trên-trái để khối đứng ngay bên trái frame, ngang tầm giữa. */
+function pointBesideFrame(frame: ShapeNode, size: { width: number; height: number }) {
+  return {
+    x: frame.x - OUTSIDE_FRAME_GAP - size.width,
+    y: frame.y + (frame.height - size.height) / 2,
+  };
+}
+
 /** Vị trí đặt khối mới (góc trên-trái) trong frame đang chọn: giữa phần frame đang nhìn thấy, kẹp trong frame. */
 function pointInsideFrame(frame: ShapeNode, size: { width: number; height: number }) {
   const stage = getStage();
@@ -1140,11 +1153,16 @@ async function createBlockAt(blockId: string, point?: { x: number; y: number }) 
   const isFrame = block.parts.some((part) => part.kind === "frame");
   const frame = !point && !isFrame ? activeFrame() : null;
   // Thả hay đặt bằng chuột: tâm element nằm đúng tại con trỏ.
+  // Tác nhân đứng ngoài hệ thống: đang chọn khung hệ thống thì đặt cạnh khung.
+  const isKeptOutside =
+    frame !== null && !isExclusiveFrame(frame) && block.parts.some((part) => part.actor);
   const target = point
     ? centeredOrigin(block, point)
-    : frame
-      ? pointInsideFrame(frame, blockSize(block))
-      : viewCenterWorld();
+    : !frame
+      ? viewCenterWorld()
+      : isKeptOutside
+        ? pointBesideFrame(frame, blockSize(block))
+        : pointInsideFrame(frame, blockSize(block));
   const nodes = connectOnCreate(
     buildBlockNodes(block, target, board.nodes.value.values()).map((node) => {
       if (!isResponsiveTextNode(node)) return node;

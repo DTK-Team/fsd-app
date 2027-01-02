@@ -80,6 +80,8 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
     if (units.size !== 1 || !unit?.isFrame) return null;
     // Chép cả frame thì không dán vào trong frame khác.
     if (clipboard.value.some((node) => node.kind === "frame")) return null;
+    // Tác nhân đứng ngoài hệ thống: khung nằm trong component không nhận tác nhân dán vào.
+    if (unit.nodes.length > 1 && clipboard.value.some(isActor)) return null;
     const copied = new Set(clipboard.value.map((node) => node.id));
     return unit.nodes.some((node) => copied.has(node.id)) ? null : unit;
   }
@@ -135,8 +137,6 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
       }
     }
     const existing = new Set([...board.nodes.value.values()].map(refOf));
-    const isSystemFrame = (ref: string) =>
-      [...board.nodes.value.values()].some((n) => n.kind === "frame" && groupOf(n) === ref);
     const frames = source.filter((node) => node.kind === "frame");
     const isInsideCopiedFrame = (node: ShapeNode) =>
       parentRefOf(node) === undefined &&
@@ -147,8 +147,7 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
       const ref = refs.get(group ?? node.id) ?? makeId();
       const parent = parentRefOf(node);
       // Khối ngoài cùng của phần được dán chuyển sang frame nhận; khối con của bản sao thì giữ nguyên.
-      const isMovedIn = into !== undefined && !(isActor(node) && isSystemFrame(into));
-      if (isMovedIn && !(parent && refs.has(parent)) && !isInsideCopiedFrame(node)) {
+      if (into !== undefined && !(parent && refs.has(parent)) && !isInsideCopiedFrame(node)) {
         return group ? withGroup(node, ref, into) : membershipOf(ref, into);
       }
       const isKept = parent !== undefined && (parent === "" || existing.has(parent));
