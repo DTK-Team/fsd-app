@@ -106,7 +106,6 @@ fn is_same_target_file(
 fn strip_fsd_suffix(raw: &str) -> &str {
     let trimmed = raw.trim();
     if trimmed
-        .as_bytes()
         .len()
         .checked_sub(4)
         .is_some_and(|idx| trimmed.as_bytes()[idx..].eq_ignore_ascii_case(b".fsd"))
@@ -925,6 +924,16 @@ impl AppState {
         });
     }
 
+    fn bump_persist_version(&self, board_id: &str) -> u64 {
+        let mut versions = self
+            .persist_versions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let entry = versions.entry(board_id.to_string()).or_insert(0);
+        *entry += 1;
+        *entry
+    }
+
     pub fn schedule_persist(
         &self,
         board_id: String,
@@ -933,24 +942,19 @@ impl AppState {
         document: BoardDocument,
         doc: LoroDoc,
     ) {
-        let version = {
-            let mut versions = self
-                .persist_versions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let entry = versions.entry(board_id.clone()).or_insert(0);
-            *entry += 1;
-            *entry
-        };
+        let version = self.bump_persist_version(&board_id);
         let versions = self.persist_versions.clone();
+        let boards = self.boards.clone();
+        let io_lock = self.board_io_lock(&board_id);
         let loro_path = board_dir.join("document.loro");
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            let _io_guard = io_lock.lock().await;
             let is_latest = {
                 let guard = versions.lock().unwrap_or_else(|e| e.into_inner());
                 guard.get(&board_id).copied() == Some(version)
             };
-            if !is_latest {
+            if !is_latest || !boards.read().await.contains_key(&board_id) {
                 return;
             }
             let board_id_for_json = board_id.clone();
@@ -983,18 +987,12 @@ impl AppState {
     /// Avoids cloning `BoardDocument` on the command hot path and leaves `document.loro` compaction
     /// to WAL thresholds (`should_compact_wal`) and app exit (`flush_all_sync`).
     pub fn schedule_persist_json_only(&self, board_id: String) {
-        let version = {
-            let mut versions = self
-                .persist_versions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner());
-            let entry = versions.entry(board_id.clone()).or_insert(0);
-            *entry += 1;
-            *entry
-        };
+        let version = self.bump_persist_version(&board_id);
         let state = self.clone();
+        let io_lock = self.board_io_lock(&board_id);
         tauri::async_runtime::spawn(async move {
             tokio::time::sleep(std::time::Duration::from_millis(PERSIST_DEBOUNCE_MS)).await;
+            let _io_guard = io_lock.lock().await;
             let is_latest = {
                 let guard = state
                     .persist_versions
@@ -1332,6 +1330,7 @@ impl AppState {
 
     pub fn delete_board_sync(&self, board_id: &str) -> Result<(), String> {
         validate_board_id(board_id)?;
+        self.bump_persist_version(board_id);
 
         let mut guard = self
             .boards
@@ -1345,6 +1344,31 @@ impl AppState {
 
         if board_dir.is_dir() {
             fs::remove_dir_all(&board_dir).map_err(|e| e.to_string())?;
+        }
+        self.remove_linked_fsd_path_sync(board_id);
+        Ok(())
+    }
+
+    pub async fn delete_board_async(&self, board_id: &str) -> Result<(), String> {
+        validate_board_id(board_id)?;
+        let io_lock = self.board_io_lock(board_id);
+        let _io_guard = io_lock.lock().await;
+        self.bump_persist_version(board_id);
+
+        let board_dir = {
+            let mut guard = self.boards.write().await;
+            guard
+                .remove(board_id)
+                .map(|r| r.board_dir)
+                .unwrap_or_else(|| self.data_root.join("boards").join(board_id))
+        };
+
+        if board_dir.is_dir() {
+            let dir = board_dir.clone();
+            tokio::task::spawn_blocking(move || fs::remove_dir_all(&dir))
+                .await
+                .map_err(|e| e.to_string())?
+                .map_err(|e| e.to_string())?;
         }
         self.remove_linked_fsd_path_sync(board_id);
         Ok(())
@@ -2299,10 +2323,10 @@ fn try_load_document_from_loro_with_recovery(
     Ok(Some((recovered.doc, document, warnings)))
 }
 
-fn load_board_record_from_disk(
-    data_root: &Path,
-    board_id: &str,
-) -> Result<(Option<StoredBoardRecord>, Vec<StorageWarning>), (String, Vec<StorageWarning>)> {
+type LoadBoardRecordResult =
+    Result<(Option<StoredBoardRecord>, Vec<StorageWarning>), (String, Vec<StorageWarning>)>;
+
+fn load_board_record_from_disk(data_root: &Path, board_id: &str) -> LoadBoardRecordResult {
     if let Err(err) = validate_board_id(board_id) {
         return Err((err, Vec::new()));
     }
@@ -5062,6 +5086,45 @@ mod tests {
             delta_us * 5 < full_us.max(1),
             "expected delta Loro sync ({delta_us}us) to be >5x faster than full 500-node scan ({full_us}us)"
         );
+    }
+
+    #[tokio::test]
+    async fn delete_board_async_prevents_schedule_persist_resurrection() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fsd-test-no-resurrect-{nanos}"));
+        let state = AppState::new(root.clone());
+        let board_id = "guest-board";
+        let snap = state.open_board_sync(board_id).expect("open_board_sync");
+        let board_dir = root.join("boards").join(board_id);
+        let doc = BoardDocument {
+            nodes: snap.nodes.clone(),
+            snapshots: snap.snapshots.clone(),
+            tabs: snap.tabs.clone(),
+            active_tab_id: snap.active_tab_id.clone(),
+        };
+        let loro_doc = LoroDoc::new();
+
+        state.schedule_persist(
+            board_id.to_string(),
+            board_dir.clone(),
+            snap.meta.clone(),
+            doc,
+            loro_doc,
+        );
+        state
+            .delete_board_async(board_id)
+            .await
+            .expect("delete_board_async");
+        assert!(!board_dir.exists());
+
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+        assert!(!board_dir.exists(), "deleted board dir was recreated by schedule_persist");
+        assert!(!state.board_exists(board_id).await);
+
+        let _ = fs::remove_dir_all(&root);
     }
 }
 

@@ -101,6 +101,10 @@ pub enum CoreEvent {
         wal_truncated: bool,
         quarantined_files: Vec<String>,
     },
+    RoomClosed {
+        topic_id: TopicId,
+        reason: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

@@ -593,7 +593,7 @@ fn resolve_mcp_binary_path() -> (PathBuf, bool) {
         if dev_bin.exists() {
             return (dev_bin, true);
         }
-        return (dev_bin, false);
+        (dev_bin, false)
     }
     #[cfg(not(debug_assertions))]
     {
@@ -642,7 +642,7 @@ fn find_check_menuitem_in_submenu<R: tauri::Runtime>(
     if let Ok(items) = submenu.items() {
         for entry in items {
             if let Some(nested) = entry.as_submenu() {
-                if let Some(found) = find_check_menuitem_in_submenu(&nested, id) {
+                if let Some(found) = find_check_menuitem_in_submenu(nested, id) {
                     return Some(found);
                 }
             }
@@ -657,7 +657,7 @@ fn set_check_menu_item(app: &tauri::AppHandle, id: &str, checked: bool) {
         if let Ok(items) = menu.items() {
             for entry in items {
                 if let Some(sub) = entry.as_submenu() {
-                    if let Some(check) = find_check_menuitem_in_submenu(&sub, id) {
+                    if let Some(check) = find_check_menuitem_in_submenu(sub, id) {
                         let _ = check.set_checked(checked);
                         break;
                     }
@@ -920,15 +920,29 @@ pub fn run() {
             }
         })
         .setup(|app| {
-            #[cfg(not(target_os = "macos"))]
             if let Some(window) = app.get_webview_window("main") {
-                let _ = window.set_decorations(false);
-                let _ = window.set_shadow(true);
+                #[cfg(not(target_os = "macos"))]
+                {
+                    let _ = window.set_decorations(false);
+                    let _ = window.set_shadow(true);
+                }
+                if let Ok(title) = std::env::var("FSD_WINDOW_TITLE") {
+                    let trimmed = title.trim();
+                    if !trimmed.is_empty() {
+                        let _ = window.set_title(trimmed);
+                    }
+                }
             }
-            let data_root = app
-                .path()
-                .app_data_dir()
-                .unwrap_or_else(|_| PathBuf::from(".fsd-data"));
+            let data_root = std::env::var("FSD_DATA_ROOT")
+                .ok()
+                .map(|raw| raw.trim().to_string())
+                .filter(|raw| !raw.is_empty())
+                .map(PathBuf::from)
+                .unwrap_or_else(|| {
+                    app.path()
+                        .app_data_dir()
+                        .unwrap_or_else(|_| PathBuf::from(".fsd-data"))
+                });
             if let Err(err) = fsd_core::utils::init_file_logger(
                 &data_root.join("logs"),
                 fsd_core::utils::DEFAULT_MAX_LOG_BYTES,

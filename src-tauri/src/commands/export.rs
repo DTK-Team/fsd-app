@@ -70,7 +70,6 @@ fn sanitize_png_filename(raw: &str) -> Result<String, ExportError> {
     }
 
     let has_png_ext = base_trimmed
-        .as_bytes()
         .len()
         .checked_sub(4)
         .is_some_and(|idx| base_trimmed.as_bytes()[idx..].eq_ignore_ascii_case(b".png"));
