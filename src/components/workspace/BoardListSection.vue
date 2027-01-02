@@ -8,10 +8,9 @@ import type {
 } from "../../composables/useBoards";
 import { formatRelativeTime } from "../../lib/format";
 import { useLocale } from "../../composables/useLocale";
+import { peerColor, peerInitials, sortRoomPeers } from "../../lib/workspace/peerDisplay";
 
 const { t } = useLocale();
-
-const PEER_COLORS = ["#18181b", "#047857", "#7c3aed", "#b45309", "#2563eb", "#db2777"] as const;
 
 const props = defineProps<{
   loading: boolean;
@@ -56,29 +55,11 @@ function baseName(name: string): string {
   return name.replace(/\.fsd$/i, "");
 }
 
-function initialsFrom(name: string): string {
-  const cleaned = name.trim().replace(/[^a-zA-Z0-9\p{L}\s]/gu, "");
-  const parts = cleaned.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-  }
-  return cleaned.slice(0, 2).toUpperCase() || "?";
-}
-
-function peerColor(peerId: string): string {
-  if (peerId === "local") return "#18181b";
-  let hash = 0;
-  for (let i = 0; i < peerId.length; i += 1) {
-    hash = (hash * 31 + peerId.charCodeAt(i)) >>> 0;
-  }
-  return PEER_COLORS[1 + (hash % (PEER_COLORS.length - 1))];
-}
-
 function itemAvatars(item: WorkspaceBoardItem): { initials: string; color: string }[] {
-  const activePeers = (item.peers ?? []).filter((peer) => peer.role !== "kicked");
+  const activePeers = sortRoomPeers(item.peers ?? []);
   if (activePeers.length > 0) {
     return activePeers.slice(0, 3).map((peer) => ({
-      initials: initialsFrom(peer.displayName || peer.peerId),
+      initials: peerInitials(peer.displayName, peer.peerId),
       color: peerColor(peer.peerId),
     }));
   }

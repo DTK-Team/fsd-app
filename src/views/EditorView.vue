@@ -19,6 +19,14 @@ import {
   setSavedFsdPath,
 } from "../lib/fsdArchiveUi";
 import { validateBoardName } from "../lib/home/boardValidation";
+import {
+  formatPeerName,
+  isRawPeerId,
+  peerColor,
+  peerInitials,
+  readStoredDisplayName,
+  sortRoomPeers,
+} from "../lib/workspace/peerDisplay";
 import { notify } from "../lib/notify";
 import {
   createSheetView,
@@ -83,25 +91,6 @@ const rightCollapsed = ref(false);
 const canEdit = ref(true);
 const exportingArchive = ref(false);
 const selectedIds = ref<string[]>([]);
-const PEER_COLORS = ["#047857", "#7c3aed", "#b45309", "#2563eb", "#db2777", "#0e7490"] as const;
-
-function peerColor(peerId: string): string {
-  if (peerId === "local") return "#18181b";
-  let hash = 0;
-  for (let i = 0; i < peerId.length; i += 1) {
-    hash = (hash * 31 + peerId.charCodeAt(i)) >>> 0;
-  }
-  return PEER_COLORS[hash % PEER_COLORS.length];
-}
-
-function peerInitials(displayName: string, peerId: string): string {
-  const source = (displayName.trim() || peerId.trim() || "?").replace(/[^a-zA-Z0-9\p{L}\s]/gu, "");
-  const parts = source.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-  }
-  return source.slice(0, 2).toUpperCase() || "?";
-}
 
 const roomIsShared = ref(false);
 const roomJoinCode = ref("");
@@ -221,8 +210,15 @@ const visibleRemoteCursors = computed<VisibleRemoteCursor[]>(() => {
   for (const payload of Object.values(remoteCursors.value)) {
     if (!payload.cursor || payload.peerId === "local") continue;
     const peer = roomPeers.value.find((p) => p.peerId === payload.peerId);
-    const label =
-      peer?.displayName?.trim() || payload.peerName?.trim() || payload.peerId.slice(0, 8);
+    const peerLabel =
+      peer?.displayName && !isRawPeerId(peer.displayName, payload.peerId)
+        ? peer.displayName.trim()
+        : "";
+    const payloadLabel =
+      payload.peerName && !isRawPeerId(payload.peerName, payload.peerId)
+        ? payload.peerName.trim()
+        : "";
+    const label = peerLabel || payloadLabel || formatPeerName(undefined, payload.peerId);
     result.push({
       peerId: payload.peerId,
       label,
@@ -404,10 +400,12 @@ const collaborators = computed<CollaboratorAvatar[]>(() => {
   const add = (id: string, displayName: string) => {
     if (!id || seen.has(id)) return;
     seen.add(id);
-    const label = displayName.trim() || id;
+    const label = formatPeerName(displayName, id);
     list.push({ id, initials: peerInitials(label, id), name: label, color: peerColor(id) });
   };
-  for (const peer of roomPeers.value) if (peer.online) add(peer.peerId, peer.displayName);
+  for (const peer of sortRoomPeers(roomPeers.value)) {
+    if (peer.online) add(peer.peerId, peer.displayName);
+  }
   for (const payload of Object.values(remoteCursors.value)) add(payload.peerId, payload.peerName);
   return list;
 });
@@ -749,11 +747,12 @@ function applyRoomState(state: {
   const shared =
     state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
   const kicked = shared && state.role === "kicked";
+  const roomClosed = !shared && state.role === "kicked";
   const prevRole = roomIsShared.value ? roomLocalRole.value : null;
   roomIsShared.value = shared;
   roomLocalRole.value = state.role;
-  if (kicked) {
-    lastNotifiedRoomKey = `${activeBoardId.value}:kicked`;
+  if (kicked || roomClosed) {
+    lastNotifiedRoomKey = `${activeBoardId.value}:${roomClosed ? "closed" : "kicked"}`;
     notify.dismiss("room-access-role");
     roomJoinCode.value = "";
     roomLocalIsOwner.value = false;
@@ -777,6 +776,9 @@ function applyRoomState(state: {
       offlineGraceTimer = null;
     }
     isOfflineShared.value = false;
+    if (roomClosed && !shareClosing.value) {
+      notify.warning("Phòng đã bị chủ phòng đóng", { id: "close-room" });
+    }
     return;
   }
   roomJoinCode.value = shared ? state.joinCode : "";
@@ -1472,7 +1474,9 @@ watch(
       void props.adapter.setRoomActive?.(prevId, false).catch(() => undefined);
     }
     if (nextId) {
-      void props.adapter.setRoomActive?.(nextId, true).catch(() => undefined);
+      void props.adapter
+        .setRoomActive?.(nextId, true, readStoredDisplayName() || undefined)
+        .catch(() => undefined);
     }
   }
 );
@@ -1484,7 +1488,9 @@ onMounted(() => {
     viewportResizeObserver = new ResizeObserver(invalidateViewportRect);
     viewportResizeObserver.observe(canvasViewportRef.value);
   }
-  void props.adapter.setRoomActive?.(props.board.id, true).catch(() => undefined);
+  void props.adapter
+    .setRoomActive?.(props.board.id, true, readStoredDisplayName() || undefined)
+    .catch(() => undefined);
   void syncBoardAccessOnOpen(props.board.id);
   void bindEphemeralCursors(activeBoardId.value);
   void bindFsdSync(activeBoardId.value);

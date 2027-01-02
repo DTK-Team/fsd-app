@@ -8,12 +8,13 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+use bytes::Bytes;
 use futures_lite::StreamExt;
 use iroh::{Endpoint, EndpointId, SecretKey, protocol::Router};
 use iroh_blobs::{
     BlobsProtocol, Hash as HashFromBlobs, HashAndFormat, api::Tag, store::fs::FsStore,
 };
-use iroh_gossip::{Event, Gossip, GossipReceiver, GossipSender, TopicId};
+use iroh_gossip::{DeliveryScope, Event, Gossip, GossipReceiver, GossipSender, TopicId};
 use loro::{ExportMode, LoroDoc, LoroValue, UndoManager, VersionVector};
 use rand::{RngExt, rngs::ThreadRng};
 use serde::{Deserialize, Serialize};
@@ -41,8 +42,8 @@ use crate::{
             read_resolution_stamps, write_conflict_resolution_stamps,
         },
         protocol::{
-            MSG_DELTA, MSG_SYNC_REQ, MSG_SYNC_RES, Packet, decode_packet, encode_cursor,
-            encode_presence, encode_raw,
+            MSG_DELTA, MSG_SYNC_REQ, MSG_SYNC_RES, Packet, decode_packet, encode_raw,
+            encode_signed_cursor, encode_signed_presence, encode_signed_room_closed,
         },
         types::{ComponentInput, CoreEvent, CursorUpdate, PeerPresence},
     },
@@ -67,6 +68,7 @@ pub struct RoomSession {
 
 pub struct FSDCore {
     pub endpoint: Endpoint,
+    secret_key: SecretKey,
     pub gossip: Gossip,
     pub router: Router,
     pub store: FsStore,
@@ -97,7 +99,7 @@ impl FSDCore {
 
         //create endpoint
         let endpoint: Endpoint = Endpoint::builder(iroh::endpoint::presets::N0)
-            .secret_key(secret_key)
+            .secret_key(secret_key.clone())
             .bind()
             .await?;
 
@@ -121,6 +123,7 @@ impl FSDCore {
 
         Result::Ok(FSDCore {
             endpoint,
+            secret_key,
             gossip,
             router,
             store,
@@ -342,6 +345,8 @@ impl FSDCore {
             .await?;
         let (sender, receiver) = topic.split();
 
+        let mut my_presence = my_presence;
+        my_presence.peer_id = my_endpoint_id.to_string();
         let my_presence = Arc::new(RwLock::new(my_presence));
 
         // 3. Truyền snapshot_path, save_scheduled, wal_frames & pending_conflicts vào task nhận gói tin
@@ -352,6 +357,7 @@ impl FSDCore {
             receiver,
             self.store.clone(),
             self.endpoint.clone(),
+            self.secret_key.clone(),
             my_presence.clone(),
             event_tx,
             snapshot_path.clone(),
@@ -485,12 +491,12 @@ impl FSDCore {
             let Some(session) = rooms.get(topic_id) else {
                 return Ok(());
             };
-            if Self::get_peer_role_from_doc(&session.doc, &self.endpoint.id().to_string())
-                .is_kicked()
-            {
+            let my_id = self.endpoint.id().to_string();
+            if Self::get_peer_role_from_doc(&session.doc, &my_id).is_kicked() {
                 return Ok(());
             }
             let mut guard = session.my_presence.write().await;
+            guard.peer_id = my_id;
             guard.in_editor = in_editor;
             if let Some(name) = display_name {
                 let clean = name.trim();
@@ -505,7 +511,7 @@ impl FSDCore {
             };
             (session.sender.clone(), guard.clone(), vv)
         };
-        if let Ok(pkt) = encode_presence(&presence) {
+        if let Ok(pkt) = encode_signed_presence(topic_id, &self.secret_key, &presence) {
             sender.broadcast(pkt).await?;
         }
         if let Some(vv_bytes) = sync_vv {
@@ -560,6 +566,35 @@ impl FSDCore {
                 session.snapshot_path
             ));
         }
+    }
+
+    /// Chủ phòng phát tín hiệu đóng phòng (ký Ed25519) để các khách trong phòng ngắt đồng bộ ngay.
+    pub async fn broadcast_room_closed(
+        &self,
+        topic_id: &TopicId,
+        reason: Option<String>,
+    ) -> anyhow::Result<()> {
+        let my_id = self.endpoint.id().to_string();
+        let sender = {
+            let rooms = self.active_rooms.read().await;
+            let Some(session) = rooms.get(topic_id) else {
+                return Ok(());
+            };
+            if Self::get_peer_role_from_doc(&session.doc, &my_id) != RoomRole::Owner {
+                anyhow::bail!("Chỉ chủ phòng mới có quyền phát tín hiệu đóng phòng");
+            }
+            session.sender.clone()
+        };
+        let pkt = encode_signed_room_closed(
+            topic_id,
+            &self.secret_key,
+            &my_id,
+            reason.as_deref(),
+        )?;
+        sender.broadcast(pkt).await?;
+        // Đợi ngắn để iroh-gossip kịp đẩy gói tin ra QUIC trước khi delete_room hủy topic.
+        tokio::time::sleep(Duration::from_millis(80)).await;
+        Ok(())
     }
 
     /// Đóng phòng và xóa luôn snapshot `<topic_id>.fsd` cùng sidecar `.bak`/`.wal`/`.tmp`
@@ -908,19 +943,23 @@ impl FSDCore {
             session.sender.clone()
         };
 
-        let pkt = encode_cursor(&CursorUpdate {
-            peer_id: self.endpoint.id().to_string(),
-            x,
-            y,
-            sheet_id: sheet_id
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            is_ai: is_ai.then_some(true),
-            peer_name: peer_name
-                .map(|s| s.trim().to_string())
-                .filter(|s| !s.is_empty()),
-            selected_ids,
-        })?;
+        let pkt = encode_signed_cursor(
+            topic_id,
+            &self.secret_key,
+            &CursorUpdate {
+                peer_id: self.endpoint.id().to_string(),
+                x,
+                y,
+                sheet_id: sheet_id
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                is_ai: is_ai.then_some(true),
+                peer_name: peer_name
+                    .map(|s| s.trim().to_string())
+                    .filter(|s| !s.is_empty()),
+                selected_ids,
+            },
+        )?;
 
         sender.broadcast(pkt).await?;
         Ok(())
@@ -1911,6 +1950,61 @@ impl FSDCore {
         }
     }
 
+    /// Xác định tác giả thật sự của gói Presence/Cursor trên gossip đa chặng:
+    /// - Gói có chữ ký Ed25519 hợp lệ luôn tin theo tác giả đã ký (kể cả khi đi qua relay).
+    /// - Gói cũ chưa có chữ ký: giữ nguyên `claimed_peer_id` nếu đi qua relay (tránh ghi đè
+    ///   tên của peer trung gian bằng `msg.delivered_from`), và từ chối nếu tác giả đã từng ký.
+    #[allow(clippy::too_many_arguments)]
+    fn resolve_packet_author(
+        packet_kind: &str,
+        topic_id: &TopicId,
+        claimed_peer_id: &str,
+        verified_author: anyhow::Result<Option<EndpointId>>,
+        delivered_from: EndpointId,
+        scope: DeliveryScope,
+        my_endpoint_id: EndpointId,
+        signed_peers: &mut HashSet<EndpointId>,
+        doc: &LoroDoc,
+    ) -> Option<(EndpointId, bool)> {
+        let (author, is_signed) = match verified_author {
+            Ok(Some(author)) => {
+                signed_peers.insert(author);
+                (author, true)
+            }
+            Ok(None) => {
+                let candidate = if scope.is_direct() {
+                    delivered_from
+                } else {
+                    match EndpointId::from_str(claimed_peer_id.trim()) {
+                        Ok(parsed) => parsed,
+                        Err(_) => return None,
+                    }
+                };
+                if signed_peers.contains(&candidate) {
+                    log_warn(&format!(
+                        "[P2P] Bỏ qua gói {packet_kind} không chữ ký giả mạo peer đã ký {candidate} (topic={topic_id:?})"
+                    ));
+                    return None;
+                }
+                (candidate, false)
+            }
+            Err(err) => {
+                log_warn(&format!(
+                    "[P2P] Bỏ qua gói {packet_kind} chữ ký không hợp lệ từ {delivered_from} (topic={topic_id:?}): {err}"
+                ));
+                return None;
+            }
+        };
+        if author == my_endpoint_id {
+            return None;
+        }
+        let author_id = author.to_string();
+        if Self::get_peer_role_from_doc(doc, &author_id).is_kicked() {
+            return None;
+        }
+        Some((author, is_signed))
+    }
+
     /// Helper nội bộ: chạy vòng lặp nhận tin từ iroh-gossip và bắn CoreEvent lên tầng ngoài
     #[allow(clippy::too_many_arguments)]
     fn spawn_receiver_task(
@@ -1920,6 +2014,7 @@ impl FSDCore {
         mut receiver: GossipReceiver,
         store: FsStore, // <-- thêm dòng này
         endpoint: Endpoint,
+        secret_key: SecretKey,
         my_presence: Arc<RwLock<PeerPresence>>,
         event_tx: mpsc::UnboundedSender<CoreEvent>,
         snapshot_path: PathBuf,
@@ -1934,8 +2029,11 @@ impl FSDCore {
             let my_id = my_endpoint_id.to_string();
             let mut last_sync_req: Option<std::time::Instant> = None;
             let sync_cooldown = Duration::from_secs(2);
-            let mut last_presence_on_sync: Option<std::time::Instant> = None;
+            let mut last_presence_on_sync: HashMap<EndpointId, std::time::Instant> = HashMap::new();
             let presence_sync_cooldown = Duration::from_secs(15);
+            let mut signed_peers: HashSet<EndpointId> = HashSet::new();
+            let mut last_presence_seq: HashMap<EndpointId, (u128, u64)> = HashMap::new();
+            let mut neighbor_presence_packets: HashMap<EndpointId, Bytes> = HashMap::new();
             let mut last_rejoin: Option<std::time::Instant> = None;
             let rejoin_cooldown = Duration::from_secs(9);
             let mut sync_interval = tokio::time::interval(Duration::from_secs(3));
@@ -2000,6 +2098,7 @@ impl FSDCore {
                             continue;
                         }
                         known_neighbors.insert(peer_id);
+                        last_presence_on_sync.remove(&peer_id);
                         if peer_id != my_endpoint_id {
                             reconnect_peers.insert(peer_id);
                         }
@@ -2015,8 +2114,20 @@ impl FSDCore {
                             continue;
                         }
                         let current_presence = my_presence.read().await.clone();
-                        if let Ok(pkt) = encode_presence(&current_presence) {
+                        if let Ok(pkt) =
+                            encode_signed_presence(&topic_id, &secret_key, &current_presence)
+                        {
                             let _ = sender.broadcast(pkt).await;
+                        }
+                        // Chuyển tiếp gói Presence đã ký của các neighbor trực tiếp khác để peer mới thấy đủ tên ngay
+                        for (&other_id, cached_pkt) in &neighbor_presence_packets {
+                            if other_id != peer_id
+                                && known_neighbors.contains(&other_id)
+                                && !Self::get_peer_role_from_doc(&doc, &other_id.to_string())
+                                    .is_kicked()
+                            {
+                                let _ = sender.broadcast_neighbors(cached_pkt.clone()).await;
+                            }
                         }
 
                         let vv_bytes = doc.oplog_vv().encode();
@@ -2028,6 +2139,8 @@ impl FSDCore {
 
                     Ok(Event::NeighborDown(peer_id)) => {
                         known_neighbors.remove(&peer_id);
+                        last_presence_on_sync.remove(&peer_id);
+                        neighbor_presence_packets.remove(&peer_id);
                         log_info(&format!(
                             "[P2P] NeighborDown peer={peer_id} topic={topic_id:?} (neighbors={})",
                             known_neighbors.len()
@@ -2329,14 +2442,20 @@ impl FSDCore {
                             }
 
                             Packet::SyncReq(vv_bytes) => {
-                                // Gửi lại Presence mới nhất khi peer xin đồng bộ (giới hạn tần suất tránh spam khi anti-entropy chạy 3s/lần)
-                                if last_presence_on_sync
-                                    .is_none_or(|t| t.elapsed() >= presence_sync_cooldown)
-                                {
+                                // Gửi lại Presence mới nhất khi peer xin đồng bộ (theo từng neighbor để peer mới vào nhận ngay)
+                                let should_send_presence = last_presence_on_sync
+                                    .get(&msg.delivered_from)
+                                    .is_none_or(|t| t.elapsed() >= presence_sync_cooldown);
+                                if should_send_presence {
                                     let current_presence = my_presence.read().await.clone();
-                                    if let Ok(pkt) = encode_presence(&current_presence) {
+                                    if let Ok(pkt) = encode_signed_presence(
+                                        &topic_id,
+                                        &secret_key,
+                                        &current_presence,
+                                    ) {
                                         let _ = sender.broadcast(pkt).await;
-                                        last_presence_on_sync = Some(std::time::Instant::now());
+                                        last_presence_on_sync
+                                            .insert(msg.delivered_from, std::time::Instant::now());
                                     }
                                 }
 
@@ -2368,9 +2487,38 @@ impl FSDCore {
                                 }
                             }
 
-                            Packet::Presence(mut presence) => {
-                                // Gắn peer_id theo EndpointId đã xác thực bởi iroh để chống giả mạo "local"/peer khác
-                                presence.peer_id = msg.delivered_from.to_string();
+                            Packet::Presence(decoded) => {
+                                let verified = decoded.verify_author(&topic_id);
+                                let Some((author, is_signed)) = Self::resolve_packet_author(
+                                    "Presence",
+                                    &topic_id,
+                                    &decoded.presence.peer_id,
+                                    verified,
+                                    msg.delivered_from,
+                                    msg.scope,
+                                    my_endpoint_id,
+                                    &mut signed_peers,
+                                    &doc,
+                                ) else {
+                                    continue;
+                                };
+                                if is_signed {
+                                    if let Some(seq) = decoded.parsed_seq() {
+                                        if last_presence_seq
+                                            .get(&author)
+                                            .is_some_and(|&prev| seq <= prev)
+                                        {
+                                            continue;
+                                        }
+                                        last_presence_seq.insert(author, seq);
+                                    }
+                                    if known_neighbors.contains(&author) {
+                                        neighbor_presence_packets
+                                            .insert(author, msg.content.clone());
+                                    }
+                                }
+                                let mut presence = decoded.presence;
+                                presence.peer_id = author.to_string();
                                 let _ = event_tx
                                     .send(CoreEvent::PresenceUpdated { topic_id, presence });
                                 // Nếu đã nhận được Presence nhưng chưa có bảng permissions (mất gói SyncReq/SyncRes ban đầu),
@@ -2386,9 +2534,56 @@ impl FSDCore {
                                 }
                             }
 
-                            Packet::Cursor(mut cursor) => {
-                                cursor.peer_id = msg.delivered_from.to_string();
+                            Packet::Cursor(decoded) => {
+                                let verified = decoded.verify_author(&topic_id);
+                                let Some((author, _)) = Self::resolve_packet_author(
+                                    "Cursor",
+                                    &topic_id,
+                                    &decoded.cursor.peer_id,
+                                    verified,
+                                    msg.delivered_from,
+                                    msg.scope,
+                                    my_endpoint_id,
+                                    &mut signed_peers,
+                                    &doc,
+                                ) else {
+                                    continue;
+                                };
+                                let mut cursor = decoded.cursor;
+                                cursor.peer_id = author.to_string();
                                 let _ = event_tx.send(CoreEvent::CursorMoved { topic_id, cursor });
+                            }
+
+                            Packet::RoomClosed(decoded) => {
+                                let owner = match decoded.verify_owner(&topic_id) {
+                                    Ok(id) => id,
+                                    Err(err) => {
+                                        log_warn(&format!(
+                                            "[P2P] Bỏ qua gói RoomClosed chữ ký không hợp lệ từ {} (topic={topic_id:?}): {err}",
+                                            msg.delivered_from
+                                        ));
+                                        continue;
+                                    }
+                                };
+                                if owner == my_endpoint_id {
+                                    continue;
+                                }
+                                if Self::get_peer_role_from_doc(&doc, &owner.to_string())
+                                    != RoomRole::Owner
+                                {
+                                    log_warn(&format!(
+                                        "[P2P] Bỏ qua gói RoomClosed từ peer không phải chủ phòng {owner} (topic={topic_id:?})"
+                                    ));
+                                    continue;
+                                }
+                                log_info(&format!(
+                                    "[P2P] Chủ phòng {owner} đã đóng phòng (topic={topic_id:?})"
+                                ));
+                                let _ = event_tx.send(CoreEvent::RoomClosed {
+                                    topic_id,
+                                    reason: decoded.reason,
+                                });
+                                break;
                             }
                         }
                     }
@@ -3893,11 +4088,328 @@ mod crdt_sync_tests {
             color: "#18181b".to_string(),
             in_editor: false,
         };
-        let encoded = encode_presence(&bg).unwrap();
+        let encoded = crate::core::protocol::encode_presence(&bg).unwrap();
         match decode_packet(&encoded).unwrap() {
-            Packet::Presence(decoded) => assert!(!decoded.in_editor),
+            Packet::Presence(decoded) => {
+                assert!(!decoded.presence.in_editor);
+                assert!(decoded.sig.is_none());
+            }
             _ => panic!("expected Presence packet"),
         }
+    }
+
+    #[test]
+    fn signed_presence_and_cursor_verify_author_and_reject_tampering() {
+        let topic_id = TopicId::from_bytes([7u8; 32]);
+        let other_topic = TopicId::from_bytes([8u8; 32]);
+        let alice_key = SecretKey::from_bytes(&[1u8; 32]);
+        let bob_key = SecretKey::from_bytes(&[2u8; 32]);
+        let alice_id = alice_key.public();
+        let bob_id = bob_key.public();
+
+        let presence = PeerPresence {
+            peer_id: alice_id.to_string(),
+            display_name: "Alice".to_string(),
+            color: "#18181b".to_string(),
+            in_editor: true,
+        };
+        let encoded = encode_signed_presence(&topic_id, &alice_key, &presence).unwrap();
+        let decoded = match decode_packet(&encoded).unwrap() {
+            Packet::Presence(d) => d,
+            _ => panic!("expected Presence packet"),
+        };
+        // Xác thực đúng tác giả Alice dù gói đi qua relay
+        assert_eq!(decoded.verify_author(&topic_id).unwrap(), Some(alice_id));
+        // Khác topic_id phải từ chối
+        assert!(decoded.verify_author(&other_topic).is_err());
+
+        // Gói Presence kế tiếp phải có seq tăng dần để chống replay/đảo thứ tự
+        let encoded_next = encode_signed_presence(&topic_id, &alice_key, &presence).unwrap();
+        let decoded_next = match decode_packet(&encoded_next).unwrap() {
+            Packet::Presence(d) => d,
+            _ => panic!("expected Presence packet"),
+        };
+        assert!(decoded_next.parsed_seq() > decoded.parsed_seq());
+
+        // Giả mạo tên hoặc peer_id phải bị từ chối
+        let mut tampered_name = decoded.clone();
+        tampered_name.presence.display_name = "Mallory".to_string();
+        assert!(tampered_name.verify_author(&topic_id).is_err());
+
+        let mut tampered_peer = decoded.clone();
+        tampered_peer.presence.peer_id = bob_id.to_string();
+        assert!(tampered_peer.verify_author(&topic_id).is_err());
+
+        // Gói Cursor có chữ ký xác thực đúng tác giả và chống giả mạo
+        let cursor = CursorUpdate {
+            peer_id: bob_id.to_string(),
+            x: 120.5,
+            y: -0.0,
+            sheet_id: Some("sheet-1".to_string()),
+            is_ai: None,
+            peer_name: None,
+            selected_ids: vec!["n1".to_string()],
+        };
+        let encoded_cursor = encode_signed_cursor(&topic_id, &bob_key, &cursor).unwrap();
+        let decoded_cursor = match decode_packet(&encoded_cursor).unwrap() {
+            Packet::Cursor(d) => d,
+            _ => panic!("expected Cursor packet"),
+        };
+        assert_eq!(decoded_cursor.verify_author(&topic_id).unwrap(), Some(bob_id));
+        assert!(decoded_cursor.verify_author(&other_topic).is_err());
+
+        // Gói RoomClosed bắt buộc chữ ký hợp lệ và khớp topic_id
+        let encoded_closed = encode_signed_room_closed(
+            &topic_id,
+            &alice_key,
+            &alice_id.to_string(),
+            Some("Chủ phòng đã đóng phòng."),
+        )
+        .unwrap();
+        let decoded_closed = match decode_packet(&encoded_closed).unwrap() {
+            Packet::RoomClosed(d) => d,
+            _ => panic!("expected RoomClosed packet"),
+        };
+        assert_eq!(decoded_closed.verify_owner(&topic_id).unwrap(), alice_id);
+        assert!(decoded_closed.verify_owner(&other_topic).is_err());
+        let mut tampered_closed = decoded_closed.clone();
+        tampered_closed.reason = Some("Fake".to_string());
+        assert!(tampered_closed.verify_owner(&topic_id).is_err());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn owner_broadcast_room_closed_notifies_guest_and_blocks_guest_forgery() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base_dir = std::env::temp_dir().join(format!("fsd-room-closed-{nanos}"));
+        let owner = FSDCore::init(None, base_dir.join("owner")).await.unwrap();
+        let guest = FSDCore::init(None, base_dir.join("guest")).await.unwrap();
+
+        let (owner_tx, _owner_rx) = mpsc::unbounded_channel::<CoreEvent>();
+        let topic_id = owner
+            .create_room(
+                PeerPresence {
+                    peer_id: owner.endpoint.id().to_string(),
+                    display_name: "Owner".to_string(),
+                    color: "#18181b".to_string(),
+                    in_editor: true,
+                },
+                owner_tx,
+            )
+            .await
+            .unwrap();
+        let invite = owner.create_invite_code(&topic_id).await.unwrap();
+
+        let (guest_tx, mut guest_rx) = mpsc::unbounded_channel::<CoreEvent>();
+        guest
+            .join_room_by_invite(
+                &invite,
+                None,
+                PeerPresence {
+                    peer_id: guest.endpoint.id().to_string(),
+                    display_name: "Guest".to_string(),
+                    color: "#047857".to_string(),
+                    in_editor: true,
+                },
+                guest_tx,
+            )
+            .await
+            .unwrap();
+
+        // Đợi guest đồng bộ xong bảng permissions (biết ai là Owner)
+        let owner_id = owner.endpoint.id().to_string();
+        let sync_deadline = tokio::time::Instant::now() + Duration::from_secs(15);
+        while tokio::time::Instant::now() < sync_deadline {
+            if guest.get_peer_role(&topic_id, &owner_id).await == RoomRole::Owner {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(
+            guest.get_peer_role(&topic_id, &owner_id).await,
+            RoomRole::Owner
+        );
+
+        // Khách không được phép phát tín hiệu đóng phòng
+        assert!(guest.broadcast_room_closed(&topic_id, None).await.is_err());
+
+        // Chủ phòng đóng phòng -> khách nhận được CoreEvent::RoomClosed
+        owner
+            .broadcast_room_closed(&topic_id, Some("Chủ phòng đã đóng phòng.".to_string()))
+            .await
+            .unwrap();
+
+        let mut received_reason: Option<Option<String>> = None;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        while tokio::time::Instant::now() < deadline {
+            match tokio::time::timeout(Duration::from_millis(200), guest_rx.recv()).await {
+                Ok(Some(CoreEvent::RoomClosed {
+                    topic_id: ev_topic,
+                    reason,
+                })) if ev_topic == topic_id => {
+                    received_reason = Some(reason);
+                    break;
+                }
+                Ok(Some(_)) => {}
+                _ => {}
+            }
+        }
+        assert_eq!(
+            received_reason,
+            Some(Some("Chủ phòng đã đóng phòng.".to_string()))
+        );
+
+        owner.shutdown().await;
+        guest.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base_dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn three_peer_star_mesh_preserves_distinct_member_names_without_relay_overwrite() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base_dir = std::env::temp_dir().join(format!("fsd-3peer-names-{nanos}"));
+        let owner = FSDCore::init(None, base_dir.join("owner")).await.unwrap();
+        let guest_b = FSDCore::init(None, base_dir.join("guest-b")).await.unwrap();
+        let guest_c = FSDCore::init(None, base_dir.join("guest-c")).await.unwrap();
+
+        let owner_id = owner.endpoint.id().to_string();
+        let b_id = guest_b.endpoint.id().to_string();
+        let c_id = guest_c.endpoint.id().to_string();
+
+        let expected: HashMap<String, &str> = HashMap::from([
+            (owner_id.clone(), "Alice"),
+            (b_id.clone(), "Bob"),
+            (c_id.clone(), "Charlie"),
+        ]);
+
+        let (owner_tx, mut owner_rx) = mpsc::unbounded_channel::<CoreEvent>();
+        let topic_id = owner
+            .create_room(
+                PeerPresence {
+                    peer_id: owner_id.clone(),
+                    display_name: "Alice".to_string(),
+                    color: "#18181b".to_string(),
+                    in_editor: true,
+                },
+                owner_tx,
+            )
+            .await
+            .unwrap();
+        let invite = owner.create_invite_code(&topic_id).await.unwrap();
+
+        let (b_tx, mut b_rx) = mpsc::unbounded_channel::<CoreEvent>();
+        guest_b
+            .join_room_by_invite(
+                &invite,
+                None,
+                PeerPresence {
+                    peer_id: b_id.clone(),
+                    display_name: "Bob".to_string(),
+                    color: "#047857".to_string(),
+                    in_editor: true,
+                },
+                b_tx,
+            )
+            .await
+            .unwrap();
+
+        let (c_tx, mut c_rx) = mpsc::unbounded_channel::<CoreEvent>();
+        guest_c
+            .join_room_by_invite(
+                &invite,
+                None,
+                PeerPresence {
+                    peer_id: c_id.clone(),
+                    display_name: "Charlie".to_string(),
+                    color: "#7c3aed".to_string(),
+                    in_editor: true,
+                },
+                c_tx,
+            )
+            .await
+            .unwrap();
+
+        // Thu thập Presence trên cả 3 node, đảm bảo không bao giờ bị ghi đè nhầm tên qua relay
+        let mut owner_seen: HashMap<String, String> = HashMap::new();
+        let mut b_seen: HashMap<String, String> = HashMap::new();
+        let mut c_seen: HashMap<String, String> = HashMap::new();
+        let mut re_sent = false;
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(20);
+        while tokio::time::Instant::now() < deadline {
+            if owner_seen.len() == 2 && b_seen.len() == 2 && c_seen.len() == 2 {
+                break;
+            }
+            if !re_sent && owner_seen.len() == 2 {
+                // Chủ động phát lại Presence từ B và C để buộc relay qua Owner A
+                let _ = guest_b
+                    .set_presence_in_editor(&topic_id, true, Some("Bob"))
+                    .await;
+                let _ = guest_c
+                    .set_presence_in_editor(&topic_id, true, Some("Charlie"))
+                    .await;
+                re_sent = true;
+            }
+            tokio::select! {
+                Some(ev) = owner_rx.recv() => {
+                    if let CoreEvent::PresenceUpdated { presence, .. } = ev {
+                        assert_ne!(presence.peer_id, owner_id, "owner must not receive own presence");
+                        assert_eq!(
+                            expected.get(&presence.peer_id).copied(),
+                            Some(presence.display_name.as_str()),
+                            "owner received mismatched peer name for {}: {}",
+                            presence.peer_id,
+                            presence.display_name
+                        );
+                        owner_seen.insert(presence.peer_id, presence.display_name);
+                    }
+                }
+                Some(ev) = b_rx.recv() => {
+                    if let CoreEvent::PresenceUpdated { presence, .. } = ev {
+                        assert_ne!(presence.peer_id, b_id, "guest B must not receive own presence");
+                        assert_eq!(
+                            expected.get(&presence.peer_id).copied(),
+                            Some(presence.display_name.as_str()),
+                            "guest B received mismatched peer name for {}: {}",
+                            presence.peer_id,
+                            presence.display_name
+                        );
+                        b_seen.insert(presence.peer_id, presence.display_name);
+                    }
+                }
+                Some(ev) = c_rx.recv() => {
+                    if let CoreEvent::PresenceUpdated { presence, .. } = ev {
+                        assert_ne!(presence.peer_id, c_id, "guest C must not receive own presence");
+                        assert_eq!(
+                            expected.get(&presence.peer_id).copied(),
+                            Some(presence.display_name.as_str()),
+                            "guest C received mismatched peer name for {}: {}",
+                            presence.peer_id,
+                            presence.display_name
+                        );
+                        c_seen.insert(presence.peer_id, presence.display_name);
+                    }
+                }
+                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+            }
+        }
+
+        assert_eq!(owner_seen.get(&b_id).map(String::as_str), Some("Bob"));
+        assert_eq!(owner_seen.get(&c_id).map(String::as_str), Some("Charlie"));
+        assert_eq!(b_seen.get(&owner_id).map(String::as_str), Some("Alice"));
+        assert_eq!(b_seen.get(&c_id).map(String::as_str), Some("Charlie"));
+        assert_eq!(c_seen.get(&owner_id).map(String::as_str), Some("Alice"));
+        assert_eq!(c_seen.get(&b_id).map(String::as_str), Some("Bob"));
+
+        owner.shutdown().await;
+        guest_b.shutdown().await;
+        guest_c.shutdown().await;
+        let _ = std::fs::remove_dir_all(&base_dir);
     }
 
     #[tokio::test]

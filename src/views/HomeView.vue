@@ -24,11 +24,14 @@ const SpaceAccessModal = defineAsyncComponent(
 );
 
 import { BOARD_TABS_STORAGE_KEY, getBoardTabs } from "../lib/workspace/boardTabs";
+import {
+  peerColor,
+  peerInitials,
+  readStoredDisplayName,
+  sortRoomPeers,
+} from "../lib/workspace/peerDisplay";
 import { saveActiveSheet } from "../lib/canvas/sheets";
 import { notify } from "../lib/notify";
-
-const DISPLAY_NAME_KEY = "fsd.profile.displayName";
-const AVATAR_COLORS = ["#18181b", "#047857", "#7c3aed", "#b45309", "#2563eb", "#db2777"] as const;
 
 const props = defineProps<{ adapter: BackendAdapter }>();
 const emit = defineEmits<{ (e: "open-board", board: BoardMeta, tabId?: string): void }>();
@@ -76,22 +79,9 @@ const activeAccessSpace = computed(
   () => activeAccessItem.value?.name.replace(/\.fsd$/i, "") || "Team Space"
 );
 
-function initialsFrom(name: string): string {
-  const cleaned = name.trim().replace(/[^a-zA-Z0-9\p{L}\s]/gu, "");
-  const parts = cleaned.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-  }
-  return cleaned.slice(0, 2).toUpperCase() || "LT";
-}
-
 const ownerInitials = computed(() => {
-  try {
-    const stored = localStorage.getItem(DISPLAY_NAME_KEY)?.trim();
-    if (stored) return initialsFrom(stored);
-  } catch {
-    // Bỏ qua khi storage bị chặn.
-  }
+  const stored = readStoredDisplayName();
+  if (stored) return peerInitials(stored, "local");
   return "LT";
 });
 
@@ -113,16 +103,14 @@ const teamAvatars = computed<FolderAvatarItem[]>(() => {
   const seen = new Set<string>();
   const result: FolderAvatarItem[] = [];
   for (const item of teamItems.value) {
-    for (const peer of item.peers ?? []) {
-      if (peer.role === "kicked") continue;
+    for (const peer of sortRoomPeers(item.peers ?? [])) {
       const key = peer.peerId;
       if (seen.has(key)) continue;
       seen.add(key);
-      const color =
-        key === "local"
-          ? "#18181b"
-          : AVATAR_COLORS[1 + (result.length % (AVATAR_COLORS.length - 1))];
-      result.push({ initials: initialsFrom(peer.displayName || peer.peerId), color });
+      result.push({
+        initials: peerInitials(peer.displayName, peer.peerId),
+        color: peerColor(peer.peerId),
+      });
       if (result.length >= 4) return result;
     }
   }
@@ -298,12 +286,7 @@ async function handleCreateAccessRoom(): Promise<void> {
   }
   accessCreating.value = true;
   accessError.value = null;
-  let displayName = "";
-  try {
-    displayName = localStorage.getItem(DISPLAY_NAME_KEY)?.trim() || "";
-  } catch {
-    displayName = "";
-  }
+  const displayName = readStoredDisplayName();
   try {
     const joinCode = await props.adapter.createRoomInvite(
       target.id,

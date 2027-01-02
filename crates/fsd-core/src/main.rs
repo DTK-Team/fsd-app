@@ -166,6 +166,13 @@ async fn main() -> Result<()> {
                         quarantined_files.len()
                     );
                 }
+                CoreEvent::RoomClosed { topic_id, reason } => {
+                    println!(
+                        "\n[ROOM CLOSED] topic={} reason={}",
+                        topic_id,
+                        reason.as_deref().unwrap_or("none")
+                    );
+                }
             }
         }
     });

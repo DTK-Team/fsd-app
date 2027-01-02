@@ -437,12 +437,10 @@ export class MockAdapter implements BackendAdapter {
     this.roomStates.delete(boardId);
     const state: RoomShareState = {
       joinCode: `fsd-room:${boardId}`,
-      role: "can_edit",
+      role: "kicked",
       isShared: false,
-      isOwner: true,
-      peers: [
-        { peerId: "local", displayName: "You", role: "can_edit", online: true, isOwner: true },
-      ],
+      isOwner: false,
+      peers: [],
     };
     this.emitRoomState(boardId, state);
     return state;
