@@ -7,7 +7,7 @@ import {
   writeConnector,
   type ConnectorEnd,
 } from "../connector";
-import { createNode } from "../defaults";
+import { createNode, shapeName } from "../defaults";
 import { makeId } from "../id";
 import { ACTOR_PREFIX } from "../membership";
 import { ICON_FONT_FAMILY } from "./icons";
@@ -81,7 +81,8 @@ export function buildBlockNodes(
       text: part.text ?? base.text,
     };
   });
-  return attachConnectors(block, nodes);
+  const named = nodes.length === 1 ? [{ ...nodes[0], name: shapeName(nodes[0], others) }] : nodes;
+  return attachConnectors(block, named);
 }
 
 /** Điền khối được nối vào các dây của mẫu và đặt dây đúng vị trí ngay khi tạo. */

@@ -2,6 +2,7 @@ import type { ShapeNode } from "@fsd/contract";
 import { buildBlockNodes } from "./blocks/build";
 import { link, preset, type BlockPreset } from "./blocks/parts";
 import { geometryBetween, type Point } from "./connector";
+import { shapeName } from "./defaults";
 import { getBlock } from "./library";
 import { MAX_NODE_SIZE, MIN_NODE_SIZE } from "./tokens";
 
@@ -66,7 +67,8 @@ export function buildDrawnNode(
 ): ShapeNode | null {
   const block = LINE_BLOCKS[tool] ?? getBlock(tool);
   if (!block) return null;
-  const [node] = buildBlockNodes(block, start, existing);
+  const others = [...existing];
+  const [node] = buildBlockNodes(block, start, others);
   if (!end) return node;
   if (isLineTool(tool)) {
     const { x, y, length, rotation } = geometryBetween(start, end);
@@ -74,9 +76,10 @@ export function buildDrawnNode(
   }
   const box = drawnBox(start, end);
   // Ô chữ không thấp hơn một dòng, kẻo chữ bị cắt mất.
-  return {
+  const drawn = {
     ...node,
     ...box,
     height: tool === "text" ? Math.max(node.height, box.height) : box.height,
   };
+  return { ...drawn, name: shapeName(drawn, others) };
 }

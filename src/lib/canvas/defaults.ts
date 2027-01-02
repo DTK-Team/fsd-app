@@ -88,6 +88,14 @@ export const KIND_STYLE: Record<ShapeKind, ShapeStyle> = {
 };
 
 /** Tạo ShapeNode hợp lệ theo schema DRA-3 (không thêm trường ngoài contract). */
+/** Elip có hai cạnh bằng nhau thì gọi là Circle cho đúng hình đang thấy. */
+export function shapeName(node: ShapeNode, existing: Iterable<ShapeNode>): string {
+  if (node.kind !== "ellipse" || node.width !== node.height) return node.name;
+  let circles = 0;
+  for (const other of existing) if (other.name.startsWith("Circle ")) circles += 1;
+  return `Circle ${circles + 1}`;
+}
+
 export function createNode(
   kind: ShapeKind,
   point: { x: number; y: number },

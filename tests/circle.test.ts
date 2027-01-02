@@ -4,6 +4,13 @@ import { buildBlockNodes } from "../src/lib/canvas/blocks/build";
 import { getBlock } from "../src/lib/canvas/library";
 import { isEllipseShape } from "../src/lib/canvas/shapes";
 
+test("lớp của hình tròn tên Circle, elip tên Ellipse", () => {
+  const circle = buildBlockNodes(getBlock("circle")!, { x: 0, y: 0 }, []);
+  const ellipse = buildBlockNodes(getBlock("ellipse")!, { x: 0, y: 0 }, circle);
+  assert.equal(circle[0].name, "Circle 1");
+  assert.match(ellipse[0].name, /^Ellipse /);
+});
+
 test("hình tròn vẫn tròn khi kéo to, không phải ô vuông bo góc cố định", () => {
   const [node] = buildBlockNodes(getBlock("circle")!, { x: 0, y: 0 }, []);
   assert.equal(node.width, node.height);
