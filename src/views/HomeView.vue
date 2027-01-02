@@ -477,7 +477,15 @@ function syncTeamRoomSubscriptions(): void {
     pendingSubBoardIds.add(boardId);
     void props.adapter
       .subscribeRoomState(boardId, (state) => {
+        const isShared =
+          state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
         applyRoomShareUpdate(boardId, state);
+        if (!isShared && state.role === "kicked") {
+          if (activeAccessItem.value?.id === boardId) {
+            closeAccessModal();
+          }
+          notify.warning("Phòng cộng tác đã bị chủ phòng đóng", { id: "close-room" });
+        }
       })
       .then((unsub) => {
         pendingSubBoardIds.delete(boardId);

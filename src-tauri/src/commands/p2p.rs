@@ -18,6 +18,8 @@ use tokio::sync::{mpsc, Mutex, RwLock};
 use super::fsd::AppState;
 
 const P2P_ROOMS_FILE: &str = "p2p-rooms.json";
+const P2P_CLOSED_TOPICS_FILE: &str = "p2p-closed-topics.json";
+const MAX_PERSISTED_CLOSED_TOPICS: usize = 512;
 const MAX_TRACKED_REMOTE_PEERS: usize = 256;
 const MAX_PEER_DISPLAY_NAME_CHARS: usize = 80;
 
@@ -192,6 +194,35 @@ fn write_persisted_rooms(path: &Path, rooms: &HashMap<String, P2pRoomEntry>) -> 
     write_bytes_atomic_durable(path, json.as_bytes(), true).map_err(|err| err.to_string())
 }
 
+fn closed_topics_path_from_rooms_path(rooms_path: &Path) -> PathBuf {
+    rooms_path.with_file_name(P2P_CLOSED_TOPICS_FILE)
+}
+
+fn load_closed_topics(path: &Path) -> HashSet<String> {
+    let Ok(raw) = fs::read_to_string(path) else {
+        return HashSet::new();
+    };
+    let Ok(list) = serde_json::from_str::<Vec<String>>(&raw) else {
+        eprintln!("[p2p] không đọc được {P2P_CLOSED_TOPICS_FILE}");
+        return HashSet::new();
+    };
+    list.into_iter()
+        .map(|s| s.trim().to_ascii_lowercase())
+        .filter(|s| !s.is_empty())
+        .take(MAX_PERSISTED_CLOSED_TOPICS)
+        .collect()
+}
+
+fn write_closed_topics(path: &Path, topics: &HashSet<String>) -> Result<(), String> {
+    let mut sorted: Vec<String> = topics.iter().cloned().collect();
+    sorted.sort();
+    if sorted.len() > MAX_PERSISTED_CLOSED_TOPICS {
+        sorted.drain(0..(sorted.len() - MAX_PERSISTED_CLOSED_TOPICS));
+    }
+    let json = serde_json::to_string_pretty(&sorted).map_err(|err| err.to_string())?;
+    write_bytes_atomic_durable(path, json.as_bytes(), true).map_err(|err| err.to_string())
+}
+
 fn resolve_board_role(rooms: &HashMap<String, P2pRoomEntry>, board_id: &str) -> BoardAccessRole {
     if let Some(entry) = rooms.get(board_id) {
         return entry.local_role;
@@ -222,10 +253,11 @@ impl P2pRoomState {
     pub fn with_data_root(data_root: &Path) -> Self {
         let store_path = data_root.join(P2P_ROOMS_FILE);
         let loaded = load_persisted_rooms(&store_path);
+        let closed = load_closed_topics(&closed_topics_path_from_rooms_path(&store_path));
         Self {
             rooms_by_board: Arc::new(RwLock::new(loaded)),
             active_boards: Arc::new(RwLock::new(std::collections::HashSet::new())),
-            closed_topics: Arc::new(RwLock::new(HashSet::new())),
+            closed_topics: Arc::new(RwLock::new(closed)),
             core: Arc::new(RwLock::new(None)),
             store_path: Arc::new(RwLock::new(Some(store_path))),
             persist_lock: Arc::new(Mutex::new(())),
@@ -256,10 +288,17 @@ impl P2pRoomState {
             return;
         };
         let snapshot = self.rooms_by_board.read().await.clone();
-        let res = tokio::task::spawn_blocking(move || write_persisted_rooms(&path, &snapshot))
-            .await
-            .map_err(|err| err.to_string())
-            .and_then(|inner| inner);
+        let closed_snapshot = self.closed_topics.read().await.clone();
+        let res = tokio::task::spawn_blocking(move || {
+            write_persisted_rooms(&path, &snapshot)?;
+            if !closed_snapshot.is_empty() {
+                write_closed_topics(&closed_topics_path_from_rooms_path(&path), &closed_snapshot)?;
+            }
+            Ok::<(), String>(())
+        })
+        .await
+        .map_err(|err| err.to_string())
+        .and_then(|inner| inner);
         if let Err(err) = res {
             fsd_core::utils::log_error(&format!("[p2p] không lưu được {P2P_ROOMS_FILE}: {err}"));
         }
@@ -1673,46 +1712,74 @@ pub fn spawn_core_event_forwarder(
                 }
                 CoreEvent::RoomClosed { topic_id, .. } => {
                     let hex = FSDCore::topic_id_to_hex(topic_id);
-                    room_state
-                        .closed_topics
-                        .write()
-                        .await
-                        .insert(hex.to_ascii_lowercase());
-                    let closed_boards: Vec<String> = {
-                        let mut guard = room_state.rooms_by_board.write().await;
-                        let ids: Vec<String> = guard
-                            .iter()
-                            .filter(|(_, e)| {
-                                e.topic_hex.eq_ignore_ascii_case(&hex) && !e.is_local_owner()
-                            })
-                            .map(|(board_id, _)| board_id.clone())
-                            .collect();
-                        for board_id in &ids {
-                            guard.remove(board_id);
-                        }
-                        ids
-                    };
-                    if !closed_boards.is_empty() {
-                        {
-                            let mut active = room_state.active_boards.write().await;
-                            for board_id in &closed_boards {
-                                active.remove(board_id);
-                            }
-                        }
-                        if let Some(core) = room_state.core.read().await.clone() {
-                            core.delete_room(topic_id).await;
-                        }
-                        room_state.persist_rooms().await;
-                        for board_id in closed_boards {
-                            let state = build_closed_share_state(&board_id);
-                            let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
-                        }
+                    let closed_boards =
+                        handle_room_closed_topic(&room_state, &app_state, &hex).await;
+                    for board_id in closed_boards {
+                        let state = build_closed_share_state(&board_id);
+                        let _ = app.emit(&format!("fsd://board/{board_id}/peers"), &state);
                     }
                 }
                 _ => {}
             }
         }
     });
+}
+
+async fn handle_room_closed_topic(
+    room_state: &P2pRoomState,
+    app_state: &AppState,
+    topic_hex: &str,
+) -> Vec<String> {
+    let hex = topic_hex.to_ascii_lowercase();
+    room_state.closed_topics.write().await.insert(hex.clone());
+    let (closed_boards, child_tab_ids, owner_still_present) = {
+        let mut guard = room_state.rooms_by_board.write().await;
+        let ids: Vec<String> = guard
+            .iter()
+            .filter(|(_, e)| e.topic_hex.eq_ignore_ascii_case(&hex) && !e.is_local_owner())
+            .map(|(board_id, _)| board_id.clone())
+            .collect();
+        let mut tab_ids = HashSet::new();
+        for board_id in &ids {
+            if let Some(removed) = guard.remove(board_id) {
+                if let Some(tabs) = removed.tabs {
+                    for tab in tabs {
+                        if tab.id != *board_id && !tab.id.trim().is_empty() {
+                            tab_ids.insert(tab.id);
+                        }
+                    }
+                }
+            }
+        }
+        let owner_exists = guard
+            .values()
+            .any(|e| e.topic_hex.eq_ignore_ascii_case(&hex) && e.is_local_owner());
+        (ids, tab_ids, owner_exists)
+    };
+    if !closed_boards.is_empty() {
+        {
+            let mut active = room_state.active_boards.write().await;
+            for board_id in closed_boards.iter().chain(child_tab_ids.iter()) {
+                active.remove(board_id);
+            }
+        }
+        if !owner_still_present {
+            if let Some(core) = room_state.core.read().await.clone() {
+                if let Ok(topic_id) = FSDCore::parse_topic_id_hex(&hex) {
+                    core.delete_room(&topic_id).await;
+                }
+            }
+        }
+        for board_id in closed_boards.iter().chain(child_tab_ids.iter()) {
+            if let Err(err) = app_state.delete_board_async(board_id).await {
+                fsd_core::utils::log_warn(&format!(
+                    "[p2p] không xóa được bản cục bộ '{board_id}' sau khi phòng đóng: {err}"
+                ));
+            }
+        }
+    }
+    room_state.persist_rooms().await;
+    closed_boards
 }
 
 pub async fn broadcast_board_delta_and_ack(
@@ -3358,5 +3425,108 @@ mod tests {
         };
         assert!(!apply_presence_update(&mut entry, &self_presence, BoardAccessRole::CanEdit));
         assert!(!entry.peers.contains_key(&peer_local));
+    }
+
+    #[tokio::test]
+    async fn handle_room_closed_topic_deletes_guest_board_and_preserves_owner() {
+        let dir = std::env::temp_dir().join(format!(
+            "fsd-p2p-room-closed-test-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let app_state = AppState::new(dir.clone());
+        let room_state = P2pRoomState::with_data_root(&dir);
+        let guest_topic_hex = "11".repeat(32);
+        let owner_topic_hex = "22".repeat(32);
+
+        let guest_board_dir = dir.join("boards").join("guest-board");
+        let guest_tab_dir = dir.join("boards").join("guest-board-t2");
+        let owner_board_dir = dir.join("boards").join("owner-board");
+        std::fs::create_dir_all(&guest_board_dir).unwrap();
+        std::fs::create_dir_all(&guest_tab_dir).unwrap();
+        std::fs::create_dir_all(&owner_board_dir).unwrap();
+
+        let owner_peer_id = "aa".repeat(32);
+        let local_peer_id = "bb".repeat(32);
+        {
+            let mut guard = room_state.rooms_by_board.write().await;
+            guard.insert(
+                "guest-board".to_string(),
+                P2pRoomEntry {
+                    topic_hex: guest_topic_hex.clone(),
+                    join_code: "fsd-invite:guest".to_string(),
+                    local_peer_id: local_peer_id.clone(),
+                    owner_peer_id: Some(owner_peer_id.clone()),
+                    local_role: BoardAccessRole::CanView,
+                    peers: HashMap::new(),
+                    board_title: Some("Guest View".to_string()),
+                    use_remote_title: true,
+                    tabs: Some(vec![
+                        RoomTabMeta {
+                            id: "guest-board".to_string(),
+                            title: "Trang 1".to_string(),
+                            order: 0,
+                        },
+                        RoomTabMeta {
+                            id: "guest-board-t2".to_string(),
+                            title: "Trang 2".to_string(),
+                            order: 1,
+                        },
+                    ]),
+                    snapshots_migrated: false,
+                    connected_peers: HashSet::new(),
+                },
+            );
+            guard.insert(
+                "owner-board".to_string(),
+                P2pRoomEntry {
+                    topic_hex: owner_topic_hex.clone(),
+                    join_code: "fsd-invite:owner".to_string(),
+                    local_peer_id: local_peer_id.clone(),
+                    owner_peer_id: Some(local_peer_id.clone()),
+                    local_role: BoardAccessRole::CanEdit,
+                    peers: HashMap::new(),
+                    board_title: Some("Owner Room".to_string()),
+                    use_remote_title: false,
+                    tabs: None,
+                    snapshots_migrated: false,
+                    connected_peers: HashSet::new(),
+                },
+            );
+        }
+        {
+            let mut active = room_state.active_boards.write().await;
+            active.insert("guest-board".to_string());
+            active.insert("guest-board-t2".to_string());
+        }
+        room_state.persist_rooms().await;
+
+        let closed_guest =
+            handle_room_closed_topic(&room_state, &app_state, &guest_topic_hex).await;
+        assert_eq!(closed_guest, vec!["guest-board".to_string()]);
+        assert!(room_state.closed_topics.read().await.contains(&guest_topic_hex));
+        assert!(!room_state.rooms_by_board.read().await.contains_key("guest-board"));
+        assert!(!room_state.active_boards.read().await.contains("guest-board"));
+        assert!(!room_state.active_boards.read().await.contains("guest-board-t2"));
+        assert!(!app_state.board_exists("guest-board").await);
+        assert!(!app_state.board_exists("guest-board-t2").await);
+        assert!(!guest_board_dir.exists());
+        assert!(!guest_tab_dir.exists());
+
+        // Reload từ disk cũng không còn bản ghi guest-board và vẫn giữ closed_topics
+        let reloaded = P2pRoomState::with_data_root(&dir);
+        assert!(!reloaded.rooms_by_board.read().await.contains_key("guest-board"));
+        assert!(reloaded.closed_topics.read().await.contains(&guest_topic_hex));
+
+        // Owner entry không bao giờ bị xóa bởi RoomClosed
+        let closed_owner =
+            handle_room_closed_topic(&room_state, &app_state, &owner_topic_hex).await;
+        assert!(closed_owner.is_empty());
+        assert!(room_state.rooms_by_board.read().await.contains_key("owner-board"));
+        assert!(owner_board_dir.exists());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

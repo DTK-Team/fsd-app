@@ -286,12 +286,12 @@ impl FSDCore {
                     .await
                     .map_err(|err| anyhow::anyhow!("recovery join error: {err}"))??;
 
-            if recovered.needs_compaction {
-                if let Err(err) = save_doc_to_disk(&recovered.doc, &snapshot_path).await {
-                    log_error(&format!(
-                        "[RECOVERY] Compact sau khôi phục ({topic_id:?}) thất bại: {err}"
-                    ));
-                }
+            if recovered.needs_compaction
+                && let Err(err) = save_doc_to_disk(&recovered.doc, &snapshot_path).await
+            {
+                log_error(&format!(
+                    "[RECOVERY] Compact sau khôi phục ({topic_id:?}) thất bại: {err}"
+                ));
             }
 
             if recovered.source == LoadSource::Backup
@@ -920,6 +920,7 @@ impl FSDCore {
             .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn broadcast_cursor(
         &self,
         topic_id: &TopicId,
@@ -2820,18 +2821,18 @@ impl FSDCore {
             let mut winner_name: Option<String> = None;
             let mut mixed_winners = false;
             for id in &clear_ids {
-                if let Some(raw) = stamps_after.get(id) {
-                    if let Some(parsed) = parse_resolution_stamp(raw) {
-                        match &winner_id {
-                            None => {
-                                winner_id = Some(parsed.resolved_by);
-                                winner_name = Some(parsed.resolver_name);
-                            }
-                            Some(prev) if prev != &parsed.resolved_by => {
-                                mixed_winners = true;
-                            }
-                            _ => {}
+                if let Some(raw) = stamps_after.get(id)
+                    && let Some(parsed) = parse_resolution_stamp(raw)
+                {
+                    match &winner_id {
+                        None => {
+                            winner_id = Some(parsed.resolved_by);
+                            winner_name = Some(parsed.resolver_name);
                         }
+                        Some(prev) if prev != &parsed.resolved_by => {
+                            mixed_winners = true;
+                        }
+                        _ => {}
                     }
                 }
             }

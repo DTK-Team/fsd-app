@@ -280,7 +280,7 @@ export function useBoards(adapter: BackendAdapter) {
     return item.name.replace(/\.fsd$/i, "").trim() || item.id;
   }
 
-  async function enrichWithRoomState(item: WorkspaceBoardItem): Promise<WorkspaceBoardItem> {
+  async function enrichWithRoomState(item: WorkspaceBoardItem): Promise<WorkspaceBoardItem | null> {
     const sheetTabs = await readBoardSheetTabs(item.id, item.tabs);
     const withSheets = { ...item, tabs: sheetTabs };
     if (!adapter.getRoomShareState) return withSheets;
@@ -289,6 +289,9 @@ export function useBoards(adapter: BackendAdapter) {
       const isShared =
         state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
       if (!isShared) {
+        if (state.role === "kicked") {
+          return null;
+        }
         return withSheets.space === "team" ? { ...withSheets, peersOnline: 0 } : withSheets;
       }
       const onlineCount = countRemoteOnlinePeers(state.peers);
@@ -332,6 +335,14 @@ export function useBoards(adapter: BackendAdapter) {
           .map(async (board) => {
             const base = mapBoardMetaToItem(board, sharedEntries);
             const enriched = await enrichWithRoomState(base);
+            if (!enriched) {
+              clearBoardTabs(board.id);
+              if (board.id in sharedEntries) {
+                delete sharedEntries[board.id];
+                writeSharedSpaces(sharedEntries);
+              }
+              return null;
+            }
             if (enriched.space === "team") {
               sharedEntries[board.id] = {
                 spaceLabel: enriched.name.replace(/\.fsd$/i, "").trim() || board.id,
@@ -350,7 +361,9 @@ export function useBoards(adapter: BackendAdapter) {
           })
       );
       const updatedChildTabIds = getChildTabIds();
-      items.value = mappedRemote.filter((item) => !updatedChildTabIds.has(item.id));
+      items.value = mappedRemote.filter(
+        (item): item is WorkspaceBoardItem => item !== null && !updatedChildTabIds.has(item.id)
+      );
     } catch (err: unknown) {
       error.value = err instanceof Error ? err.message : "Không thể tải danh sách trang.";
     } finally {
@@ -687,6 +700,16 @@ export function useBoards(adapter: BackendAdapter) {
     if (!current) return;
 
     if (!isShared) {
+      if (state.role === "kicked") {
+        clearBoardTabs(boardId);
+        const entries = readSharedSpaces();
+        if (boardId in entries) {
+          delete entries[boardId];
+          writeSharedSpaces(entries);
+        }
+        items.value = items.value.filter((item) => item.id !== boardId);
+        return;
+      }
       if (current.space === "team" && (current.peersOnline !== 0 || current.peers !== undefined)) {
         items.value = items.value.map((item) =>
           item.id === boardId ? { ...item, peersOnline: 0, peers: undefined } : item
