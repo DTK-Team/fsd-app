@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { buildBlockNodes } from "../src/lib/canvas/blocks/build";
+import type { ShapeNode } from "@fsd/contract";
+import { blockExtent, buildBlockNodes } from "../src/lib/canvas/blocks/build";
 import { createNode } from "../src/lib/canvas/defaults";
 import { nodeBounds, type Bounds } from "../src/lib/canvas/frame";
 import { actorSpot, addsFrameOverlap } from "../src/lib/canvas/frameRules";
@@ -92,19 +93,21 @@ test("kéo cạnh thẻ: chữ giữ cỡ và chiều cao, ảnh nhận phần d
 
 test("tác nhân không đặt vào khung hệ thống và không đè tác nhân khác", () => {
   const boundary = buildBlockNodes(getBlock("uc-boundary")!, { x: 0, y: 0 }, []);
-  const size = { width: 120, height: 124 };
-  const first = actorSpot({ x: 120, y: 150 }, size, boundary);
-  const actor = buildBlockNodes(getBlock("uc-actor")!, first, boundary);
-  const second = actorSpot({ x: 120, y: 150 }, size, [...boundary, ...actor]);
+  const preset = getBlock("uc-actor")!;
+  const extent = blockExtent(preset);
   const frame = boundary.find((node) => node.kind === "frame")!;
   const apart = (a: Bounds, b: Bounds) =>
     a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
-  const boxOf = (at: { x: number; y: number }) => ({
-    left: at.x,
-    top: at.y,
-    right: at.x + size.width,
-    bottom: at.y + size.height,
-  });
-  for (const at of [first, second]) assert.ok(apart(boxOf(at), nodeBounds(frame)));
-  for (const part of actor) assert.ok(apart(boxOf(second), nodeBounds(part)));
+  const place = (at: { x: number; y: number }, nodes: ShapeNode[]) =>
+    buildBlockNodes(preset, actorSpot(at, extent, nodes), nodes);
+  // Giữa khung, sát phải khung và sát một tác nhân: chữ "Tác nhân" thò ra trái gốc đặt khối.
+  const first = place({ x: 120, y: 150 }, boundary);
+  const second = place({ x: 120, y: 150 }, [...boundary, ...first]);
+  const beside = place({ x: frame.x + frame.width + 5, y: 100 }, boundary);
+  for (const part of [...first, ...second, ...beside]) {
+    assert.ok(apart(nodeBounds(part), nodeBounds(frame)));
+  }
+  for (const part of second) {
+    for (const other of first) assert.ok(apart(nodeBounds(part), nodeBounds(other)));
+  }
 });

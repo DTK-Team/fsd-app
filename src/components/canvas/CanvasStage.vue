@@ -37,7 +37,12 @@ import { useEditGuard } from "../../composables/useEditGuard";
 import { useLayerOrder } from "../../composables/useLayerOrder";
 import { useMarquee } from "../../composables/useMarquee";
 import { useNodeTransform } from "../../composables/useNodeTransform";
-import { blockSize, centeredOrigin, buildBlockNodes } from "../../lib/canvas/blocks/build";
+import {
+  blockExtent,
+  blockSize,
+  centeredOrigin,
+  buildBlockNodes,
+} from "../../lib/canvas/blocks/build";
 import {
   endPoints,
   findTargetAt,
@@ -1165,7 +1170,7 @@ async function createBlockAt(blockId: string, point?: { x: number; y: number }) 
   // Không chỉ chỗ bằng chuột thì tác nhân tự tìm chỗ ngoài hệ thống, không đè tác nhân khác.
   const isPlacedByApp = !point && block.parts.some((part) => part.actor);
   const target = isPlacedByApp
-    ? actorSpot(spot, blockSize(block), [...board.nodes.value.values()])
+    ? actorSpot(spot, blockExtent(block), [...board.nodes.value.values()])
     : spot;
   const nodes = connectOnCreate(
     buildBlockNodes(block, target, board.nodes.value.values()).map((node) => {

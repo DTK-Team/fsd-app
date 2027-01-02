@@ -97,20 +97,23 @@ export function clampResize(from: Bounds, to: Bounds, fixed: readonly Bounds[]):
   }, to);
 }
 
-/** Chỗ trống gần `spot` nhất cho một tác nhân: ngoài mọi khung hệ thống và không đè tác nhân khác. */
+/**
+ * Chỗ trống gần `spot` nhất cho một tác nhân: ngoài mọi khung hệ thống và không đè tác nhân khác.
+ * `extent` là bốn mép của khối tính từ gốc đặt (chữ dưới tác nhân thò ra trái gốc).
+ */
 export function actorSpot(
   spot: { x: number; y: number },
-  size: { width: number; height: number },
+  extent: Bounds,
   nodes: readonly ShapeNode[]
 ) {
   const taken = nodes
     .filter((node) => isActor(node) || (node.kind === "frame" && !isExclusiveFrame(node)))
     .map(nodeBounds);
   const box = {
-    left: spot.x,
-    top: spot.y,
-    right: spot.x + size.width,
-    bottom: spot.y + size.height,
+    left: spot.x + extent.left,
+    top: spot.y + extent.top,
+    right: spot.x + extent.right,
+    bottom: spot.y + extent.bottom,
   };
   const { dx, dy } = freeShift([box], taken);
   return { x: spot.x + dx, y: spot.y + dy };

@@ -20,11 +20,12 @@ function partName(block: BlockPreset, part: BlockPart): string {
   return `${block.label} · ${detail}`;
 }
 
-/** Hộp bao của element, có tính các phần đã xoay quanh góc trên-trái của chúng. */
-export function blockSize(block: BlockPreset) {
+/** Bốn mép của element tính từ gốc đặt khối, có tính các phần đã xoay. Mép trái, trên có thể âm. */
+export function blockExtent(block: BlockPreset) {
   const corners = block.parts.flatMap((part) => {
     const angle = ((part.rotation ?? 0) * Math.PI) / 180;
     return [
+      [0, 0],
       [part.width, 0],
       [0, part.height],
       [part.width, part.height],
@@ -34,9 +35,17 @@ export function blockSize(block: BlockPreset) {
     }));
   });
   return {
-    width: Math.max(...corners.map((corner) => corner.x)),
-    height: Math.max(...corners.map((corner) => corner.y)),
+    left: Math.min(...corners.map((corner) => corner.x)),
+    top: Math.min(...corners.map((corner) => corner.y)),
+    right: Math.max(...corners.map((corner) => corner.x)),
+    bottom: Math.max(...corners.map((corner) => corner.y)),
   };
+}
+
+/** Kích thước element tính từ gốc đặt khối. */
+export function blockSize(block: BlockPreset) {
+  const { right, bottom } = blockExtent(block);
+  return { width: right, height: bottom };
 }
 
 /** Góc trên-trái để tâm của element nằm đúng tại `center`. */
