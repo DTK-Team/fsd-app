@@ -2,7 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildBlockNodes } from "../src/lib/canvas/blocks/build";
 import { createNode } from "../src/lib/canvas/defaults";
-import { addsFrameOverlap } from "../src/lib/canvas/frameRules";
+import { nodeBounds, type Bounds } from "../src/lib/canvas/frame";
+import { actorSpot, addsFrameOverlap } from "../src/lib/canvas/frameRules";
 import { resizeParts } from "../src/lib/canvas/group";
 import { buildHierarchy, unitOf } from "../src/lib/canvas/hierarchy";
 import { getBlock } from "../src/lib/canvas/library";
@@ -87,4 +88,23 @@ test("kéo cạnh thẻ: chữ giữ cỡ và chiều cao, ảnh nhận phần d
     if (node.kind === "text") assert.equal(after.height, node.height);
     if (node.kind === "image") assert.equal(after.height, node.height + 200);
   }
+});
+
+test("tác nhân không đặt vào khung hệ thống và không đè tác nhân khác", () => {
+  const boundary = buildBlockNodes(getBlock("uc-boundary")!, { x: 0, y: 0 }, []);
+  const size = { width: 120, height: 124 };
+  const first = actorSpot({ x: 120, y: 150 }, size, boundary);
+  const actor = buildBlockNodes(getBlock("uc-actor")!, first, boundary);
+  const second = actorSpot({ x: 120, y: 150 }, size, [...boundary, ...actor]);
+  const frame = boundary.find((node) => node.kind === "frame")!;
+  const apart = (a: Bounds, b: Bounds) =>
+    a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top;
+  const boxOf = (at: { x: number; y: number }) => ({
+    left: at.x,
+    top: at.y,
+    right: at.x + size.width,
+    bottom: at.y + size.height,
+  });
+  for (const at of [first, second]) assert.ok(apart(boxOf(at), nodeBounds(frame)));
+  for (const part of actor) assert.ok(apart(boxOf(second), nodeBounds(part)));
 });

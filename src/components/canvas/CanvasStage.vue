@@ -54,7 +54,7 @@ import {
   routeBounds,
 } from "../../lib/canvas/connector";
 import { findContainedNodes, nodeBounds, type Bounds } from "../../lib/canvas/frame";
-import { newFramesShift, isExclusiveFrame } from "../../lib/canvas/frameRules";
+import { actorSpot, newFramesShift, isExclusiveFrame } from "../../lib/canvas/frameRules";
 import { useZoomReveal } from "../../composables/useZoomReveal";
 import { DETAIL_MIN_SCALE, filterVisibleNodes, nodesInBox } from "../../lib/canvas/cull";
 import CanvasMiniMap from "./CanvasMiniMap.vue";
@@ -780,18 +780,17 @@ async function saveEntity(id: string, entity: Entity) {
   }
   const { x, y, width, height, rotation, text } = fitEntity(node, entity);
   const placement = { id, x, y, width, height, rotation };
+  // Tên lớp đi theo tên thực thể, trừ khi người dùng đã tự đặt tên khác.
   const wasNamedByEntity = node.name === readEntity(node.text).name;
+  const name = wasNamedByEntity && entity.name ? entity.name : undefined;
   // Giữ chữ mới trên màn hình cho tới khi lưu xong, kẻo bảng nháy về chữ cũ.
   entityDraft.value = { id, entity };
   try {
-    // Chữ và cỡ đi chung một lệnh để Hoàn tác một lần là về như trước.
+    // Chữ, tên lớp và cỡ đi chung một lệnh để Hoàn tác một lần là về như trước.
     await board.dispatch({
       type: "CommitTransform",
-      transforms: [{ ...placement, text }, ...connectors.followTransforms([placement], null)],
+      transforms: [{ ...placement, text, name }, ...connectors.followTransforms([placement], null)],
     });
-    if (wasNamedByEntity && entity.name && entity.name !== node.name) {
-      await board.dispatch({ type: "UpdateProps", id, patch: { name: entity.name } });
-    }
   } finally {
     entityDraft.value = null;
   }
@@ -1156,13 +1155,18 @@ async function createBlockAt(blockId: string, point?: { x: number; y: number }) 
   // Tác nhân đứng ngoài hệ thống: đang chọn khung hệ thống thì đặt cạnh khung.
   const isKeptOutside =
     frame !== null && !isExclusiveFrame(frame) && block.parts.some((part) => part.actor);
-  const target = point
+  const spot = point
     ? centeredOrigin(block, point)
     : !frame
       ? viewCenterWorld()
       : isKeptOutside
         ? pointBesideFrame(frame, blockSize(block))
         : pointInsideFrame(frame, blockSize(block));
+  // Không chỉ chỗ bằng chuột thì tác nhân tự tìm chỗ ngoài hệ thống, không đè tác nhân khác.
+  const isPlacedByApp = !point && block.parts.some((part) => part.actor);
+  const target = isPlacedByApp
+    ? actorSpot(spot, blockSize(block), [...board.nodes.value.values()])
+    : spot;
   const nodes = connectOnCreate(
     buildBlockNodes(block, target, board.nodes.value.values()).map((node) => {
       if (!isResponsiveTextNode(node)) return node;
@@ -1861,7 +1865,7 @@ defineExpose({
       v-if="cellEditor"
       :key="cellEditor.key"
       v-bind="cellEditor.box"
-      :label="cellEditor.field.field === 'type' ? 'Kiểu dữ liệu' : 'Chữ trên thực thể'"
+      :label="t(cellEditor.field.field === 'type' ? 'entity.type' : 'entity.cell')"
       @preview="previewCell(cellEditor.id, cellEditor.field, $event)"
       @save="saveCell(cellEditor.id, cellEditor.field, $event)"
       @cancel="closeEntityEditor"

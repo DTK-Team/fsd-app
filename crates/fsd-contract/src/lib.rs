@@ -401,6 +401,9 @@ pub struct ShapeTransform {
     pub width: f64,
     pub height: f64,
     pub rotation: f64,
+    /// Sets `name` in the same undo step as the geometry; absent keeps it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
     /// Sets `text` in the same undo step as the geometry; absent keeps it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub text: Option<String>,

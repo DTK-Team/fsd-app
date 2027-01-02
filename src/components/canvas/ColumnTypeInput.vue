@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { useLocale } from "../../composables/useLocale";
 import { computed, nextTick, onBeforeUnmount, ref } from "vue";
 import { Check, ChevronDown } from "lucide-vue-next";
 
@@ -22,6 +23,7 @@ const MENU_WIDTH = 148;
 const GAP = 4;
 
 const model = defineModel<string>({ required: true });
+const { t } = useLocale();
 const emit = defineEmits<{ enter: [event: KeyboardEvent] }>();
 
 const field = ref<HTMLElement>();
@@ -106,10 +108,10 @@ onBeforeUnmount(close);
       ref="input"
       v-model="model"
       role="combobox"
-      aria-label="Kiểu dữ liệu"
+      :aria-label="t('entity.type')"
       :aria-expanded="isOpen"
       autocomplete="off"
-      placeholder="Kiểu"
+      :placeholder="t('entity.typeShort')"
       maxlength="40"
       class="w-full rounded border border-[var(--border-default)] bg-transparent py-1 pl-1.5 pr-5 outline-none focus:border-[var(--accent-primary)]"
       @click="open()"
@@ -123,7 +125,7 @@ onBeforeUnmount(close);
     <button
       type="button"
       tabindex="-1"
-      aria-label="Chọn kiểu dữ liệu"
+      :aria-label="t('entity.typePick')"
       class="absolute inset-y-0 right-0 flex w-5 items-center justify-center text-[var(--text-secondary)]"
       @pointerdown.prevent="toggle"
     >

@@ -1776,6 +1776,9 @@ fn apply_command_delta_to_record(
                         node.width = t.width;
                         node.height = t.height;
                         node.rotation = t.rotation;
+                        if let Some(name) = &t.name {
+                            node.name = name.clone();
+                        }
                         if let Some(text) = &t.text {
                             node.text = Some(text.clone());
                         }
@@ -1790,6 +1793,9 @@ fn apply_command_delta_to_record(
                         node.width = t.width;
                         node.height = t.height;
                         node.rotation = t.rotation;
+                        if let Some(name) = &t.name {
+                            node.name = name.clone();
+                        }
                         if let Some(text) = &t.text {
                             node.text = Some(text.clone());
                         }
@@ -3728,6 +3734,7 @@ mod tests {
                         width: 200.0,
                         height: 120.0,
                         rotation: 0.0,
+                        name: None,
                         text: None,
                     }],
                 },
@@ -4676,6 +4683,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn one_undo_reverts_name_and_text_committed_with_a_transform() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!("fsd-undo-name-test-{nanos}"));
+        let state = AppState::new(root.clone());
+        let board_id = "board-undo-name";
+        let node = sample_node("n1", 10.0, 20.0);
+        state
+            .dispatch_command_with_delta_async(
+                board_id,
+                BoardCommand::CreateShape { node: node.clone() },
+            )
+            .await
+            .unwrap();
+        state
+            .dispatch_command_with_delta_async(
+                board_id,
+                BoardCommand::CommitTransform {
+                    transforms: vec![ShapeTransform {
+                        id: "n1".to_string(),
+                        x: node.x,
+                        y: node.y,
+                        width: node.width,
+                        height: node.height,
+                        rotation: node.rotation,
+                        name: Some("Renamed".to_string()),
+                        text: Some("new text".to_string()),
+                    }],
+                },
+            )
+            .await
+            .unwrap();
+        let changed = state.open_board_async(board_id).await.unwrap();
+        assert_eq!(changed.nodes[0].name, "Renamed");
+
+        state.undo_board_async(board_id).await.unwrap();
+        let undone = state.open_board_async(board_id).await.unwrap();
+        assert_eq!(undone.nodes[0].name, node.name);
+        assert_eq!(undone.nodes[0].text, node.text);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
+    #[tokio::test]
     async fn undo_redo_tracks_local_ops_excludes_remote_and_emits_delta() {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -4716,6 +4768,7 @@ mod tests {
                         width: 160.0,
                         height: 100.0,
                         rotation: 0.0,
+                        name: None,
                         text: None,
                     }],
                 },
@@ -4835,6 +4888,7 @@ mod tests {
                         width: 160.0,
                         height: 100.0,
                         rotation: 0.0,
+                        name: None,
                         text: None,
                     }],
                 },
@@ -4890,6 +4944,7 @@ mod tests {
                                 width: 160.0,
                                 height: 100.0,
                                 rotation: 0.0,
+                                name: None,
                                 text: None,
                             }],
                         },
@@ -4947,6 +5002,7 @@ mod tests {
                         width: 160.0,
                         height: 100.0,
                         rotation: 0.0,
+                        name: None,
                         text: None,
                     }],
                 },
@@ -5009,6 +5065,7 @@ mod tests {
                             width: 200.0,
                             height: 150.0,
                             rotation: 15.0,
+                            name: None,
                             text: None,
                         }],
                     },

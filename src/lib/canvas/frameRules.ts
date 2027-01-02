@@ -1,6 +1,6 @@
 import type { ShapeNode, ShapeTransform } from "@fsd/contract";
 import { nodeBounds, type Bounds } from "./frame";
-import { groupOf } from "./membership";
+import { groupOf, isActor } from "./membership";
 
 /*
  * Quy tắc: hai Frame không đè lên nhau và không lồng vào nhau. Chạm mép thì được.
@@ -95,4 +95,23 @@ export function clampResize(from: Bounds, to: Bounds, fixed: readonly Bounds[]):
     // Vốn đã đè nhau (board cũ) thì không chặn.
     return stops.sort((a, b) => area(b) - area(a))[0] ?? box;
   }, to);
+}
+
+/** Chỗ trống gần `spot` nhất cho một tác nhân: ngoài mọi khung hệ thống và không đè tác nhân khác. */
+export function actorSpot(
+  spot: { x: number; y: number },
+  size: { width: number; height: number },
+  nodes: readonly ShapeNode[]
+) {
+  const taken = nodes
+    .filter((node) => isActor(node) || (node.kind === "frame" && !isExclusiveFrame(node)))
+    .map(nodeBounds);
+  const box = {
+    left: spot.x,
+    top: spot.y,
+    right: spot.x + size.width,
+    bottom: spot.y + size.height,
+  };
+  const { dx, dy } = freeShift([box], taken);
+  return { x: spot.x + dx, y: spot.y + dy };
 }

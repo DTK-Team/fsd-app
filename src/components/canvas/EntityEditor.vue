@@ -1,16 +1,18 @@
 <script setup lang="ts">
+import { useLocale } from "../../composables/useLocale";
 import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ArrowDown, ArrowUp, KeyRound, Plus, X } from "lucide-vue-next";
 import ColumnTypeInput from "./ColumnTypeInput.vue";
 import type { Column, Entity } from "../../lib/canvas/entity";
 
 const props = defineProps<{ entity: Entity; left: number; top: number }>();
+const { t } = useLocale();
 const emit = defineEmits<{ preview: [entity: Entity]; save: [entity: Entity]; cancel: [] }>();
 
 const FLAGS = [
-  { key: "fk", label: "FK", title: "Khóa ngoại" },
-  { key: "unique", label: "U", title: "Duy nhất" },
-  { key: "nullable", label: "N", title: "Cho phép rỗng" },
+  { key: "fk", label: "FK", title: "entity.fk" },
+  { key: "unique", label: "U", title: "entity.unique" },
+  { key: "nullable", label: "N", title: "entity.nullable" },
 ] as const;
 
 const draft = reactive<Entity>({
@@ -79,7 +81,7 @@ onBeforeUnmount(() => window.removeEventListener("pointerdown", onOutsidePointer
   <div
     ref="root"
     role="dialog"
-    aria-label="Sửa thực thể"
+    :aria-label="t('entity.dialog')"
     class="absolute z-40 w-[430px] rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] p-2.5 text-xs text-[var(--text-primary)] shadow-lg"
     :style="position"
     @keydown.stop
@@ -89,8 +91,8 @@ onBeforeUnmount(() => window.removeEventListener("pointerdown", onOutsidePointer
   >
     <input
       v-model="draft.name"
-      aria-label="Tên thực thể"
-      placeholder="Tên thực thể"
+      :aria-label="t('entity.name')"
+      :placeholder="t('entity.name')"
       maxlength="80"
       class="mb-2 w-full rounded border border-[var(--border-default)] bg-transparent px-2 py-1 font-semibold outline-none focus:border-[var(--accent-primary)]"
     />
@@ -98,7 +100,7 @@ onBeforeUnmount(() => window.removeEventListener("pointerdown", onOutsidePointer
       <div v-for="(column, index) in draft.columns" :key="index" class="flex items-center gap-1">
         <button
           type="button"
-          title="Khóa chính"
+          :title="t('entity.pk')"
           :aria-pressed="Boolean(column.pk)"
           class="flex size-6 shrink-0 items-center justify-center rounded border border-[var(--border-default)]"
           :class="column.pk && 'bg-[var(--accent-primary)] text-white'"
@@ -109,8 +111,8 @@ onBeforeUnmount(() => window.removeEventListener("pointerdown", onOutsidePointer
         <input
           v-model="column.name"
           data-column-name
-          aria-label="Tên thuộc tính"
-          placeholder="Tên thuộc tính"
+          :aria-label="t('entity.attribute')"
+          :placeholder="t('entity.attribute')"
           maxlength="80"
           class="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-transparent px-1.5 py-1 outline-none focus:border-[var(--accent-primary)]"
           @keydown.enter.prevent="onEnter($event, index)"
@@ -120,7 +122,7 @@ onBeforeUnmount(() => window.removeEventListener("pointerdown", onOutsidePointer
           v-for="flag in FLAGS"
           :key="flag.key"
           type="button"
-          :title="flag.title"
+          :title="t(flag.title)"
           :aria-pressed="Boolean(column[flag.key])"
           class="h-6 w-6 shrink-0 rounded border border-[var(--border-default)] text-[10px] font-semibold"
           :class="column[flag.key] && 'bg-[var(--accent-primary)] text-white'"
@@ -128,18 +130,23 @@ onBeforeUnmount(() => window.removeEventListener("pointerdown", onOutsidePointer
         >
           {{ flag.label }}
         </button>
-        <button type="button" title="Lên" :disabled="index === 0" @click="move(index, -1)">
+        <button
+          type="button"
+          :title="t('entity.moveUp')"
+          :disabled="index === 0"
+          @click="move(index, -1)"
+        >
           <ArrowUp class="size-3.5" :class="index === 0 && 'opacity-30'" />
         </button>
         <button
           type="button"
-          title="Xuống"
+          :title="t('entity.moveDown')"
           :disabled="index === draft.columns.length - 1"
           @click="move(index, 1)"
         >
           <ArrowDown class="size-3.5" :class="index === draft.columns.length - 1 && 'opacity-30'" />
         </button>
-        <button type="button" title="Xóa thuộc tính" @click="draft.columns.splice(index, 1)">
+        <button type="button" :title="t('entity.remove')" @click="draft.columns.splice(index, 1)">
           <X class="size-3.5" />
         </button>
       </div>
@@ -150,14 +157,14 @@ onBeforeUnmount(() => window.removeEventListener("pointerdown", onOutsidePointer
         class="flex items-center gap-1 rounded px-1.5 py-1 font-medium text-[var(--accent-primary)]"
         @click="addColumn()"
       >
-        <Plus class="size-3.5" /> Thêm thuộc tính
+        <Plus class="size-3.5" /> {{ t("entity.add") }}
       </button>
       <button
         type="button"
         class="rounded bg-[var(--accent-primary)] px-3 py-1 font-medium text-white"
         @click="finish(true)"
       >
-        Xong
+        {{ t("entity.done") }}
       </button>
     </div>
   </div>
