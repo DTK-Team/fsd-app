@@ -197,13 +197,19 @@ pub fn json_values_equal(a: &JsonValue, b: &JsonValue) -> bool {
     }
 }
 
+type ThreeWayNodes = (
+    BTreeMap<String, JsonValue>,
+    BTreeMap<String, JsonValue>,
+    BTreeMap<String, JsonValue>,
+);
+
 /// Tách 3 bản `(ancestor, local, remote)` trước khi gọi `doc.import(remote_bytes)` trên bản thật.
 /// Trả về `Ok(None)` nếu gói `remote_bytes` chỉ là fast-forward (không có chỉnh sửa đồng thời).
 pub fn extract_three_way_nodes(
     local_doc: &LoroDoc,
     remote_bytes: &[u8],
     tab_id: Option<&str>,
-) -> anyhow::Result<Option<(BTreeMap<String, JsonValue>, BTreeMap<String, JsonValue>, BTreeMap<String, JsonValue>)>> {
+) -> anyhow::Result<Option<ThreeWayNodes>> {
     let meta = LoroDoc::decode_import_blob_meta(remote_bytes, false)?;
     let local_frontiers = local_doc.oplog_frontiers();
     let local_vv = local_doc.oplog_vv();
@@ -1061,7 +1067,7 @@ mod tests {
         .unwrap();
         write_conflict_resolution_stamps(
             &peer_a,
-            &[cid.clone()],
+            std::slice::from_ref(&cid),
             &ConflictResolutionStamp {
                 resolved_by: "peer-a".to_string(),
                 resolver_name: "Alice".to_string(),
@@ -1085,7 +1091,7 @@ mod tests {
         .unwrap();
         write_conflict_resolution_stamps(
             &peer_b,
-            &[cid.clone()],
+            std::slice::from_ref(&cid),
             &ConflictResolutionStamp {
                 resolved_by: "peer-b".to_string(),
                 resolver_name: "Bob".to_string(),

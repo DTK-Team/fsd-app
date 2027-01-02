@@ -1,6 +1,14 @@
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { AlertTriangle, ArrowLeft, FileText, ShieldOff, WifiOff, X } from "lucide-vue-next";
+import {
+  AlertTriangle,
+  ArrowLeft,
+  DoorClosed,
+  FileText,
+  ShieldOff,
+  WifiOff,
+  X,
+} from "lucide-vue-next";
 import type {
   BoardAccessRole,
   BoardMeta,
@@ -19,6 +27,14 @@ import {
   setSavedFsdPath,
 } from "../lib/fsdArchiveUi";
 import { validateBoardName } from "../lib/home/boardValidation";
+import {
+  formatPeerName,
+  isRawPeerId,
+  peerColor,
+  peerInitials,
+  readStoredDisplayName,
+  sortRoomPeers,
+} from "../lib/workspace/peerDisplay";
 import { notify } from "../lib/notify";
 import {
   createSheetView,
@@ -83,30 +99,13 @@ const rightCollapsed = ref(false);
 const canEdit = ref(true);
 const exportingArchive = ref(false);
 const selectedIds = ref<string[]>([]);
-const PEER_COLORS = ["#047857", "#7c3aed", "#b45309", "#2563eb", "#db2777", "#0e7490"] as const;
-
-function peerColor(peerId: string): string {
-  if (peerId === "local") return "#18181b";
-  let hash = 0;
-  for (let i = 0; i < peerId.length; i += 1) {
-    hash = (hash * 31 + peerId.charCodeAt(i)) >>> 0;
-  }
-  return PEER_COLORS[hash % PEER_COLORS.length];
-}
-
-function peerInitials(displayName: string, peerId: string): string {
-  const source = (displayName.trim() || peerId.trim() || "?").replace(/[^a-zA-Z0-9\p{L}\s]/gu, "");
-  const parts = source.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-  }
-  return source.slice(0, 2).toUpperCase() || "?";
-}
 
 const roomIsShared = ref(false);
 const roomJoinCode = ref("");
 const roomLocalRole = ref<BoardAccessRole>("can_edit");
+const roomClosedByOwner = ref(false);
 const isKicked = computed(() => roomIsShared.value && roomLocalRole.value === "kicked");
+const isAccessBlocked = computed(() => isKicked.value || roomClosedByOwner.value);
 const roomLocalIsOwner = ref(false);
 const roomPeers = ref<RoomPeerPresence[]>([]);
 const roomConnectedPeerCount = ref(0);
@@ -221,13 +220,20 @@ interface VisibleRemoteCursor {
 }
 
 const visibleRemoteCursors = computed<VisibleRemoteCursor[]>(() => {
-  if (!roomIsShared.value || isKicked.value) return [];
+  if (!roomIsShared.value || isAccessBlocked.value) return [];
   const result: VisibleRemoteCursor[] = [];
   for (const payload of Object.values(remoteCursors.value)) {
     if (!payload.cursor || payload.peerId === "local") continue;
     const peer = roomPeers.value.find((p) => p.peerId === payload.peerId);
-    const label =
-      peer?.displayName?.trim() || payload.peerName?.trim() || payload.peerId.slice(0, 8);
+    const peerLabel =
+      peer?.displayName && !isRawPeerId(peer.displayName, payload.peerId)
+        ? peer.displayName.trim()
+        : "";
+    const payloadLabel =
+      payload.peerName && !isRawPeerId(payload.peerName, payload.peerId)
+        ? payload.peerName.trim()
+        : "";
+    const label = peerLabel || payloadLabel || formatPeerName(undefined, payload.peerId);
     result.push({
       peerId: payload.peerId,
       label,
@@ -429,16 +435,18 @@ function scheduleCursorExpiry(peerId: string): void {
 }
 
 const collaborators = computed<CollaboratorAvatar[]>(() => {
-  if (!roomIsShared.value || isKicked.value) return [];
+  if (!roomIsShared.value || isAccessBlocked.value) return [];
   const seen = new Set<string>();
   const list: CollaboratorAvatar[] = [];
   const add = (id: string, displayName: string) => {
     if (!id || seen.has(id)) return;
     seen.add(id);
-    const label = displayName.trim() || id;
+    const label = formatPeerName(displayName, id);
     list.push({ id, initials: peerInitials(label, id), name: label, color: peerColor(id) });
   };
-  for (const peer of roomPeers.value) if (peer.online) add(peer.peerId, peer.displayName);
+  for (const peer of sortRoomPeers(roomPeers.value)) {
+    if (peer.online) add(peer.peerId, peer.displayName);
+  }
   for (const payload of Object.values(remoteCursors.value)) add(payload.peerId, payload.peerName);
   return list;
 });
@@ -687,6 +695,7 @@ async function exportBoardToPath(boardId: string, destPath: string): Promise<voi
 }
 
 async function handleSaveAs(): Promise<void> {
+  if (isAccessBlocked.value) return;
   if (!canEdit.value) {
     notify.readOnly();
     return;
@@ -717,6 +726,7 @@ async function handleSaveAs(): Promise<void> {
 }
 
 async function handleSave(): Promise<void> {
+  if (isAccessBlocked.value) return;
   if (!canEdit.value) {
     notify.readOnly();
     return;
@@ -780,12 +790,16 @@ function applyRoomState(state: {
   const shared =
     state.isShared ?? (Boolean(state.joinCode) && !state.joinCode.startsWith("fsd-room:"));
   const kicked = shared && state.role === "kicked";
+  const roomClosed = !shared && state.role === "kicked";
   const prevRole = roomIsShared.value ? roomLocalRole.value : null;
   roomIsShared.value = shared;
   roomLocalRole.value = state.role;
-  if (kicked) {
-    lastNotifiedRoomKey = `${activeBoardId.value}:kicked`;
+  roomClosedByOwner.value = roomClosed;
+  if (kicked || roomClosed) {
+    lastNotifiedRoomKey = `${activeBoardId.value}:${roomClosed ? "closed" : "kicked"}`;
     notify.dismiss("room-access-role");
+    notify.dismiss("p2p-connection");
+    notify.dismiss("close-room");
     roomJoinCode.value = "";
     roomLocalIsOwner.value = false;
     roomPeers.value = [];
@@ -795,6 +809,10 @@ function applyRoomState(state: {
     clearCursorExpiryTimers();
     unsubscribeEphemeral?.();
     unsubscribeEphemeral = null;
+    if (roomClosed) {
+      unsubscribeRoomState?.();
+      unsubscribeRoomState = null;
+    }
     unsubscribeConflicts?.();
     unsubscribeConflicts = null;
     unsubscribeConflictsResolved?.();
@@ -808,6 +826,9 @@ function applyRoomState(state: {
       offlineGraceTimer = null;
     }
     isOfflineShared.value = false;
+    if (roomClosed) {
+      emit("board-unshared", activeBoardId.value);
+    }
     return;
   }
   roomJoinCode.value = shared ? state.joinCode : "";
@@ -857,13 +878,14 @@ function resetRoomState(): void {
   roomIsShared.value = false;
   roomJoinCode.value = "";
   roomLocalRole.value = "can_edit";
+  roomClosedByOwner.value = false;
   roomLocalIsOwner.value = false;
   roomPeers.value = [];
   roomConnectedPeerCount.value = 0;
 }
 
 function handleShare() {
-  if (isKicked.value) return;
+  if (isAccessBlocked.value) return;
   shareError.value = null;
   showShareModal.value = true;
   void loadRoomPeers(activeBoardId.value);
@@ -1003,7 +1025,7 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
   remoteCursors.value = {};
   resetRoomState();
   await loadRoomPeers(boardId);
-  if (activeBoardId.value !== boardId) return;
+  if (activeBoardId.value !== boardId || isAccessBlocked.value) return;
   if (props.adapter.subscribeRoomState) {
     const unsubRoom = await props.adapter
       .subscribeRoomState(boardId, (state) => {
@@ -1012,15 +1034,14 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
         }
       })
       .catch(() => null);
-    if (activeBoardId.value !== boardId) {
+    if (activeBoardId.value !== boardId || isAccessBlocked.value) {
       unsubRoom?.();
       return;
     }
     unsubscribeRoomState = unsubRoom;
   }
-  if (isKicked.value) return;
   const unsubEphemeral = await props.adapter.subscribeEphemeral(boardId, (payload) => {
-    if (isKicked.value || !payload.cursor || activeBoardId.value !== boardId) return;
+    if (isAccessBlocked.value || !payload.cursor || activeBoardId.value !== boardId) return;
     if (payload.peerId === "local") return;
     const cursorSheetId = payload.sheetId?.trim() || MAIN_SHEET_ID;
     if (cursorSheetId !== activeSheetId.value) {
@@ -1047,7 +1068,7 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
     }
     scheduleCursorExpiry(payload.peerId);
   });
-  if (activeBoardId.value !== boardId || isKicked.value) {
+  if (activeBoardId.value !== boardId || isAccessBlocked.value) {
     unsubEphemeral();
     return;
   }
@@ -1055,7 +1076,7 @@ async function bindEphemeralCursors(boardId: string): Promise<void> {
 }
 
 function sendCursorPosition(x: number, y: number): void {
-  if (!roomIsShared.value || isKicked.value || !props.adapter.publishCursor) return;
+  if (!roomIsShared.value || isAccessBlocked.value || !props.adapter.publishCursor) return;
   // Single-flight coalescing: nếu lệnh trước đang bay qua IPC/mạng, chỉ giữ tọa độ mới nhất để gửi kế tiếp.
   if (cursorSendInFlight) {
     pendingCursorCoords = { x, y };
@@ -1099,7 +1120,7 @@ function sendCursorPosition(x: number, y: number): void {
 }
 
 function handlePointerMove(e: PointerEvent): void {
-  if (!roomIsShared.value || isKicked.value || !props.adapter.publishCursor) return;
+  if (!roomIsShared.value || isAccessBlocked.value || !props.adapter.publishCursor) return;
   const rect = getViewportRect();
   if (!rect) return;
   const x = e.clientX - rect.left;
@@ -1150,12 +1171,12 @@ const {
 });
 
 function handleExport() {
-  if (isKicked.value) return;
+  if (isAccessBlocked.value) return;
   openExportModal();
 }
 
 function onKeyDown(e: KeyboardEvent) {
-  if (isKicked.value) return;
+  if (isAccessBlocked.value) return;
   const isMod = e.ctrlKey || e.metaKey;
   if (isMod && e.key.toLowerCase() === "s") {
     e.preventDefault();
@@ -1228,7 +1249,7 @@ let conflictsBindToken = 0;
 const isRoomDisconnected = computed(
   () =>
     roomIsShared.value &&
-    !isKicked.value &&
+    !isAccessBlocked.value &&
     roomConnectedPeerCount.value === 0 &&
     !roomPeers.value.some((p) => p.peerId !== "local" && p.online)
 );
@@ -1238,7 +1259,7 @@ const OFFLINE_BANNER_GRACE_MS = 4000;
 const notifiedWarningKeys = new Set<string>();
 
 watch(
-  [isRoomDisconnected, roomIsShared, isKicked],
+  [isRoomDisconnected, roomIsShared, isAccessBlocked],
   ([disconnected, shared, kicked]) => {
     if (shared && !kicked) {
       void notify.ensureSystemPermission();
@@ -1357,11 +1378,11 @@ watch(
 
 // Khóa thao tác chỉnh sửa trên canvas và sidebar khi modal Diff View đang mở (spec 4A).
 const effectiveCanEdit = computed(
-  () => !isKicked.value && canEdit.value && mergeConflicts.value.length === 0
+  () => !isAccessBlocked.value && canEdit.value && mergeConflicts.value.length === 0
 );
 
 const readOnlyReason = computed<"kicked" | "conflict" | "view">(() => {
-  if (isKicked.value) return "kicked";
+  if (isAccessBlocked.value) return "kicked";
   if (canEdit.value && mergeConflicts.value.length > 0) return "conflict";
   return "view";
 });
@@ -1377,14 +1398,14 @@ async function bindMergeConflicts(boardId: string): Promise<void> {
   unsubscribeConflictsResolved?.();
   unsubscribeConflictsResolved = null;
   conflictError.value = null;
-  if (isKicked.value) {
+  if (isAccessBlocked.value) {
     mergeConflicts.value = [];
     return;
   }
   if (props.adapter.getMergeConflicts) {
     try {
       const existing = await props.adapter.getMergeConflicts(boardId);
-      if (token === conflictsBindToken && !isKicked.value) {
+      if (token === conflictsBindToken && !isAccessBlocked.value) {
         mergeConflicts.value = existing;
       }
     } catch {
@@ -1393,16 +1414,16 @@ async function bindMergeConflicts(boardId: string): Promise<void> {
   } else {
     mergeConflicts.value = [];
   }
-  if (props.adapter.subscribeMergeConflicts && !isKicked.value) {
+  if (props.adapter.subscribeMergeConflicts && !isAccessBlocked.value) {
     try {
       const unsub = await props.adapter.subscribeMergeConflicts(boardId, (conflicts) => {
-        if (isKicked.value) return;
+        if (isAccessBlocked.value) return;
         mergeConflicts.value = conflicts;
         if (conflicts.length === 0) {
           conflictError.value = null;
         }
       });
-      if (token !== conflictsBindToken || isKicked.value) {
+      if (token !== conflictsBindToken || isAccessBlocked.value) {
         unsub();
         return;
       }
@@ -1411,12 +1432,12 @@ async function bindMergeConflicts(boardId: string): Promise<void> {
       // Không chặn mở editor nếu không đăng ký được listener conflict.
     }
   }
-  if (props.adapter.subscribeMergeConflictsResolved && !isKicked.value) {
+  if (props.adapter.subscribeMergeConflictsResolved && !isAccessBlocked.value) {
     try {
       const unsubResolved = await props.adapter.subscribeMergeConflictsResolved(
         boardId,
         (event) => {
-          if (isKicked.value) return;
+          if (isAccessBlocked.value) return;
           if (event.concurrent) {
             const title = event.resolvedByIsLocal
               ? "Đã giữ bản hợp nhất của bạn"
@@ -1434,7 +1455,7 @@ async function bindMergeConflicts(boardId: string): Promise<void> {
           }
         }
       );
-      if (token !== conflictsBindToken || isKicked.value) {
+      if (token !== conflictsBindToken || isAccessBlocked.value) {
         unsubResolved();
         return;
       }
@@ -1527,7 +1548,9 @@ watch(
       void props.adapter.setRoomActive?.(prevId, false).catch(() => undefined);
     }
     if (nextId) {
-      void props.adapter.setRoomActive?.(nextId, true).catch(() => undefined);
+      void props.adapter
+        .setRoomActive?.(nextId, true, readStoredDisplayName() || undefined)
+        .catch(() => undefined);
     }
   }
 );
@@ -1539,7 +1562,9 @@ onMounted(() => {
     viewportResizeObserver = new ResizeObserver(invalidateViewportRect);
     viewportResizeObserver.observe(canvasViewportRef.value);
   }
-  void props.adapter.setRoomActive?.(props.board.id, true).catch(() => undefined);
+  void props.adapter
+    .setRoomActive?.(props.board.id, true, readStoredDisplayName() || undefined)
+    .catch(() => undefined);
   void syncBoardAccessOnOpen(props.board.id);
   void bindEphemeralCursors(activeBoardId.value);
   void bindFsdSync(activeBoardId.value);
@@ -1781,7 +1806,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
 
 <template>
   <div
-    v-if="isKicked"
+    v-if="isAccessBlocked"
     class="flex h-full flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--text-primary)]"
   >
     <header
@@ -1799,7 +1824,7 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
         class="inline-flex items-center gap-1.5 rounded-full border border-[color-mix(in_srgb,var(--danger)_24%,transparent)] bg-[var(--danger-soft)] px-2.5 py-0.5 text-[11.5px] font-medium text-[var(--danger-text)]"
       >
         <span class="h-1.5 w-1.5 rounded-full bg-[var(--danger)]" aria-hidden="true" />
-        Đã thu hồi quyền
+        {{ roomClosedByOwner ? "Phòng đã đóng" : "Đã thu hồi quyền" }}
       </span>
     </header>
 
@@ -1822,21 +1847,27 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
         <div
           class="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl border border-[color-mix(in_srgb,var(--danger)_24%,transparent)] bg-[var(--danger-soft)] text-[var(--danger-text)]"
         >
-          <ShieldOff class="h-6 w-6" aria-hidden="true" />
+          <DoorClosed v-if="roomClosedByOwner" class="h-6 w-6" aria-hidden="true" />
+          <ShieldOff v-else class="h-6 w-6" aria-hidden="true" />
         </div>
 
         <h1
           id="access-revoked-title"
           class="mt-5 text-[19px] font-semibold leading-snug tracking-[-0.015em] text-[var(--text-primary)]"
         >
-          Bạn không còn quyền truy cập tệp này
+          {{
+            roomClosedByOwner ? "Phòng cộng tác đã bị đóng" : "Bạn không còn quyền truy cập tệp này"
+          }}
         </h1>
         <p
           id="access-revoked-desc"
           class="mt-2 text-[13.5px] leading-relaxed text-[var(--text-secondary)]"
         >
-          Chủ phòng đã mời bạn rời khỏi phòng cộng tác. Toàn bộ nội dung bảng vẽ và quá trình đồng
-          bộ dữ liệu đã được ngắt.
+          {{
+            roomClosedByOwner
+              ? "Chủ phòng đã đóng hoặc xóa phòng cộng tác này. Toàn bộ nội dung bảng vẽ và quá trình đồng bộ dữ liệu đã được ngắt."
+              : "Chủ phòng đã mời bạn rời khỏi phòng cộng tác. Toàn bộ nội dung bảng vẽ và quá trình đồng bộ dữ liệu đã được ngắt."
+          }}
         </p>
 
         <div
@@ -1866,7 +1897,11 @@ defineExpose({ save: handleSave, saveAs: handleSaveAs, export: handleExport });
         </button>
 
         <p class="mt-4 text-[12px] leading-snug text-[var(--text-secondary)]">
-          Cần truy cập lại? Hãy liên hệ chủ phòng để nhận mã mời mới.
+          {{
+            roomClosedByOwner
+              ? "Cần tiếp tục cộng tác? Hãy liên hệ chủ phòng để nhận mã mời phòng mới."
+              : "Cần truy cập lại? Hãy liên hệ chủ phòng để nhận mã mời mới."
+          }}
         </p>
       </section>
     </main>

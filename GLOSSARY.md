@@ -41,7 +41,7 @@ A lightweight transform preview (`id`, `x`, `y`, optional `width`, `height`, `ro
 _Avoid_: Ghost shape, preview node
 
 **TeamSpace**:
-A shared P2P folder containing multiple `.fsd` **Board** files, discovered via a single `joinCode` with folder-level `Can view` / `Can edit` permissions (each **Board** inside still maps to its own `LoroDoc`).
+The shared P2P workspace section on the Home screen (`space: "team"`) holding shared `.fsd` **Board** rooms. Each shared **Board** maps to its own P2P room (`joinCode`, `topic_hex`, and `LoroDoc`) with room-level `Can edit` / `Can view` / `Kicked` permissions enforced across the **Board** and all of its internal sheet tabs (`TabFile` entries in `document.json`).
 _Avoid_: Workspace room, shared drive
 
 **Board**:

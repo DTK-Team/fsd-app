@@ -131,10 +131,10 @@ pub fn append_wal_frame_sync(wal_path: &Path, payload: &[u8]) -> anyhow::Result<
     file.sync_all()?;
 
     // Chỉ cần fsync thư mục cha khi vừa tạo file WAL mới để bền vững directory entry
-    if !existed {
-        if let Some(parent) = parent_dir{
-            crate::utils::save::sync_dir(parent)?;
-        }
+    if !existed
+        && let Some(parent) = parent_dir
+    {
+        crate::utils::save::sync_dir(parent)?;
     }
 
     Ok((WAL_HEADER_LEN + payload.len()) as u64)

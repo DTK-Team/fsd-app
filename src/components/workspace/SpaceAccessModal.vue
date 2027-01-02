@@ -5,8 +5,12 @@ import type { BoardAccessRole } from "@fsd/contract";
 import type { RoomPeerPresence } from "../../adapters/backendAdapter";
 import PeerRoleMenu from "./PeerRoleMenu.vue";
 import { notify } from "../../lib/notify";
-
-const PEER_COLORS = ["#047857", "#7c3aed", "#b45309", "#2563eb", "#db2777", "#0e7490"] as const;
+import {
+  formatPeerName,
+  peerColor,
+  peerInitials,
+  sortRoomPeers,
+} from "../../lib/workspace/peerDisplay";
 
 const props = defineProps<{
   open: boolean;
@@ -37,34 +41,7 @@ let copyTimer: ReturnType<typeof setTimeout> | null = null;
 
 const canManageRoles = computed(() => Boolean(props.localIsOwner));
 
-const sortedPeers = computed(() =>
-  props.peers
-    .filter((peer) => peer.role !== "kicked")
-    .sort((a, b) => {
-      if (a.peerId === "local") return -1;
-      if (b.peerId === "local") return 1;
-      if (a.online !== b.online) return a.online ? -1 : 1;
-      return a.displayName.localeCompare(b.displayName);
-    })
-);
-
-function peerColor(peerId: string): string {
-  if (peerId === "local") return "#18181b";
-  let hash = 0;
-  for (let i = 0; i < peerId.length; i += 1) {
-    hash = (hash * 31 + peerId.charCodeAt(i)) >>> 0;
-  }
-  return PEER_COLORS[hash % PEER_COLORS.length];
-}
-
-function peerInitials(name: string, peerId: string): string {
-  const source = (name.trim() || peerId.trim() || "?").replace(/[^a-zA-Z0-9\p{L}\s]/gu, "");
-  const parts = source.split(/\s+/).filter(Boolean);
-  if (parts.length >= 2) {
-    return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
-  }
-  return source.slice(0, 2).toUpperCase() || "?";
-}
+const sortedPeers = computed(() => sortRoomPeers(props.peers));
 
 async function handleCopyLink(): Promise<void> {
   const code = props.joinCode.trim();
@@ -232,7 +209,7 @@ onBeforeUnmount(() => {
                       {{ peerInitials(peer.displayName, peer.peerId) }}
                     </span>
                     <span class="truncate text-[14px] font-semibold">
-                      {{ peer.displayName || peer.peerId }}
+                      {{ formatPeerName(peer.displayName, peer.peerId) }}
                       <span v-if="peer.peerId === 'local'">(Bạn)</span>
                     </span>
                   </div>
@@ -266,7 +243,7 @@ onBeforeUnmount(() => {
                     <PeerRoleMenu
                       v-else-if="canManageRoles"
                       :role="peer.role"
-                      :peer-label="peer.displayName || peer.peerId"
+                      :peer-label="formatPeerName(peer.displayName, peer.peerId)"
                       :disabled="updatingPeerId === peer.peerId"
                       @change-role="(role) => emit('role-change', peer.peerId, role)"
                       @kick="emit('kick-peer', peer.peerId)"
