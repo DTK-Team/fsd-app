@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { drawEntity } from "../../lib/canvas/drawEntity";
+import { isEntity, readEntity } from "../../lib/canvas/entity";
 import { deviceShapes, readDevice } from "../../lib/canvas/device";
 import { fastModeOf, installFastDraw } from "../../lib/canvas/fastDraw";
 import type { Bounds } from "../../lib/canvas/frame";
@@ -188,7 +190,22 @@ const groupConfig = computed(() => ({
 const isTextKind = computed(() => props.node.kind === "text");
 const isButton = computed(() => props.node.kind === "button");
 const isShape = computed(() => props.node.kind === "ellipse" || isPolygonKind(props.node.kind));
-const label = computed(() => nodeText(props.node));
+const entity = computed(() => (isEntity(props.node) ? readEntity(props.node.text) : null));
+const label = computed(() => (entity.value ? "" : nodeText(props.node)));
+
+const entityConfig = computed(() => {
+  const data = entity.value;
+  if (!data) return null;
+  const { width, height, style } = props.node;
+  return {
+    width,
+    height,
+    listening: false,
+    perfectDrawEnabled: false,
+    sceneFunc: (ctx: Context) =>
+      drawEntity(ctx._context, data, { x: 0, y: 0, width, height }, style),
+  };
+});
 
 /** Thuộc tính chung của chữ sửa được: trình sửa chữ tìm Konva.Text theo tên và fieldIndex. */
 const textField = (fieldIndex: number) => ({
@@ -632,6 +649,7 @@ const imageDiagonalConfigs = computed(() => {
         </template>
       </template>
       <template v-else>
+        <v-shape v-if="entityConfig" :config="entityConfig" />
         <v-rect v-if="textBoxConfig && editingField == null" :config="textBoxConfig" />
         <v-text v-if="hasTextField" :config="textConfig" />
       </template>

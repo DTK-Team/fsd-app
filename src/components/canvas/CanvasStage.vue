@@ -102,6 +102,18 @@ import NodeView from "./NodeView.vue";
 import StampGhost from "./StampGhost.vue";
 import SelectionLayer from "./SelectionLayer.vue";
 import TextEditorOverlay from "./TextEditorOverlay.vue";
+import EntityEditor from "./EntityEditor.vue";
+import {
+  ENTITY_FONT_SIZE,
+  entityHeight,
+  entityWidth,
+  isEntity,
+  readEntity,
+  writeEntity,
+  type Entity,
+} from "../../lib/canvas/entity";
+import { placePanel } from "../../lib/canvas/placePanel";
+import type { LiveBox } from "../../lib/canvas/resizeText";
 import CanvasRuler from "./CanvasRuler.vue";
 import CanvasScrollbar from "./CanvasScrollbar.vue";
 import CanvasToolbar from "./CanvasToolbar.vue";
@@ -393,16 +405,14 @@ function onGroupRotate(ids: string[], center: { x: number; y: number }, deltaDeg
   void transform.onGroupRotate(ids, center, deltaDeg);
 }
 
-function onTextPreview(id: string, box: { x: number; y: number; width: number; height: number }) {
+function onTextPreview(id: string, { fontSize, ...box }: LiveBox) {
   const existing = board.nodes.value.get(id);
   if (!existing) return;
-  resizePreview.value = new Map([[id, { ...existing, ...box }]]);
+  const style = fontSize === undefined ? existing.style : { ...existing.style, fontSize };
+  resizePreview.value = new Map([[id, { ...existing, ...box, style }]]);
 }
 
-function onTransformEnd(
-  id: string,
-  overrideBox?: { x: number; y: number; width: number; height: number }
-) {
+function onTransformEnd(id: string, overrideBox?: LiveBox) {
   if (resizePreview.value.has(id)) resizePreview.value = new Map();
   void transform.onTransformEnd(id, overrideBox);
 }
@@ -420,6 +430,10 @@ function geometryOf(id: string) {
   return resolveGeometry(preview, indexByRef(all.values()));
 }
 
+const ENTITY_EDITOR_WIDTH = 442;
+const ENTITY_EDITOR_HEIGHT = 420;
+const ENTITY_EDITOR_BASE = 100;
+const ENTITY_EDITOR_ROW = 36;
 const CONNECTOR_CULL_PAD = 28;
 const NO_SELECTION: string[] = [];
 const lingeringIds = shallowRef<ReadonlySet<string>>(new Set());
@@ -606,8 +620,62 @@ function onDoubleClick(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
     if (frameScope.entered.value !== nodeId) enterFrame(nodeId);
     return;
   }
-  if (board.nodes.value.get(nodeId)?.kind === "image") pickImage(nodeId);
+  const target = board.nodes.value.get(nodeId);
+  if (target && isEntity(target)) openEntityEditor(target);
+  else if (target?.kind === "image") pickImage(nodeId);
   else textEditor.open(nodeId);
+}
+
+// ---------- Sửa thực thể (ERD) ----------
+const editedEntityId = ref<string | null>(null);
+const editedEntity = computed(() => {
+  const node = editedEntityId.value ? board.nodes.value.get(editedEntityId.value) : undefined;
+  if (!node || node.locked || isHeld(node.id)) return null;
+  const { x, y, scale } = view.value;
+  const entity = readEntity(node.text);
+  const target = {
+    left: node.x * scale + x,
+    top: node.y * scale + y,
+    right: (node.x + node.width) * scale + x,
+    bottom: (node.y + node.height) * scale + y,
+  };
+  // Cao theo số dòng, chừa sẵn hai dòng sẽ thêm.
+  const height = Math.min(
+    ENTITY_EDITOR_HEIGHT,
+    ENTITY_EDITOR_BASE + (entity.columns.length + 2) * ENTITY_EDITOR_ROW
+  );
+  const place = placePanel(target, { width: ENTITY_EDITOR_WIDTH, height }, size.value);
+  return { id: node.id, entity, ...place };
+});
+
+function openEntityEditor(node: ShapeNode) {
+  if (!node.locked && guard.ensureCanEdit()) editedEntityId.value = node.id;
+}
+
+async function saveEntity(id: string, entity: Entity) {
+  editedEntityId.value = null;
+  const node = board.nodes.value.get(id);
+  if (!node || node.locked || isHeld(id) || !guard.ensureCanEdit()) return;
+  const text = writeEntity(entity);
+  if (text === node.text) return;
+  const fontSize = node.style.fontSize ?? ENTITY_FONT_SIZE;
+  const placement = {
+    id,
+    x: node.x,
+    y: node.y,
+    width: Math.max(node.width, entityWidth(entity, fontSize)),
+    height: entityHeight(entity, fontSize),
+    rotation: node.rotation,
+  };
+  const wasNamedByEntity = node.name === readEntity(node.text).name;
+  // Chữ và cỡ đi chung một lệnh để Hoàn tác một lần là về như trước.
+  await board.dispatch({
+    type: "CommitTransform",
+    transforms: [{ ...placement, text }, ...connectors.followTransforms([placement], null)],
+  });
+  if (wasNamedByEntity && entity.name && entity.name !== node.name) {
+    await board.dispatch({ type: "UpdateProps", id, patch: { name: entity.name } });
+  }
 }
 
 const { isDark } = useTheme();
@@ -1654,6 +1722,15 @@ defineExpose({
       :peers="peerPointers.list"
       @reset-view="viewport.resetView"
       @jump-to-peer="emit('jump-to-peer', $event)"
+    />
+    <EntityEditor
+      v-if="editedEntity"
+      :key="editedEntity.id"
+      :entity="editedEntity.entity"
+      :left="editedEntity.left"
+      :top="editedEntity.top"
+      @save="saveEntity(editedEntity.id, $event)"
+      @cancel="editedEntityId = null"
     />
     <TextEditorOverlay
       v-if="textEditor.editing.value"

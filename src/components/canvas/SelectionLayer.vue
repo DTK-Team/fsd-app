@@ -1,4 +1,7 @@
 <script setup lang="ts">
+import { isEntity } from "../../lib/canvas/entity";
+import { canScaleNodeFont } from "../../lib/canvas/group";
+import { resizeWithText, type LiveBox } from "../../lib/canvas/resizeText";
 import type { ScreenBox } from "../../composables/useSnapping";
 import { nodeBounds } from "../../lib/canvas/frame";
 import { clampResize, isExclusiveFrame } from "../../lib/canvas/frameRules";
@@ -198,7 +201,7 @@ type RotateGuide = {
 const ROTATE_GUIDE_EXTEND_PX = 36;
 const ROTATE_GUIDE_DASH_PX = 4;
 const rotatingGuide = ref<RotateGuide | null>(null);
-const liveTextBoxes = new Map<string, { x: number; y: number; width: number; height: number }>();
+const liveTextBoxes = new Map<string, LiveBox>();
 
 function setRotateGuideFromBox(box: BoxBounds) {
   const extend = ROTATE_GUIDE_EXTEND_PX / props.getScale();
@@ -220,6 +223,11 @@ function onNodeTransform(id: string) {
     return;
   }
   const anchor = tr.getActiveAnchor();
+  const hasScaledText = isEntity(data) || (data.kind !== "text" && canScaleNodeFont(data));
+  if (anchor && anchor !== "rotater" && hasScaledText && !isGrouped(id)) {
+    previewScaledText(id, data, node, tr);
+    return;
+  }
   // Kéo thanh dọc trái/phải của khung chữ: cập nhật width + xuống dòng trực tiếp 60fps, không kéo méo chữ.
   if (isResponsiveTextNode(data) && (anchor === "middle-left" || anchor === "middle-right")) {
     if (rotatingGuide.value) rotatingGuide.value = null;
@@ -261,6 +269,21 @@ function onNodeTransform(id: string) {
     halfSpanY: half,
   };
 }
+
+function previewScaledText(id: string, data: ShapeNode, node: Konva.Node, tr: Konva.Transformer) {
+  const previous = liveTextBoxes.get(id) ?? data;
+  const width = Math.round(previous.width * Math.abs(node.scaleX()));
+  const height = Math.round(previous.height * Math.abs(node.scaleY()));
+  const next = resizeWithText(data, clampSize(width), clampSize(height));
+  const liveBox = { x: node.x(), y: node.y(), ...next };
+  liveTextBoxes.set(id, liveBox);
+  node.scale({ x: 1, y: 1 });
+  (node as Konva.Group).findOne<Konva.Rect>("Rect")?.setAttrs(next);
+  emit("text-preview", id, liveBox);
+  void nextTick(() => tr.forceUpdate());
+}
+
+const clampSize = (size: number) => Math.min(MAX_NODE_SIZE, Math.max(MIN_NODE_SIZE, size));
 
 function onNodeTransformEnd(id: string) {
   rotatingGuide.value = null;
@@ -620,6 +643,21 @@ function configFor(id: string) {
       ...config.value,
       boundBoxFunc: (oldBox: TransformBox, newBox: TransformBox) =>
         stopAtFrames(id, oldBox, boundBoxFunc(oldBox, newBox) as TransformBox),
+    };
+  }
+  // Thực thể: 4 góc phóng cỡ chữ, 2 cạnh bên đổi bề ngang; chiều cao theo số thuộc tính.
+  if (node && isEntity(node)) {
+    return {
+      ...withSnap([id], config.value, () => transformers.get(id)?.getNode()),
+      keepRatio: true,
+      enabledAnchors: [
+        "top-left",
+        "top-right",
+        "bottom-left",
+        "bottom-right",
+        "middle-left",
+        "middle-right",
+      ],
     };
   }
   // Khối chữ đơn lẻ (kiểu Canva): 4 góc phóng to/thu nhỏ cỡ chữ, 2 thanh dọc hai bên chỉnh chiều ngang không đổi cỡ chữ.

@@ -44,18 +44,27 @@ test("khung hệ thống không tự nhận tác nhân, vẫn nhận use case", 
   assert.ok(unitOf(useCase[0], hierarchy)!.parent);
 });
 
-test("kéo to thẻ: chữ giữ cỡ và chiều cao, ảnh nhận phần dư", () => {
+test("kéo góc thẻ: cỡ chữ phóng theo", () => {
+  const card = block("card", 0, 0);
+  const from = { left: 0, top: 0, width: 300, height: 260 };
+  const { fonts } = resizeParts(card, from, { ...from, width: 600, height: 520 });
+  assert.ok(fonts.size > 0);
+  for (const node of card) {
+    const size = fonts.get(node.id);
+    if (size !== undefined) assert.equal(size, node.style.fontSize * 2);
+  }
+});
+
+test("kéo cạnh thẻ: chữ giữ cỡ và chiều cao, ảnh nhận phần dư", () => {
   const card = block("card", 0, 0);
   const right = Math.max(...card.map((n) => n.x + n.width));
   const bottom = Math.max(...card.map((n) => n.y + n.height));
   const from = { left: 0, top: 0, width: right, height: bottom };
-  const { transforms, fonts } = resizeParts(card, from, {
-    ...from,
-    width: right * 2,
-    height: bottom + 200,
-  });
-  const next = map(transforms);
+  const { transforms, fonts } = resizeParts(card, from, { ...from, height: bottom + 200 });
   assert.equal(fonts.size, 0);
+  const wider = resizeParts(card, from, { ...from, width: right * 2 });
+  assert.equal(wider.fonts.size, 0);
+  const next = map(transforms);
   for (const node of card) {
     const after = next.get(node.id)!;
     if (node.kind === "text") assert.equal(after.height, node.height);

@@ -150,6 +150,7 @@ const BLOCK_EN: Record<string, string> = {
   "cdm-identifying": "Identifying (Chen)",
   "cdm-inheritance": "Inheritance",
   "cdm-fd": "Functional dependency",
+  "cdm-non-identifying": "Non-identifying relationship",
   "cdm-fd-many": "Multi-attribute dependency",
   "cdm-end-one": "Exactly one (1,1)",
   "cdm-end-zero-one": "Zero or one",

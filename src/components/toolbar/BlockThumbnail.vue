@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { columnKeys, entityMetrics, isEntity, readEntity } from "../../lib/canvas/entity";
 import { computed } from "vue";
 import type { ShapeKind, ShapeStyle } from "@fsd/contract";
 import { blockSize, buildBlockNodes } from "../../lib/canvas/blocks/build";
@@ -63,7 +64,22 @@ const viewBox = computed(() => {
   return `${left + (size.width - width) / 2} ${top + (size.height - height) / 2} ${width} ${height}`;
 });
 
+/** Thực thể: tên ở trên, dưới là từng dòng "khóa tên: kiểu". */
+function entityLines(part: BlockPart, style: ShapeStyle) {
+  const { name, columns } = readEntity(part.text);
+  const { header, row, padding } = entityMetrics(style.fontSize);
+  const title = { text: name, x: part.width / 2, y: header / 2, anchor: "middle" };
+  const rows = columns.map((column, i) => ({
+    text: [columnKeys(column), column.name, column.type].filter(Boolean).join("  "),
+    x: padding,
+    y: header + padding / 2 + row * (i + 0.5),
+    anchor: "start",
+  }));
+  return [title, ...rows];
+}
+
 function textLines(part: BlockPart, style: ShapeStyle) {
+  if (isEntity({ kind: part.kind, text: part.text ?? null })) return entityLines(part, style);
   const content = part.text ?? DEFAULT_TEXT[part.kind];
   if (!content) return [];
   const align = style.textAlign ?? (part.kind === "button" ? "center" : "left");

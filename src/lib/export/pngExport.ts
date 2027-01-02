@@ -1,6 +1,12 @@
 import type { ShapeNode } from "@fsd/contract";
 
-import { endPoints, indexByRef, isConnector, resolveGeometry } from "../canvas/connector";
+import {
+  indexByRef,
+  isConnector,
+  readConnector,
+  resolveGeometry,
+  routeBounds,
+} from "../canvas/connector";
 import { nodeBounds, type Bounds } from "../canvas/frame";
 import { buildHierarchy, clipAreas, visibleArea, type Unit } from "../canvas/hierarchy";
 import { isSheetMarker } from "../canvas/sheets";
@@ -156,12 +162,12 @@ function resolveNodeExportBounds(
 ): Bounds | null {
   if (isConnector(node)) {
     const geom = resolveGeometry(node, refIndex);
-    const ends = endPoints(geom);
+    const drawn = routeBounds(geom, readConnector(node).route);
     return {
-      left: Math.min(ends.from.x, ends.to.x) - CONNECTOR_LABEL_MARGIN,
-      top: Math.min(ends.from.y, ends.to.y) - CONNECTOR_LABEL_MARGIN,
-      right: Math.max(ends.from.x, ends.to.x) + CONNECTOR_LABEL_MARGIN,
-      bottom: Math.max(ends.from.y, ends.to.y) + CONNECTOR_LABEL_MARGIN,
+      left: drawn.left - CONNECTOR_LABEL_MARGIN,
+      top: drawn.top - CONNECTOR_LABEL_MARGIN,
+      right: drawn.right + CONNECTOR_LABEL_MARGIN,
+      bottom: drawn.bottom + CONNECTOR_LABEL_MARGIN,
     };
   }
 

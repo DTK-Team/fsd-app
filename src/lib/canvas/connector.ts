@@ -2,6 +2,7 @@ import { refOf } from "./membership";
 import type { ShapeNode } from "@fsd/contract";
 import { nodeBounds, type Bounds } from "./frame";
 import { isEllipseShape } from "./shapes";
+import { isClear, routeAround, segmentCrosses, type WireEnd } from "./wireRouting";
 
 /**
  * Dây nối. Contract v1 chưa có loại khối này nên dùng quy ước: node `rect` mảnh, `x, y` là đầu
@@ -53,6 +54,8 @@ export interface ConnectorGeometry extends Point {
   /** Điểm gấp của "poly" trên canvas. */
   via?: Point[];
   bend?: number;
+  /** Các điểm gấp giữa hai đầu khi dây phải đi vòng để né khối. */
+  path?: Point[];
 }
 
 export interface Shift {
@@ -376,10 +379,137 @@ export function resolveGeometry(
   index: Map<string, ShapeNode[]>,
   options: Parameters<typeof resolveEnds>[2] & { bend?: number | null } = {}
 ): ConnectorGeometry {
-  const geometry = resolveEnds(node, index, options);
+  const resolved = resolveEnds(node, index, options);
   const { route, bend: stored } = readConnector(node);
   const bend = options.bend ?? stored;
-  return route && BENDABLE.includes(route) && bend ? { ...geometry, bend } : geometry;
+  const geometry = route && BENDABLE.includes(route) && bend ? { ...resolved, bend } : resolved;
+  // "poly" đi theo đúng các điểm người dùng đặt; đường thẳng giữ nguyên là đường thẳng.
+  return route && route !== "poly" ? avoidBlocks(geometry, route, node, index, options) : geometry;
+}
+
+/** Chỗ tìm khối cản đường: trong hộp bao hai đầu, nới thêm chừng này. */
+const CORRIDOR = 60;
+const MAX_OBSTACLES = 8;
+const obstacleCache = new WeakMap<Map<string, ShapeNode[]>, (Target & { id: string })[]>();
+
+/** Mọi khối dây phải né: bỏ qua frame, chữ trơn, đường kẻ mảnh và khối ẩn. */
+function obstaclesIn(index: Map<string, ShapeNode[]>) {
+  let all = obstacleCache.get(index);
+  if (all) return all;
+  all = [];
+  for (const parts of index.values()) {
+    if (parts.some((part) => part.kind === "frame" || !part.visible)) continue;
+    if (parts.every((part) => part.kind === "text")) continue;
+    const target = targetOf(solidParts(parts));
+    if (!target || Math.min(target.right - target.left, target.bottom - target.top) <= 2) continue;
+    all.push({ ...target, id: parts[0].id });
+  }
+  obstacleCache.set(index, all);
+  return all;
+}
+
+const contains = (box: Bounds, { x, y }: Point) =>
+  x > box.left && x < box.right && y > box.top && y < box.bottom;
+
+const overlaps = (a: Bounds, b: Bounds) =>
+  a.left < b.right && a.right > b.left && a.top < b.bottom && a.bottom > b.top;
+
+function obstaclesNear(
+  from: WireEnd,
+  to: WireEnd,
+  index: Map<string, ShapeNode[]>,
+  shift: Shift | null | undefined
+): Bounds[] {
+  const boxes = [from.box ?? boxAt(from.point), to.box ?? boxAt(to.point)];
+  const corridor = {
+    left: Math.min(boxes[0].left, boxes[1].left) - CORRIDOR,
+    top: Math.min(boxes[0].top, boxes[1].top) - CORRIDOR,
+    right: Math.max(boxes[0].right, boxes[1].right) + CORRIDOR,
+    bottom: Math.max(boxes[0].bottom, boxes[1].bottom) + CORRIDOR,
+  };
+  const middle = centerOf(corridor);
+  return obstaclesIn(index)
+    .map(({ id, left, top, right, bottom }) => {
+      const dx = shift?.ids.has(id) ? shift.dx : 0;
+      const dy = shift?.ids.has(id) ? shift.dy : 0;
+      return { left: left + dx, top: top + dy, right: right + dx, bottom: bottom + dy };
+    })
+    .filter(
+      (box) =>
+        overlaps(box, corridor) &&
+        // Khung chứa một đầu dây, hoặc chính khối ở hai đầu, thì không phải vật cản.
+        !contains(box, from.point) &&
+        !contains(box, to.point) &&
+        ![from.box, to.box].some((own) => own && overlaps(box, own))
+    )
+    .sort((a, b) => {
+      const gap = (box: Bounds) =>
+        Math.hypot(centerOf(box).x - middle.x, centerOf(box).y - middle.y);
+      return gap(a) - gap(b);
+    })
+    .slice(0, MAX_OBSTACLES);
+}
+
+const ELLIPSE_INSET = 0.16;
+const shrink = (box: Bounds, x: number, y: number): Bounds => ({
+  left: box.left + x,
+  top: box.top + y,
+  right: box.right - x,
+  bottom: box.bottom - y,
+});
+
+/** Đường vẽ mặc định đâm vào khối thì thay bằng đường đi vòng. */
+function avoidBlocks(
+  geometry: ConnectorGeometry,
+  route: ConnectorRoute,
+  node: ShapeNode,
+  index: Map<string, ShapeNode[]>,
+  options: Parameters<typeof resolveEnds>[2] = {}
+): ConnectorGeometry {
+  const connector = readConnector(node);
+  const points = endPoints(geometry);
+  const endOf = (side: ConnectorSide): WireEnd => {
+    const ref = options.override?.side === side ? options.override.ref : connector[side].ref;
+    const target = ref ? targetOf(solidParts(index.get(ref)), options.shift) : null;
+    return { point: points[side], box: target, ellipse: target?.ellipse };
+  };
+  const from = endOf("from");
+  const to = endOf("to");
+  if (!from.box && !to.box) return geometry;
+  const isEndsOnly = route === "arc" || route === "isometric";
+  const obstacles = isEndsOnly ? [] : obstaclesNear(from, to, index, options.shift);
+
+  const drawn = routePath(geometry, route);
+  const radians = (geometry.rotation * Math.PI) / 180;
+  const cos = Math.cos(radians);
+  const sin = Math.sin(radians);
+  const world = ({ x, y }: Point) => ({
+    x: geometry.x + x * cos - y * sin,
+    y: geometry.y + x * sin + y * cos,
+  });
+  let isGood: boolean;
+  if (route === "elbow" || route === "rounded" || route === "er") {
+    isGood = isClear(drawn.points.map(world), from, to, obstacles);
+  } else {
+    // Đường cong, đường xiên: dò trên đường đã chia nhỏ. Điểm bắt trên elip nằm lọt trong hộp
+    // bao nên với chính khối elip ở hai đầu chỉ xét phần ruột.
+    const flat = drawn.flat.map(world);
+    const solid = [
+      ...obstacles.map((box) => shrink(box, 1, 1)),
+      ...[from, to].flatMap(({ box, ellipse }) => {
+        if (!box) return [];
+        const x = ellipse ? (box.right - box.left) * ELLIPSE_INSET : 2;
+        const y = ellipse ? (box.bottom - box.top) * ELLIPSE_INSET : 2;
+        return [shrink(box, x, y)];
+      }),
+    ];
+    isGood = flat
+      .slice(1)
+      .every((point, i) => solid.every((box) => !segmentCrosses(flat[i], point, box)));
+  }
+  if (isGood) return geometry;
+  const routed = routeAround(from, to, obstacles);
+  return { ...geometry, path: routed.slice(1, -1) };
 }
 
 /** Chỗ nắm để kéo đoạn giữa; null nếu dây không có đoạn giữa (khác kiểu, hoặc hình chữ L). */
@@ -387,7 +517,7 @@ export function bendHandle(
   geometry: ConnectorGeometry,
   route: ConnectorRoute | undefined
 ): { point: Point; axis: "x" | "y" } | null {
-  if (!route || !BENDABLE.includes(route)) return null;
+  if (!route || !BENDABLE.includes(route) || geometry.path) return null;
   const { from, to } = endPoints(geometry);
   const axis = geometry.axis ?? (Math.abs(to.x - from.x) >= Math.abs(to.y - from.y) ? "x" : "y");
   if (geometry.toAxis && geometry.toAxis !== axis) return null;
@@ -470,7 +600,7 @@ function resolveEnds(
     const axis = portAxis(from.port) ?? portAxis(to.port) ?? axisBetween(boxAt(start), boxAt(end));
     return { ...geometry, axis, toAxis: portAxis(to.port) ?? axis };
   }
-  if (route === "loop" && isSelf && !override && from.target) {
+  if (route && isSelf && !override && from.target) {
     // Ra cạnh phải, vào cạnh trên: vòng ôm góc trên bên phải của khối.
     const { left, top, right, bottom } = from.target;
     const center = centerOf(from.target);
@@ -595,6 +725,8 @@ export interface RoutePath {
   data: string;
   from: PlacedPoint;
   to: PlacedPoint;
+  /** Đường đã chia nhỏ thành gấp khúc. */
+  flat: Point[];
   /** Trung điểm theo chiều dài đường, để đặt nhãn giữa. */
   middle: PlacedPoint;
 }
@@ -606,6 +738,8 @@ interface Segment {
 
 const EPSILON = 0.01;
 const CORNER_RADIUS = 12;
+/** Dây cong phải đi vòng thì bo góc thật rộng cho vẫn ra dáng đường cong. */
+const DETOUR_CURVE_RADIUS = 40;
 const LOOP_GAP = 24;
 const STUB_LENGTH = 24;
 const ARC_BULGE = 0.4;
@@ -624,7 +758,7 @@ const lines = (points: Point[]): Segment[] =>
   points.slice(1).map((point) => ({ command: "L", points: [point] }));
 
 /** Đường gấp khúc bo tròn các góc. */
-function roundedLines(points: Point[]): Segment[] {
+function roundedLines(points: Point[], maxRadius = CORNER_RADIUS): Segment[] {
   const path = points.filter((point, i) => i === 0 || isApart(point, points[i - 1]));
   if (path.length < 2) return lines(points);
   const segments: Segment[] = [];
@@ -632,7 +766,7 @@ function roundedLines(points: Point[]): Segment[] {
     const [before, corner, after] = [path[i - 1], path[i], path[i + 1]];
     const into = distance(before, corner);
     const out = distance(corner, after);
-    const radius = Math.min(CORNER_RADIUS, into / 2, out / 2);
+    const radius = Math.min(maxRadius, into / 2, out / 2);
     segments.push(
       { command: "L", points: [mix(corner, before, radius / into)] },
       { command: "Q", points: [corner, mix(corner, after, radius / out)] }
@@ -739,7 +873,19 @@ export function routePath(geometry: ConnectorGeometry, route?: ConnectorRoute): 
   const start = { x: 0, y: 0 };
   const end = { x: length, y: 0 };
   let segments = lines([start, end]);
-  if (route) {
+  if (route && geometry.path) {
+    const radians = (rotation * Math.PI) / 180;
+    const cos = Math.cos(radians);
+    const sin = Math.sin(radians);
+    const local = ({ x, y }: Point) => ({
+      x: (x - geometry.x) * cos + (y - geometry.y) * sin,
+      y: (y - geometry.y) * cos - (x - geometry.x) * sin,
+    });
+    const path = [start, ...geometry.path.map(local), end];
+    if (route === "curve" || route === "arc") segments = roundedLines(path, DETOUR_CURVE_RADIUS);
+    else if (route === "rounded" || route === "loop") segments = roundedLines(path);
+    else segments = lines(path);
+  } else if (route) {
     const radians = (rotation * Math.PI) / 180;
     const cos = Math.cos(radians);
     const sin = Math.sin(radians);
@@ -770,6 +916,7 @@ export function routePath(geometry: ConnectorGeometry, route?: ConnectorRoute): 
   );
   return {
     points: vertices,
+    flat,
     data: `M0 0${data.join("")}`,
     from: { ...start, angle: angleOf(start, afterStart) },
     to: { ...end, angle: angleOf(beforeEnd, end) },

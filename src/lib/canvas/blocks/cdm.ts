@@ -1,23 +1,21 @@
 import type { ShapeStyle } from "@fsd/contract";
+import { ENTITY_FONT_SIZE, entityHeight, writeEntity } from "../entity";
 import { NODE_COLORS as C } from "../tokens";
 import {
   box,
   ellipse,
-  fill,
   hline,
   label,
   link,
   muted,
   place,
   preset,
-  repeat,
   unit,
   shape,
   type BlockPart,
 } from "./parts";
 
 const ROW_HEIGHT = 24;
-const HEADER_HEIGHT = 32;
 const ENTITY_WIDTH = 220;
 const centered = { textAlign: "center" } as const;
 
@@ -35,15 +33,23 @@ const attributeRow = ({ name, type, identifier }: Attribute, y: number): BlockPa
 ];
 
 function entity(name: string, attributes: Attribute[]): BlockPart[] {
-  const height = HEADER_HEIGHT + 12 + attributes.length * ROW_HEIGHT;
+  const data = {
+    name,
+    columns: attributes.map(({ name, type, identifier }) => ({
+      name,
+      type,
+      ...(identifier && { pk: true }),
+    })),
+  };
   return [
-    box(0, 0, ENTITY_WIDTH, height),
-    fill(1, 1, ENTITY_WIDTH - 2, HEADER_HEIGHT - 1, C.muted),
-    hline(0, HEADER_HEIGHT, ENTITY_WIDTH, C.text),
-    label(0, 8, ENTITY_WIDTH, name, { ...centered, fontBold: true }),
-    ...repeat(attributes, (attribute, i) =>
-      attributeRow(attribute, HEADER_HEIGHT + 10 + i * ROW_HEIGHT)
-    ),
+    {
+      ...box(0, 0, ENTITY_WIDTH, entityHeight(data, ENTITY_FONT_SIZE), {
+        stroke: C.text,
+        strokeWidth: 1,
+        fontSize: ENTITY_FONT_SIZE,
+      }),
+      text: writeEntity(data),
+    },
   ];
 }
 
@@ -95,10 +101,7 @@ const determines = (from: string, to: string) =>
 
 export const ENTITY_BLOCKS = [
   preset("cdm-entity", "Thực thể", "Entity có thuộc tính", entity("Thực thể", DEFAULT_ATTRIBUTES)),
-  preset("cdm-entity-simple", "Thực thể rút gọn", "Entity chỉ có tên", [
-    box(0, 0, 160, 56),
-    label(0, 20, 160, "Thực thể", { ...centered, fontBold: true }),
-  ]),
+  preset("cdm-entity-simple", "Thực thể rút gọn", "Entity chỉ có tên", entity("Thực thể", [])),
   preset("cdm-weak-entity", "Thực thể yếu", "Weak entity", [
     box(0, 0, 160, 60),
     box(5, 5, 150, 50),
@@ -154,6 +157,12 @@ export const CDM_RELATION_BLOCKS = [
   preset("cdm-many-many", "Quan hệ n - n", "Many to many relationship", [
     relationship("0,n", "0,n"),
   ]),
+  preset("cdm-non-identifying", "Quan hệ không định danh", "Non identifying relationship nét đứt", [
+    {
+      ...relationship("1,1", "0,n"),
+      style: { fill: null, strokeStyle: "dashed" },
+    },
+  ]),
   preset("cdm-link", "Đường nối", "Link line", [link()]),
   preset("cdm-relationship", "Quan hệ (Chen)", "Hình thoi Relationship diamond Chen", [
     diamond(150, 80),
@@ -200,10 +209,8 @@ const PRODUCT: Attribute[] = [
   { name: "Tên", type: "Text" },
 ];
 
-const simpleEntity = (name: string): BlockPart[] => [
-  box(0, 0, 160, 48),
-  label(0, 16, 160, name, { ...centered, fontBold: true }),
-];
+const simpleEntity = (name: string): BlockPart[] =>
+  entity(name, [{ name: "Mã", type: "Integer", identifier: true }]);
 
 export const CDM_SAMPLE_BLOCKS = [
   preset("cdm-sample-one-many", "Mẫu 1 - n", "Mẫu one to many", [
@@ -219,10 +226,10 @@ export const CDM_SAMPLE_BLOCKS = [
     plainLink("detail", "product", "", "0,n"),
   ]),
   preset("cdm-sample-inheritance", "Mẫu kế thừa", "Mẫu inheritance ISA", [
-    ...unit("parent", place(simpleEntity("Người dùng"), 100, 0)),
-    ...unit("isa", place(inheritance(), 150, 88)),
-    ...unit("child-1", place(simpleEntity("Chủ trọ"), 0, 180)),
-    ...unit("child-2", place(simpleEntity("Người thuê"), 200, 180)),
+    ...unit("parent", place(simpleEntity("Người dùng"), 130, 0)),
+    ...unit("isa", place(inheritance(), 210, 100)),
+    ...unit("child-1", place(simpleEntity("Chủ trọ"), 0, 190)),
+    ...unit("child-2", place(simpleEntity("Người thuê"), 260, 190)),
     plainLink("parent", "isa"),
     plainLink("isa", "child-1"),
     plainLink("isa", "child-2"),

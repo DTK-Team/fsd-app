@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { entitySummary, isEntity } from "../../lib/canvas/entity";
 import { computed, type CSSProperties } from "vue";
 import { EyeOff, Image as ImageIcon, Trash2 } from "lucide-vue-next";
 import type { GradientDirection, ShadowDirection, ShapeNode } from "@fsd/contract";
@@ -91,6 +92,7 @@ function getBackgroundStyle(node: ShapeNode): string {
 }
 
 function getDisplayText(node: ShapeNode, allowEmptyPlaceholder: boolean): string {
+  if (isEntity(node)) return entitySummary(node.text ?? "");
   // `text` của frame là kiểu thiết bị (`device:…`), không phải chữ người dùng gõ.
   if (node.kind !== "frame" && typeof node.text === "string" && node.text.trim()) {
     return node.text.trim();

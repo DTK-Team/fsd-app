@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { entitySummary, isEntity } from "../../lib/canvas/entity";
 import { computed, onBeforeUnmount, reactive, ref, watch } from "vue";
 import {
   AlertTriangle,
@@ -329,7 +330,9 @@ function summarizeNodeObject(node: ShapeNode): {
   const kindLabel = ENUM_LABELS[node.kind] ?? (node.kind || "Khối");
   const text =
     node.kind !== "frame" && typeof node.text === "string" && node.text.trim()
-      ? node.text.trim()
+      ? isEntity(node)
+        ? entitySummary(node.text)
+        : node.text.trim()
       : null;
   const size = `${Math.round(node.width)}×${Math.round(node.height)}px`;
   const rawFill = typeof node.style.fill === "string" ? node.style.fill.trim() : "";

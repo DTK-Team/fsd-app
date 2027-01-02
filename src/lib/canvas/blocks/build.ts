@@ -8,6 +8,7 @@ import {
   type ConnectorEnd,
 } from "../connector";
 import { createNode, shapeName } from "../defaults";
+import { isEntity, readEntity } from "../entity";
 import { makeId } from "../id";
 import { ACTOR_PREFIX } from "../membership";
 import { ICON_FONT_FAMILY } from "./icons";
@@ -81,7 +82,12 @@ export function buildBlockNodes(
       text: part.text ?? base.text,
     };
   });
-  const named = nodes.length === 1 ? [{ ...nodes[0], name: shapeName(nodes[0], others) }] : nodes;
+  // Bảng Layers hiện tên thực thể thay cho "Rect 3".
+  const renamed = nodes.map((node) =>
+    isEntity(node) ? { ...node, name: readEntity(node.text).name || node.name } : node
+  );
+  const named =
+    renamed.length === 1 ? [{ ...renamed[0], name: shapeName(renamed[0], others) }] : renamed;
   return attachConnectors(block, named);
 }
 
