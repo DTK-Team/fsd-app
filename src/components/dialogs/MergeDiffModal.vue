@@ -321,7 +321,10 @@ function summarizeNodeObject(node: ShapeNode): {
   fill: string | null;
 } {
   const kindLabel = ENUM_LABELS[node.kind] ?? (node.kind || "Khối");
-  const text = typeof node.text === "string" && node.text.trim() ? node.text.trim() : null;
+  const text =
+    node.kind !== "frame" && typeof node.text === "string" && node.text.trim()
+      ? node.text.trim()
+      : null;
   const size = `${Math.round(node.width)}×${Math.round(node.height)}px`;
   const rawFill = typeof node.style.fill === "string" ? node.style.fill.trim() : "";
   const fill = rawFill && HEX_COLOR_RE.test(rawFill) ? rawFill.toUpperCase() : null;

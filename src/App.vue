@@ -29,6 +29,7 @@ import { notify } from "./lib/notify";
 import { useTheme } from "./composables/useTheme";
 import { useLocale } from "./composables/useLocale";
 import { useGrid, useRuler } from "./composables/useViewport";
+import { toggleMinimap, toggleQuickBar } from "./composables/useCanvasPanels";
 import { useUpdater } from "./composables/useUpdater";
 
 const appInstance = getCurrentInstance()?.appContext.app;
@@ -264,6 +265,10 @@ function handleMenuAction(action: FileMenuAction): void {
     toggleGrid();
   } else if (action === "toggle_ruler") {
     toggleRuler();
+  } else if (action === "toggle_quickbar") {
+    toggleQuickBar();
+  } else if (action === "toggle_minimap") {
+    toggleMinimap();
   } else if (action === "locale_vi") {
     setLocale("vi");
     void adapter.value?.syncLocaleMenu?.("vi");
@@ -343,11 +348,7 @@ onMounted(async () => {
         action: {
           label: "Cập nhật",
           onClick: () => {
-            void installUpdate().then((ok) => {
-              if (ok) {
-                notify.success("Đã tải và cài đặt bản cập nhật. Hãy khởi động lại ứng dụng.");
-              }
-            });
+            void installUpdate();
           },
         },
       });

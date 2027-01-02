@@ -2,8 +2,9 @@
 import PeerHolds from "./PeerHolds.vue";
 import SnapGuides from "./SnapGuides.vue";
 import { useSnapping } from "../../composables/useSnapping";
+import { useFrameScope } from "../../composables/useFrameScope";
 import { heldNodes, type PeerHold } from "../../lib/canvas/peerHolds";
-import { createNode } from "../../lib/canvas/defaults";
+import { createNode, zIndexBelow } from "../../lib/canvas/defaults";
 import { screenToWorld } from "../../lib/canvas/remoteCursor";
 import { provideImageAssets } from "../../composables/useImageAssets";
 import { IMAGE_TYPES, MAX_IMAGE_BYTES } from "../../lib/canvas/imageFile";
@@ -55,9 +56,26 @@ import {
 import { findContainedNodes, nodeBounds, type Bounds } from "../../lib/canvas/frame";
 import { newFramesShift } from "../../lib/canvas/frameRules";
 import { useZoomReveal } from "../../composables/useZoomReveal";
-import { filterVisibleNodes, nodesInBox } from "../../lib/canvas/cull";
-import { scaleParts, withGroupMembers } from "../../lib/canvas/group";
+import { DETAIL_MIN_SCALE, filterVisibleNodes, nodesInBox } from "../../lib/canvas/cull";
+import CanvasMiniMap from "./CanvasMiniMap.vue";
+import FrameLayoutPicker from "./FrameLayoutPicker.vue";
+import {
+  DEVICES,
+  PENDING_LAYOUT,
+  PENDING_SIZE,
+  deviceText,
+  isPendingLayout,
+  type DeviceId,
+} from "../../lib/canvas/device";
+import { minimapVisible, quickBarVisible } from "../../composables/useCanvasPanels";
+import {
+  rotateParts,
+  scalePartFontSizes,
+  scaleParts,
+  withGroupMembers,
+} from "../../lib/canvas/group";
 import { canEditText } from "../../lib/canvas/textEdit";
+import { isResponsiveTextNode, measureAutoTextSize } from "../../lib/canvas/measureText";
 import { getBlock } from "../../lib/canvas/library";
 import {
   buildDrawnNode,
@@ -253,13 +271,14 @@ const guard = useEditGuard(() => props.canEdit);
 const clipboard = useClipboard(board, selection, guard.ensureCanEdit);
 const layerOrder = useLayerOrder(board, selection, guard.ensureCanEdit);
 const withGroup = (ids: string[]) => withGroupMembers(ids, board.nodes.value);
+const frameScope = useFrameScope(() => board.nodes.value, selection.ids);
 const marqueeTool = useMarquee(getContentLayer, selection, withGroup, (box) => {
   const sorted = board.sorted.value;
   return nodesInBox(
     sorted,
     { left: box.x, top: box.y, right: box.x + box.width, bottom: box.y + box.height },
     connectorBoundsOf(sorted)
-  );
+  ).filter((id) => frameScope.isInScope(id) && !board.nodes.value.get(id)?.locked);
 });
 const connectors = useConnectors({
   board,
@@ -313,9 +332,12 @@ function selectSlot(index: number) {
   stamp.toggle(block);
 }
 /** Hàm cắt cho từng khối nằm trong khối khác. Đọc quãng đang kéo lúc vẽ nên không phải dựng lại. */
-const clipFuncs = computed(() => {
+const clips = computed(() => {
   const funcs = new Map<string, (ctx: Context, group: Konva.Container) => void>();
+  /** Vùng còn thấy của khối, để ô nằm gọn trong đó khỏi phải cắt. */
+  const areaOf = new Map<string, () => Bounds | null>();
   for (const [id, areas] of clipAreas(hierarchy.value)) {
+    areaOf.set(id, () => visibleArea(areas, connectors.shift.value));
     funcs.set(id, (ctx, group) => {
       const area = visibleArea(areas, connectors.shift.value);
       if (!area) return ctx.rect(0, 0, 0, 0);
@@ -333,7 +355,7 @@ const clipFuncs = computed(() => {
       ctx.closePath();
     });
   }
-  return funcs;
+  return { funcs, areaOf };
 });
 
 /** Các phần của component theo khung đang kéo: chỉ để vẽ, thả chuột mới ghi vào dữ liệu. */
@@ -341,11 +363,18 @@ const resizePreview = shallowRef(new Map<string, ShapeNode>());
 
 function onGroupPreview(ids: string[], from: BoxBounds, to: BoxBounds) {
   const parts = ids.flatMap((id) => board.nodes.value.get(id) ?? []);
+  const fontUpdates = scalePartFontSizes(parts, from, to);
   resizePreview.value = new Map(
-    scaleParts(parts, from, to).map((placement) => [
-      placement.id,
-      { ...board.nodes.value.get(placement.id)!, ...placement },
-    ])
+    scaleParts(parts, from, to).map((placement) => {
+      const base = board.nodes.value.get(placement.id)!;
+      const nextFontSize = fontUpdates.get(placement.id);
+      return [
+        placement.id,
+        nextFontSize !== undefined
+          ? { ...base, ...placement, style: { ...base.style, fontSize: nextFontSize } }
+          : { ...base, ...placement },
+      ];
+    })
   );
 }
 
@@ -353,6 +382,39 @@ function onGroupResize(ids: string[], from: BoxBounds, to: BoxBounds) {
   resizePreview.value = new Map();
   void transform.onGroupResize(ids, from, to);
 }
+
+function onGroupRotatePreview(ids: string[], center: { x: number; y: number }, deltaDeg: number) {
+  const parts = ids.flatMap((id) => board.nodes.value.get(id) ?? []);
+  resizePreview.value = new Map(
+    rotateParts(parts, center, deltaDeg).map((placement) => [
+      placement.id,
+      { ...board.nodes.value.get(placement.id)!, ...placement },
+    ])
+  );
+}
+
+function onGroupRotate(ids: string[], center: { x: number; y: number }, deltaDeg: number) {
+  resizePreview.value = new Map();
+  void transform.onGroupRotate(ids, center, deltaDeg);
+}
+
+function onTextPreview(id: string, box: { x: number; y: number; width: number; height: number }) {
+  const existing = board.nodes.value.get(id);
+  if (!existing) return;
+  resizePreview.value = new Map([[id, { ...existing, ...box }]]);
+}
+
+function onTransformEnd(
+  id: string,
+  overrideBox?: { x: number; y: number; width: number; height: number }
+) {
+  if (resizePreview.value.has(id)) resizePreview.value = new Map();
+  void transform.onTransformEnd(id, overrideBox);
+}
+
+watch(selection.ids, () => {
+  if (resizePreview.value.size > 0) resizePreview.value = new Map();
+});
 
 /** Dây nằm trong component đang đổi cỡ thì vẽ theo đầu dây mới. */
 function geometryOf(id: string) {
@@ -385,21 +447,14 @@ function connectorBoundsOf(nodes: readonly ShapeNode[], pad = 0) {
   return result;
 }
 
-const renderedNodes = computed<ShapeNode[]>((previous) => {
-  const sorted = board.sorted.value;
-  if (exportingCanvas.value) return sorted;
-  const selectedIds = new Set<string>();
-  if (selection.ids.value.length > 0) {
-    const selectedAndFollowers = withFollowers(
-      withGroupMembers(selection.ids.value, board.nodes.value),
-      board.nodes.value
-    );
-    for (let i = 0; i < selectedAndFollowers.length; i += 1) {
-      selectedIds.add(selectedAndFollowers[i]);
-    }
-  }
-  const editingId = textEditor.editing.value?.nodeId;
-
+/* Ba phần dưới không phụ thuộc camera: tách riêng để mỗi nhịp kéo canvas chỉ còn việc lọc. */
+const keptSelection = computed(() => {
+  const ids = selection.ids.value;
+  if (ids.length === 0) return new Set<string>();
+  const nodes = board.nodes.value;
+  return new Set(withFollowers(withGroupMembers(ids, nodes), nodes));
+});
+const parentAnchors = computed(() => {
   const parentOf = new Map<string, string>();
   for (const unit of hierarchy.value.values()) {
     const anchor = unit.nodes[0]?.id;
@@ -411,8 +466,16 @@ const renderedNodes = computed<ShapeNode[]>((previous) => {
     }
   }
 
-  const connectorBounds = connectorBoundsOf(sorted, CONNECTOR_CULL_PAD);
+  return parentOf;
+});
+const culledConnectorBounds = computed(() =>
+  connectorBoundsOf(board.sorted.value, CONNECTOR_CULL_PAD)
+);
 
+const renderedNodes = computed<ShapeNode[]>((previous) => {
+  const sorted = board.sorted.value;
+  if (exportingCanvas.value) return sorted;
+  const editingId = textEditor.editing.value?.nodeId;
   const next = filterVisibleNodes({
     sorted,
     viewportWidth: size.value.width,
@@ -421,9 +484,9 @@ const renderedNodes = computed<ShapeNode[]>((previous) => {
     offsetX: viewport.position.value.x,
     offsetY: viewport.position.value.y,
     alwaysIncludeIds: new Set(editingId ? [editingId, ...lingeringIds.value] : lingeringIds.value),
-    selectedIds,
-    parentOf,
-    connectorBounds,
+    selectedIds: keptSelection.value,
+    parentOf: parentAnchors.value,
+    connectorBounds: culledConnectorBounds.value,
   });
   // Cùng danh sách thì giữ mảng cũ, để mỗi khung hình khi kéo không dựng lại cả canvas.
   const isSame =
@@ -544,6 +607,10 @@ function onDoubleClick(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
     openFrameRename(nodeId, e.target);
     return;
   }
+  if (board.nodes.value.get(nodeId)?.kind === "frame") {
+    if (frameScope.entered.value !== nodeId) enterFrame(nodeId);
+    return;
+  }
   if (board.nodes.value.get(nodeId)?.kind === "image") pickImage(nodeId);
   else textEditor.open(nodeId);
 }
@@ -614,6 +681,20 @@ watch(selection.ids, (ids) => emit("selection-change", ids));
 // ---------- Chuột: chọn / marquee / pan ----------
 let narrowOnClickId: string | null = null;
 
+/** Vào trong frame và chọn luôn khối trên cùng đang nằm dưới con trỏ (nếu có). */
+function enterFrame(frameId: string) {
+  selection.clear();
+  frameScope.entered.value = frameId;
+  const point = getContentLayer()?.getRelativePointerPosition();
+  if (!point) return;
+  const under = [...board.sorted.value].reverse().find((node) => {
+    if (!node.visible || isHeld(node.id) || !frameScope.isInScope(node.id)) return false;
+    const { left, top, right, bottom } = nodeBounds(node);
+    return point.x >= left && point.x <= right && point.y >= top && point.y <= bottom;
+  });
+  if (under) selection.select(withGroup([under.id]));
+}
+
 function nodeIdOf(target: Konva.Node): string | null {
   if (target === getStage()) return null;
   return target.findAncestor(".node", true)?.id() ?? null;
@@ -643,8 +724,17 @@ function onMouseDown(e: Konva.KonvaEventObject<MouseEvent>) {
   }
   if (e.target.findAncestor("Transformer", true)) return;
   if (e.target.name() === CONNECTOR_HANDLE_NAME) return;
-  const nodeId = nodeIdOf(e.target);
+  let nodeId = nodeIdOf(e.target);
   const additive = e.evt.shiftKey || e.evt.ctrlKey || e.evt.metaKey;
+  const { entered } = frameScope;
+  if (nodeId && nodeId === entered.value && e.target.name() !== "frame-label") {
+    // Nền của frame đã vào: frame đứng yên, kéo trên đó là quét chọn như trên nền canvas.
+    nodeById(nodeId)?.stopDrag();
+    if (e.evt.button === 2) return;
+    nodeId = null;
+  } else if (!nodeId || frameScope.isSealed(nodeId) || !frameScope.isInScope(nodeId)) {
+    entered.value = null; // bấm ra ngoài frame
+  }
   if (nodeId && isHeld(nodeId)) {
     guard.notify(`${heldBy.value.get(nodeId)!.name} đang chọn khối này.`);
     return;
@@ -654,9 +744,16 @@ function onMouseDown(e: Konva.KonvaEventObject<MouseEvent>) {
     return;
   }
   if (nodeId) {
+    const isLocked = Boolean(board.nodes.value.get(nodeId)?.locked);
+    // Khối bị khóa không kéo di chuyển được: kéo chuột trên đó để quét chọn các khối con nằm trên nó.
+    if (isLocked && e.evt.button === 0) {
+      if (!additive && !selection.has(nodeId)) selection.select(withGroup([nodeId]));
+      marqueeTool.start(additive);
+      return;
+    }
     if (additive) toggleGroup(nodeId);
     else if (!selection.has(nodeId)) selection.select(withGroup([nodeId]));
-    else narrowOnClickId = nodeId;
+    else if (!isLocked) narrowOnClickId = nodeId;
     return;
   }
   if (!additive) selection.clear();
@@ -719,6 +816,7 @@ function onStageDragMove(e: Konva.KonvaEventObject<DragEvent>) {
 }
 
 function onNodeDragMove(e: Konva.KonvaEventObject<DragEvent>) {
+  dragTick.value += 1;
   transform.onDragMove(e);
   selectionLayerRef.value?.redraw(true); // khung cụm đi theo khối đang kéo
 }
@@ -855,6 +953,11 @@ function onEndpointMove(id: string, side: HandleKey) {
 async function createBlockAt(blockId: string, point?: { x: number; y: number }) {
   const block = getBlock(blockId);
   if (!block || !guard.ensureCanEdit()) return;
+  // Gọi một Frame thì hỏi kiểu thiết bị trước rồi mới tạo.
+  if (blockId === "frame") {
+    await createPendingFrame(point ?? viewCenterWorld());
+    return;
+  }
   const isFrame = block.parts.some((part) => part.kind === "frame");
   const frame = !point && !isFrame ? activeFrame() : null;
   // Thả hay đặt bằng chuột: tâm element nằm đúng tại con trỏ.
@@ -864,10 +967,93 @@ async function createBlockAt(blockId: string, point?: { x: number; y: number }) 
       ? pointInsideFrame(frame, blockSize(block))
       : viewCenterWorld();
   const nodes = connectOnCreate(
-    buildBlockNodes(block, target, board.nodes.value.values()),
+    buildBlockNodes(block, target, board.nodes.value.values()).map((node) => {
+      if (!isResponsiveTextNode(node)) return node;
+      const fitted = measureAutoTextSize(node.text ?? "Text", node.style);
+      return { ...node, width: fitted.width, height: fitted.height };
+    }),
     Boolean(point)
   );
   await insertNodes(nodes);
+}
+
+/** Đặt một frame trống ra canvas; bảng chọn kiểu hiện ngay trong nó. */
+async function createPendingFrame(center: Point) {
+  if (!guard.ensureCanEdit()) return;
+  const existing = [...board.nodes.value.values()];
+  const node = createNode("frame", center, existing);
+  const framed: ShapeNode = {
+    ...node,
+    ...PENDING_SIZE,
+    x: Math.round(center.x - PENDING_SIZE.width / 2),
+    y: Math.round(center.y - PENDING_SIZE.height / 2),
+    text: PENDING_LAYOUT,
+    // Nằm dưới cùng ngay từ đầu: đổi sang cỡ máy to hơn không phải xếp lại lớp bằng lệnh riêng.
+    zIndex: zIndexBelow(existing),
+  };
+  await insertNodes([framed]);
+}
+
+/** Frame đã khóa hay đã có khối bên trong thì không đổi cỡ nữa: đổi là khối con rơi ra ngoài. */
+const canChooseLayout = (node: ShapeNode) =>
+  !node.locked && !isHeld(node.id) && !frameScope.occupied.value.has(node.id);
+
+/** Đang kéo frame thì dữ liệu chưa đổi: bảng đọc vị trí trực tiếp từ Konva. */
+const dragTick = ref(0);
+const pendingLayouts = computed(() => {
+  if (!props.canEdit) return [];
+  void dragTick.value;
+  const scale = viewport.scale.value;
+  const { x, y } = viewport.position.value;
+  return board.sorted.value
+    .filter((node) => node.visible && isPendingLayout(node) && canChooseLayout(node))
+    .map((node) => {
+      const live = nodeById(node.id)?.position() ?? node;
+      return {
+        id: node.id,
+        box: {
+          left: live.x * scale + x,
+          top: live.y * scale + y,
+          width: node.width * scale,
+          height: node.height * scale,
+        },
+      };
+    });
+});
+
+/** Chọn xong: frame đó đổi sang đúng cỡ và vỏ máy, giữ nguyên tâm. */
+async function applyLayout(id: string, device: DeviceId | null) {
+  const node = board.nodes.value.get(id);
+  if (!node || !canChooseLayout(node) || !guard.ensureCanEdit()) return;
+  selection.select([id]);
+  const preset = DEVICES.find((item) => item.id === device);
+  if (!preset) {
+    await board.dispatch({ type: "UpdateProps", id, patch: { text: null } });
+    return;
+  }
+  const others = [...board.nodes.value.values()].filter((other) => other.id !== id);
+  const sized: ShapeNode = {
+    ...node,
+    x: Math.round(node.x + (node.width - preset.width) / 2),
+    y: Math.round(node.y + (node.height - preset.height) / 2),
+    width: preset.width,
+    height: preset.height,
+    text: deviceText(preset.id),
+  };
+  // Cỡ mới có thể đè frame bên cạnh: dời sang chỗ trống gần nhất.
+  const { dx, dy } = newFramesShift([sized], others);
+  const placed = { ...sized, x: sized.x + dx, y: sized.y + dy };
+  const { x, y, width, height, rotation } = placed;
+  // Cỡ và kiểu đi chung một lệnh để Hoàn tác một lần là về đúng frame chờ chọn.
+  await board.dispatch({
+    type: "CommitTransform",
+    transforms: [{ id, x, y, width, height, rotation, text: deviceText(preset.id) }],
+  });
+  // Vỏ máy to hơn khung nhìn thì thu camera lại cho thấy trọn.
+  const scale = viewport.scale.value;
+  if (height * scale > size.value.height || width * scale > size.value.width) {
+    viewport.fitTo(nodeBounds(placed));
+  }
 }
 
 async function insertNodes(nodes: ShapeNode[]) {
@@ -881,25 +1067,40 @@ async function insertNodes(nodes: ShapeNode[]) {
   return adopted;
 }
 
+/** Khung mới bao quanh khối có sẵn: đưa xuống dưới để không che mất chúng. */
+async function sendFrameBehind(frame: ShapeNode, existing: ShapeNode[]) {
+  const below = { ...frame, zIndex: Number.NEGATIVE_INFINITY };
+  const isNested = existing.some(
+    (other) => other.kind === "frame" && findContainedNodes(other, [frame]).length > 0
+  );
+  if (!isNested && findContainedNodes(below, existing).length > 0) {
+    await layerOrder.reorder("back");
+  }
+}
+
 /** Vẽ xong bằng thanh công cụ: tạo khối, rồi mở ô gõ chữ nếu là Văn bản. */
 async function createDrawn(tool: DrawToolId, start: Point, end: Point | null) {
   if (!guard.ensureCanEdit()) return;
   const existing = [...board.nodes.value.values()];
-  const drawn = buildDrawnNode(tool, start, end, existing);
-  if (!drawn) return;
-  const [node] = await insertNodes(connectOnCreate([drawn], true));
+  // Bấm (không kéo) bằng công cụ Khung: chưa có cỡ, đặt frame chờ chọn.
+  if (tool === "frame" && !end) return createPendingFrame(start);
+  const rawDrawn = buildDrawnNode(tool, start, end, existing);
+  if (!rawDrawn) return;
+  const drawn =
+    tool === "text" && !end
+      ? { ...rawDrawn, ...measureAutoTextSize(rawDrawn.text ?? "Text", rawDrawn.style) }
+      : rawDrawn;
+  // Khung vẽ quanh khối có sẵn là để gom chúng lại, không che bằng bảng chọn.
+  const asksLayout = tool === "frame" && findContainedNodes(drawn, existing).length === 0;
+  const framed = asksLayout
+    ? { ...drawn, text: PENDING_LAYOUT, zIndex: zIndexBelow(existing) }
+    : drawn;
+  const [node] = await insertNodes(connectOnCreate([framed], true));
   if (tool === "text") {
     await nextTick();
     textEditor.open(node.id);
   }
-  // Khung vẽ bao quanh khối có sẵn: đưa xuống dưới để không che mất chúng.
-  const below = { ...node, zIndex: Number.NEGATIVE_INFINITY };
-  const isNested = existing.some(
-    (other) => other.kind === "frame" && findContainedNodes(other, [node]).length > 0
-  );
-  if (tool === "frame" && !isNested && findContainedNodes(below, existing).length > 0) {
-    await layerOrder.reorder("back");
-  }
+  if (tool === "frame" && !asksLayout) await sendFrameBehind(node, existing);
 }
 
 // ---------- Hình xem trước khi đang vẽ ----------
@@ -992,7 +1193,7 @@ async function removeSelected() {
 
 /**
  * Sao chép, xóa, đổi lớp áp dụng cho cả component, kể cả khi đang chọn riêng phần chữ, kèm những khối
- * nằm trong nó. Xóa hay chép Frame thì không kèm (giữ như trước), trừ khi đổi lớp.
+ * nằm trong nó. Xóa Frame thì không kèm (giữ như trước); chép Frame thì useClipboard tự kèm.
  */
 function selectWhole(withFrameContent = false) {
   const ids = withGroup(selection.ids.value);
@@ -1045,7 +1246,10 @@ const keyPan = useKeyPan(viewport.scrollBy);
 /** Chọn mọi khối đang hiện của sheet, kể cả khối nằm ngoài vùng nhìn. */
 function selectAll() {
   selectTool("select");
-  selection.select(board.sorted.value.filter((node) => node.visible).map((node) => node.id));
+  const inScope = frameScope.entered.value ? frameScope.isInScope : () => true;
+  selection.select(
+    board.sorted.value.filter((node) => node.visible && inScope(node.id)).map((node) => node.id)
+  );
 }
 
 /** Esc khi đang kéo: khung chọn cũng phải về chỗ cũ cùng khối. */
@@ -1070,11 +1274,37 @@ useShortcuts({
   escape: () => {
     if (stamp.cancel() || drawTool.escape() || connectors.cancelEndpoint() || cancelNodeDrag())
       return;
-    selection.clear();
+    const frame = frameScope.entered.value;
+    if (!frame) return selection.clear();
+    frameScope.entered.value = null; // Esc trong frame: ra ngoài và chọn chính frame đó
+    selection.select([frame]);
   },
   selectTool,
   selectSlot,
   isImeBackspace: keyPan.isImeBackspace,
+});
+
+/** Zoom đủ lớn mới vẽ nhãn frame và chi tiết vỏ máy; xuất PNG thì luôn vẽ đủ. */
+const showDetail = computed(
+  () => exportingCanvas.value || viewport.scale.value >= DETAIL_MIN_SCALE
+);
+
+/** Viền nét đứt quanh frame đang thao tác bên trong. */
+const enteredFrameOutline = computed(() => {
+  const id = frameScope.entered.value;
+  const frame = id ? board.nodes.value.get(id) : undefined;
+  if (!frame) return null;
+  const { left, top, right, bottom } = nodeBounds(frame);
+  return {
+    x: left,
+    y: top,
+    width: right - left,
+    height: bottom - top,
+    stroke: CANVAS_COLORS.accent,
+    strokeWidth: 1.5,
+    strokeScaleEnabled: false,
+    dash: [6 / viewport.scale.value, 4 / viewport.scale.value],
+  };
 });
 
 // ---------- Context menu ----------
@@ -1287,6 +1517,10 @@ defineExpose({
   setLayerFlags,
   moveLayer,
   renameLayer,
+  group: actions.group,
+  ungroup: actions.ungroup,
+  canGroup: grouping.canGroup,
+  canUngroup: grouping.canUngroup,
   zoomIn: viewport.zoomIn,
   zoomOut: viewport.zoomOut,
   zoomTo: viewport.zoomTo,
@@ -1353,12 +1587,16 @@ defineExpose({
             :geometry="geometryOf(node.id)!"
             :draggable="draggableNodes && !isHeld(node.id)"
             :editing-field="editingFieldOf(node.id)"
+            :sealed="frameScope.isSealed(node.id)"
           />
           <NodeView
             v-else
             :node="resizePreview.get(node.id) ?? node"
             :instant="resizePreview.has(node.id)"
-            :clip-func="clipFuncs.get(node.id)"
+            :clip-func="clips.funcs.get(node.id)"
+            :clip-area="clips.areaOf.get(node.id)"
+            :detail="showDetail"
+            :sealed="frameScope.isSealed(node.id)"
             :draggable="draggableNodes && !isHeld(node.id)"
             :editing-field="editingFieldOf(node.id)"
           />
@@ -1376,14 +1614,18 @@ defineExpose({
         :marquee="marqueeTool.marquee.value"
         :resolve-node="nodeById"
         :get-scale="() => getStage()?.scaleX() ?? 1"
-        @transformend="transform.onTransformEnd"
+        @transformend="onTransformEnd"
+        @text-preview="onTextPreview"
         @group-resize="onGroupResize"
         @group-preview="onGroupPreview"
+        @group-rotate="onGroupRotate"
+        @group-rotate-preview="onGroupRotatePreview"
         @endpoint-move="onEndpointMove"
         @endpoint-drop="connectors.dropEndpoint"
         @via-remove="connectors.removeVia"
       />
       <v-layer :config="{ listening: false }">
+        <v-rect v-if="enteredFrameOutline" :config="enteredFrameOutline" />
         <PeerHolds :held="heldBy" :nodes="board.nodes.value" :scale="viewport.scale.value" />
         <SnapGuides :guides="snapping.guides.value" :scale="viewport.scale.value" />
         <component :is="previewShape.is" v-if="previewShape" :config="previewShape.config" />
@@ -1452,6 +1694,7 @@ defineExpose({
       @close="menuPosition = null"
     />
     <QuickBar
+      v-if="quickBarVisible"
       :blocks="quickBar.blocks.value"
       :active-id="stamp.block.value?.id ?? null"
       :collapsed="quickBar.collapsed.value"
@@ -1459,6 +1702,24 @@ defineExpose({
       @assign="quickBar.assign"
       @remove="quickBar.remove"
       @toggle-collapsed="quickBar.toggleCollapsed"
+    />
+    <CanvasMiniMap
+      v-if="minimapVisible && size.width > 0 && size.height > 0"
+      :nodes="board.sorted.value"
+      :geometries="connectors.geometries.value"
+      :selected-ids="selection.ids.value"
+      :peers="peerPointers.list.value"
+      :scale="viewport.scale.value"
+      :position="viewport.position.value"
+      :view-size="size"
+      :inset="rulerOffset"
+      @navigate="focusWorldPoint"
+    />
+    <FrameLayoutPicker
+      v-for="pending in pendingLayouts"
+      :key="pending.id"
+      :box="pending.box"
+      @choose="applyLayout(pending.id, $event)"
     />
     <CanvasToolbar
       :tool="stamp.block.value ? null : drawTool.tool.value"

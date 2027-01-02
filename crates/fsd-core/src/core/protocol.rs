@@ -139,6 +139,7 @@ fn cursor_signing_bytes(topic_id: &TopicId, cursor: &CursorUpdate) -> Vec<u8> {
     for id in &cursor.selected_ids {
         push_len_prefixed_str(&mut buf, id);
     }
+    buf.extend_from_slice(&cursor.seq.to_le_bytes());
     buf
 }
 

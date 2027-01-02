@@ -6,7 +6,7 @@ import { formatDateTime } from "../../lib/format";
 import ResizableAside from "./ResizableAside.vue";
 import { useLocale } from "../../composables/useLocale";
 
-const { t } = useLocale();
+const { locale, t } = useLocale();
 
 export type SidebarTab = "properties" | "layers" | "history";
 
@@ -100,7 +100,7 @@ const currentIndex = computed(() => TABS.value.findIndex((tab) => tab.key === cu
           </p>
           <p class="text-sm font-semibold">{{ board.title }}</p>
           <p class="text-xs text-[var(--text-secondary)]">
-            {{ t("sidebar.updated") }}: {{ formatDateTime(board.updatedAt) }}
+            {{ t("sidebar.updated") }}: {{ formatDateTime(board.updatedAt, locale) }}
           </p>
         </div>
 

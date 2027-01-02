@@ -53,9 +53,33 @@ pub(crate) async fn add_board_asset_impl(
     if let Some(room_state) = room_state {
         room_state.ensure_can_edit(&board_id).await?;
     }
-    tokio::task::spawn_blocking(move || state.add_board_asset(&board_id, &extension, &bytes))
-        .await
-        .map_err(|err| err.to_string())?
+    state.validate_board_asset(&board_id, &extension, &bytes)?;
+    // Nếu P2P core đã sẵn sàng: nạp ảnh vào iroh-blobs (FsStore) và dùng mã BLAKE3 làm tên tệp
+    // để peer khác trong Team Space tự tải được ảnh qua P2P.
+    let blob_hash = if let Some(room_state) = room_state {
+        if let Some(core) = room_state.core.read().await.clone() {
+            match core.add_asset_bytes(bytes.clone()).await {
+                Ok(hash) => Some(hash),
+                Err(err) => {
+                    fsd_core::utils::log_warn(&format!(
+                        "[p2p] không nạp được ảnh vào iroh-blobs, dùng lưu local: {err}"
+                    ));
+                    None
+                }
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    tokio::task::spawn_blocking(move || match blob_hash {
+        Some(hash) => state.add_board_asset_with_stem(&board_id, &hash, &extension, &bytes),
+        None => state.add_board_asset(&board_id, &extension, &bytes),
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
@@ -77,15 +101,81 @@ async fn add_board_asset(
     .await
 }
 
+pub(crate) async fn read_board_asset_impl(
+    state: AppState,
+    room_state: Option<&P2pRoomState>,
+    app: Option<tauri::AppHandle>,
+    board_id: String,
+    asset_ref: String,
+) -> Result<Vec<u8>, String> {
+    // Luôn kiểm tra board_id, tiền tố `assets/` và quyền Kicked trước cả nhánh local lẫn nhánh fallback P2P.
+    state.validate_board_asset_ref(&board_id, &asset_ref)?;
+    if let Some(room_state) = room_state {
+        if room_state.board_role(&board_id).await == fsd_contract::BoardAccessRole::Kicked {
+            return Err("Bạn đã bị chủ phòng đuổi khỏi phòng này.".to_string());
+        }
+    }
+
+    let local_state = state.clone();
+    let local_board = board_id.clone();
+    let local_ref = asset_ref.clone();
+    let local_res =
+        tokio::task::spawn_blocking(move || local_state.read_board_asset(&local_board, &local_ref))
+            .await
+            .map_err(|err| err.to_string())?;
+
+    if let Ok(bytes) = local_res {
+        return Ok(bytes);
+    }
+
+    // Chưa có file trên thư mục board local -> thử lấy từ iroh-blobs (FsStore) hoặc kéo từ peer trong phòng.
+    if let Some(hash) = fsd_core::core::FSDCore::extract_asset_blob_hash(&asset_ref) {
+        if let Some(room_state) = room_state {
+            if let Some(core) = room_state.core.read().await.clone() {
+                if let Ok(Some(bytes)) = core.get_asset_bytes(&hash).await {
+                    // Cache xuống thư mục board local để lần sau mở offline và export `.fsd` đều có ảnh.
+                    let cache_state = state.clone();
+                    let cache_board = board_id.clone();
+                    let cache_ref = asset_ref.clone();
+                    let cache_bytes = bytes.clone();
+                    let _ = tokio::task::spawn_blocking(move || {
+                        cache_state.cache_board_asset(&cache_board, &cache_ref, &cache_bytes)
+                    })
+                    .await;
+                    return Ok(bytes);
+                }
+            }
+
+            if let Some(app_handle) = app {
+                room_state
+                    .ensure_board_asset(&board_id, &hash, app_handle)
+                    .await;
+            }
+            // Trả buffer rỗng để FE biết ảnh đang được kéo P2P và chờ sự kiện `asset-ready`.
+            return Ok(Vec::new());
+        }
+    }
+
+    local_res
+}
+
 #[tauri::command]
-fn read_board_asset(
+async fn read_board_asset(
+    app: tauri::AppHandle,
     state: tauri::State<'_, AppState>,
     board_id: String,
     asset_ref: String,
 ) -> Result<tauri::ipc::Response, String> {
-    state
-        .read_board_asset(&board_id, &asset_ref)
-        .map(tauri::ipc::Response::new)
+    let room_state = app.try_state::<P2pRoomState>();
+    read_board_asset_impl(
+        state.inner().clone(),
+        room_state.as_deref(),
+        Some(app.clone()),
+        board_id,
+        asset_ref,
+    )
+    .await
+    .map(tauri::ipc::Response::new)
 }
 
 #[tauri::command]
@@ -614,6 +704,22 @@ fn sync_ruler_menu(app: tauri::AppHandle, visible: bool) {
     let _ = (app, visible);
 }
 
+#[tauri::command]
+fn sync_quickbar_menu(app: tauri::AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    set_check_menu_item(&app, "view_quickbar", visible);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
+#[tauri::command]
+fn sync_minimap_menu(app: tauri::AppHandle, visible: bool) {
+    #[cfg(target_os = "macos")]
+    set_check_menu_item(&app, "view_minimap", visible);
+    #[cfg(not(target_os = "macos"))]
+    let _ = (app, visible);
+}
+
 #[cfg(target_os = "macos")]
 fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result<Menu<R>> {
     let file_new = MenuItem::with_id(app, "file_new", "New", true, Some("CmdOrCtrl+N"))?;
@@ -658,13 +764,23 @@ fn build_app_menu<R: tauri::Runtime>(app: &tauri::AppHandle<R>) -> tauri::Result
 
     let view_grid = CheckMenuItem::with_id(app, "view_grid", "Grid", true, false, None::<&str>)?;
     let view_ruler = CheckMenuItem::with_id(app, "view_ruler", "Ruler", true, false, None::<&str>)?;
+    let view_quickbar =
+        CheckMenuItem::with_id(app, "view_quickbar", "Quick Bar", true, true, None::<&str>)?;
+    let view_minimap =
+        CheckMenuItem::with_id(app, "view_minimap", "Minimap", true, true, None::<&str>)?;
     let view_dark_mode =
         CheckMenuItem::with_id(app, "view_dark_mode", "Dark Mode", true, false, None::<&str>)?;
     let view_menu = Submenu::with_items(
         app,
         "View",
         true,
-        &[&view_grid, &view_ruler, &view_dark_mode],
+        &[
+            &view_grid,
+            &view_ruler,
+            &view_quickbar,
+            &view_minimap,
+            &view_dark_mode,
+        ],
     )?;
 
     let lang_vi = CheckMenuItem::with_id(app, "lang_vi", "Tiếng Việt", true, false, None::<&str>)?;
@@ -791,6 +907,8 @@ pub fn run() {
                 "settings_shortcuts" => Some("shortcuts"),
                 "view_grid" => Some("toggle_grid"),
                 "view_ruler" => Some("toggle_ruler"),
+                "view_quickbar" => Some("toggle_quickbar"),
+                "view_minimap" => Some("toggle_minimap"),
                 "view_dark_mode" => Some("toggle_theme"),
                 "pref_mcp" => Some("mcp"),
                 "lang_vi" => Some("locale_vi"),
@@ -913,6 +1031,8 @@ pub fn run() {
             sync_theme_menu,
             sync_grid_menu,
             sync_ruler_menu,
+            sync_quickbar_menu,
+            sync_minimap_menu,
             sync_locale_menu
         ])
         .build(tauri::generate_context!());

@@ -1,10 +1,11 @@
 import { computed, shallowRef } from "vue";
 import type { ShapeNode } from "@fsd/contract";
 import { PASTE_OFFSET } from "../lib/canvas/tokens";
-import { remapConnector } from "../lib/canvas/connector";
+import { isConnector, readConnector, remapConnector } from "../lib/canvas/connector";
 import { findContainedNodes, unionBounds } from "../lib/canvas/frame";
 import { buildHierarchy, unitOf, type Unit } from "../lib/canvas/hierarchy";
 import { newFramesShift } from "../lib/canvas/frameRules";
+import { frameOfNodes } from "../lib/canvas/frameScope";
 import {
   freedomOf,
   groupOf,
@@ -27,8 +28,25 @@ let lastTarget: string | null = null;
 const hasClipboard = computed(() => clipboard.value.length > 0);
 
 export function useClipboard(board: Board, selection: Selection, ensureCanEdit: () => boolean) {
+  /** Chọn frame là chép cả những khối nằm trong nó, và dây nối giữa các khối được chép. */
+  function withFrameContents(ids: readonly string[]): string[] {
+    const all = board.nodes.value;
+    const picked = new Set(ids);
+    const frames = new Set(ids.filter((id) => all.get(id)?.kind === "frame"));
+    if (frames.size === 0) return [...picked];
+    for (const [id, frame] of frameOfNodes(all.values())) if (frames.has(frame)) picked.add(id);
+    const refs = new Set([...picked].flatMap((id) => (all.has(id) ? [refOf(all.get(id)!)] : [])));
+    for (const node of all.values()) {
+      const { from, to } = readConnector(node);
+      if (isConnector(node) && from.ref && to.ref && refs.has(from.ref) && refs.has(to.ref)) {
+        picked.add(node.id);
+      }
+    }
+    return [...picked];
+  }
+
   function selectedNodes(): ShapeNode[] {
-    const nodes = selection.ids.value
+    const nodes = withFrameContents(selection.ids.value)
       .map((id) => board.nodes.value.get(id))
       .filter((node): node is ShapeNode => node !== undefined)
       .sort((a, b) => a.zIndex - b.zIndex);
@@ -147,7 +165,9 @@ export function useClipboard(board: Board, selection: Selection, ensureCanEdit: 
     const free = newFramesShift(copies, board.nodes.value.values());
     const nodes = copies.map((copy) => ({ ...copy, x: copy.x + free.dx, y: copy.y + free.dy }));
     await board.dispatch({ type: "CreateShapes", nodes });
-    selection.select(copies.map((node) => node.id));
+    // Khối trong frame đi theo frame, nên chỉ cần chọn phần ngoài cùng.
+    const inside = frameOfNodes(nodes);
+    selection.select(nodes.filter((node) => !inside.has(node.id)).map((node) => node.id));
   }
 
   const copy = () => {

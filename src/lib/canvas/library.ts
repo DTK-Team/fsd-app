@@ -188,7 +188,7 @@ const CDM_CATEGORIES: readonly LibraryCategory[] = [
 export const BLOCK_LIBRARIES: readonly BlockLibrary[] = [
   { id: "wireframe", label: "Wireframe", categories: WIREFRAME_CATEGORIES },
   { id: "usecase", label: "Usecase", categories: USE_CASE_CATEGORIES },
-  { id: "cdm", label: "CDM", categories: CDM_CATEGORIES },
+  { id: "cdm", label: "Database", categories: CDM_CATEGORIES },
 ];
 
 const BLOCK_BY_ID = new Map(

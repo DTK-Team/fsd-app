@@ -45,6 +45,9 @@ const LINE_THICKNESS = 4;
 /** Chữ cao dưới mức này (px) chỉ còn là vệt mờ, dù khung chữ còn rộng. */
 export const MIN_DRAWN_TEXT_PX = 3;
 
+/** Dưới mức zoom này nhãn frame (chữ 12px) và chi tiết vỏ máy chỉ còn là vệt mờ. */
+export const DETAIL_MIN_SCALE = MIN_DRAWN_TEXT_PX / 12;
+
 export function isTooSmall(node: ShapeNode, bounds: Bounds, scale: number): boolean {
   if (node.kind === "text" && node.style.fontSize * scale < MIN_DRAWN_TEXT_PX) return true;
   const width = (bounds.right - bounds.left) * scale;

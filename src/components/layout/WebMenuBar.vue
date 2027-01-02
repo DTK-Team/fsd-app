@@ -14,6 +14,8 @@ import {
   Moon,
   Plug,
   Ruler,
+  LayoutGrid,
+  Map as MapIcon,
   Save,
   SaveAll,
   Square,
@@ -24,6 +26,7 @@ import type { FileMenuAction } from "../../adapters/backendAdapter";
 import { useTheme } from "../../composables/useTheme";
 import { useLocale, type Locale } from "../../composables/useLocale";
 import { useGrid, useRuler } from "../../composables/useViewport";
+import { minimapVisible, quickBarVisible } from "../../composables/useCanvasPanels";
 
 const { isDark, toggleTheme } = useTheme();
 const { locale, setLocale, t } = useLocale();
@@ -440,6 +443,42 @@ onBeforeUnmount(() => {
               </span>
               <Check
                 v-if="rulerVisible"
+                class="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]"
+                aria-hidden="true"
+              />
+            </button>
+
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              :aria-checked="quickBarVisible"
+              class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)] focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none"
+              @click="trigger('toggle_quickbar')"
+            >
+              <span class="inline-flex items-center gap-2">
+                <LayoutGrid class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                <span>{{ t("menu.quickbar") }}</span>
+              </span>
+              <Check
+                v-if="quickBarVisible"
+                class="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]"
+                aria-hidden="true"
+              />
+            </button>
+
+            <button
+              type="button"
+              role="menuitemcheckbox"
+              :aria-checked="minimapVisible"
+              class="flex w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-surface)] focus-visible:bg-[var(--bg-surface)] focus-visible:outline-none"
+              @click="trigger('toggle_minimap')"
+            >
+              <span class="inline-flex items-center gap-2">
+                <MapIcon class="h-3.5 w-3.5 text-[var(--text-secondary)]" aria-hidden="true" />
+                <span>{{ t("menu.minimap") }}</span>
+              </span>
+              <Check
+                v-if="minimapVisible"
                 class="h-3.5 w-3.5 shrink-0 text-[var(--accent-primary)]"
                 aria-hidden="true"
               />

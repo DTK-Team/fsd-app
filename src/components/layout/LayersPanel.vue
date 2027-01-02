@@ -11,16 +11,27 @@ import {
 import type { DropPosition, LayerMove } from "../../lib/canvas/layerMove";
 import { MAX_FRAME_NAME_LENGTH } from "../../lib/inspector/propertyUtils";
 import { useLocale } from "../../composables/useLocale";
+import CanvasContextMenu, { type MenuItem } from "../canvas/CanvasContextMenu.vue";
 import BlockThumbnail from "../toolbar/BlockThumbnail.vue";
 
 const { t } = useLocale();
+const isMac = /Mac|iPhone|iPad/.test(navigator.platform);
+const MOD = isMac ? "⌘" : "Ctrl+";
 
-const props = defineProps<{ layers: LayerItem[]; selectedIds: string[]; canEdit: boolean }>();
+const props = defineProps<{
+  layers: LayerItem[];
+  selectedIds: string[];
+  canEdit: boolean;
+  canGroup?: boolean;
+  canUngroup?: boolean;
+}>();
 const emit = defineEmits<{
   (e: "select", ids: string[], additive: boolean): void;
   (e: "set-flags", ids: string[], flags: { locked?: boolean; visible?: boolean }): void;
   (e: "move", move: LayerMove): void;
   (e: "rename", nodeId: string, name: string): void;
+  (e: "group"): void;
+  (e: "ungroup"): void;
 }>();
 
 const INDENT = 18;
@@ -251,9 +262,12 @@ const toggleVisible = (item: LayerItem) =>
 const toggleLocked = (item: LayerItem) => emit("set-flags", item.nodeIds, { locked: !item.locked });
 
 const lockTitle = ({ locked, isPart }: LayerItem) => {
-  if (!isPart) return locked ? "Mở khóa" : "Khóa";
-  return locked ? "Mở khóa để chỉnh riêng phần này" : "Khóa lại vào component";
+  if (!isPart) return locked ? t("layers.unlock") : t("layers.lock");
+  return locked ? t("layers.unlockPart") : t("layers.lockPart");
 };
+
+const displayLayerLabel = (item: LayerItem) =>
+  item.icon === "group" && item.label === "Nhóm" ? t("layers.group") : item.label;
 
 function rowClass(index: number) {
   const row = rows.value[index];
@@ -263,6 +277,34 @@ function rowClass(index: number) {
     row.selected ? "layer-selected rounded-t-md" : "layer-in-selected",
     next?.inSelected ? "" : "rounded-b-md",
   ];
+}
+
+const menuPosition = ref<{ x: number; y: number } | null>(null);
+
+function onRowContextMenu(e: MouseEvent, item: LayerItem, selected: boolean) {
+  if (!selected) emit("select", item.nodeIds, false);
+  menuPosition.value = { x: e.clientX, y: e.clientY };
+}
+
+const menuItems = computed<MenuItem[]>(() => [
+  {
+    id: "group",
+    label: t("ctx.group"),
+    hint: `${MOD}G`,
+    disabled: !props.canEdit || !props.canGroup,
+  },
+  {
+    id: "ungroup",
+    label: t("ctx.ungroup"),
+    hint: `${MOD}Shift+G`,
+    disabled: !props.canEdit || !props.canUngroup,
+  },
+]);
+
+function onMenuAction(id: string) {
+  menuPosition.value = null;
+  if (id === "group") emit("group");
+  else if (id === "ungroup") emit("ungroup");
 }
 </script>
 
@@ -317,11 +359,16 @@ function rowClass(index: number) {
         @focus="focusedId = item.id"
         @keydown="onTreeKeydown($event, item, index)"
         @click="onSelect($event, item)"
+        @contextmenu.prevent.stop="onRowContextMenu($event, item, selected)"
       >
         <button
           v-if="item.children.length > 0"
           type="button"
-          :aria-label="expanded.has(item.id) ? `Thu gọn ${item.label}` : `Mở ${item.label}`"
+          :aria-label="
+            expanded.has(item.id)
+              ? `${t('layers.collapse')} ${displayLayerLabel(item)}`
+              : `${t('layers.expand')} ${displayLayerLabel(item)}`
+          "
           class="inline-flex h-5 w-5 shrink-0 cursor-pointer items-center justify-center rounded text-[var(--text-secondary)] hover:text-[var(--text-primary)]"
           @click.stop="toggle(item.id)"
         >
@@ -351,6 +398,7 @@ function rowClass(index: number) {
           class="h-6 min-w-0 flex-1 rounded border border-[var(--accent-primary)] bg-[var(--bg-app)] px-1.5 text-xs font-medium text-[var(--text-primary)] outline-none"
           @click.stop
           @dblclick.stop
+          @contextmenu.stop
           @compositionstart="editingLayerComposing = true"
           @compositionend="editingLayerComposing = false"
           @keydown="onLayerRenameKeydown($event, item)"
@@ -363,17 +411,17 @@ function rowClass(index: number) {
             selected || (depth === 0 && !inSelected) ? 'font-semibold' : 'font-medium',
             { 'opacity-40': !item.visible },
           ]"
-          :title="item.label"
+          :title="displayLayerLabel(item)"
           @dblclick.stop="startLayerRename(item)"
         >
-          {{ item.label }}
+          {{ displayLayerLabel(item) }}
         </span>
 
         <button
           type="button"
           :disabled="!canEdit"
           :title="lockTitle(item)"
-          :aria-label="`${item.locked ? 'Mở khóa' : 'Khóa'} ${item.label}`"
+          :aria-label="`${item.locked ? t('layers.unlock') : t('layers.lock')} ${displayLayerLabel(item)}`"
           class="layer-action"
           :class="{ 'is-on': item.locked }"
           @click.stop="toggleLocked(item)"
@@ -383,8 +431,8 @@ function rowClass(index: number) {
         <button
           type="button"
           :disabled="!canEdit"
-          :title="item.visible ? 'Ẩn' : 'Hiện'"
-          :aria-label="`${item.visible ? 'Ẩn' : 'Hiện'} ${item.label}`"
+          :title="item.visible ? t('layers.hide') : t('layers.show')"
+          :aria-label="`${item.visible ? t('layers.hide') : t('layers.show')} ${displayLayerLabel(item)}`"
           class="layer-action"
           :class="{ 'is-on': !item.visible }"
           @click.stop="toggleVisible(item)"
@@ -393,6 +441,15 @@ function rowClass(index: number) {
         </button>
       </li>
     </ul>
+
+    <CanvasContextMenu
+      v-if="menuPosition"
+      :x="menuPosition.x"
+      :y="menuPosition.y"
+      :items="menuItems"
+      @action="onMenuAction"
+      @close="menuPosition = null"
+    />
   </div>
 </template>
 

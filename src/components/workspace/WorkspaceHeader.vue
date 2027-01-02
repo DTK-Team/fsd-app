@@ -58,10 +58,10 @@ defineExpose({ focusSearch: openSearch });
           <button
             type="button"
             :aria-label="t('home.backHome')"
-            class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg border border-[var(--border-default)] bg-[var(--bg-app)] text-[var(--text-primary)] transition hover:bg-[var(--bg-surface)]"
+            class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)]"
             @click="emit('update:activeFilter', 'all')"
           >
-            <ChevronLeft class="h-4 w-4" />
+            <ChevronLeft class="h-4 w-4" aria-hidden="true" />
           </button>
           <h1 class="text-[18px] font-bold tracking-[-0.02em] text-[var(--text-primary)]">
             {{ activeFilter === "solo" ? t("home.personal") : t("home.teamSpace") }}
@@ -227,7 +227,7 @@ defineExpose({ focusSearch: openSearch });
           @click="emit('create-team')"
         >
           <Plus class="h-4 w-4" />
-          <span>{{ creatingBoard ? "Đang tạo..." : "Tạo board mới" }}</span>
+          <span>{{ creatingBoard ? t("home.creating") : t("home.createBoard") }}</span>
         </button>
       </div>
     </div>

@@ -12,7 +12,10 @@ import {
   Type,
 } from "lucide-vue-next";
 import { useDismiss } from "../../composables/useDismiss";
+import { useLocale } from "../../composables/useLocale";
 import { isDrawTool, TOOLS, type ToolId } from "../../lib/canvas/tools";
+
+const { t } = useLocale();
 
 const props = defineProps<{ tool: ToolId | null; scale: number; canEdit: boolean }>();
 const emit = defineEmits<{
@@ -38,14 +41,14 @@ const zoomLabel = computed(() => `${Math.round(props.scale * 100)}%`);
 const menuRef = ref<HTMLDivElement | null>(null);
 const menuOpen = ref(false);
 
-const ZOOM_ITEMS: { label: string; run: () => void; separated?: boolean }[] = [
-  { label: "Phóng to", run: () => emit("zoom-in") },
-  { label: "Thu nhỏ", run: () => emit("zoom-out") },
+const ZOOM_ITEMS = computed<{ label: string; run: () => void; separated?: boolean }[]>(() => [
+  { label: t("toolbar.zoomIn"), run: () => emit("zoom-in") },
+  { label: t("toolbar.zoomOut"), run: () => emit("zoom-out") },
   { label: "50%", run: () => emit("zoom-to", 0.5), separated: true },
   { label: "100%", run: () => emit("zoom-to", 1) },
   { label: "200%", run: () => emit("zoom-to", 2) },
-  { label: "Vừa toàn bộ nội dung", run: () => emit("zoom-fit"), separated: true },
-];
+  { label: t("toolbar.zoomFit"), run: () => emit("zoom-fit"), separated: true },
+]);
 
 function choose(run: () => void) {
   menuOpen.value = false;
@@ -60,7 +63,7 @@ useDismiss(menuOpen, menuRef, () => (menuOpen.value = false));
   <div
     class="absolute bottom-5 left-1/2 z-10 flex -translate-x-1/2 items-center gap-1 rounded-xl border border-[var(--border-default)] bg-[var(--bg-elevated)] p-1.5 text-[var(--text-primary)] shadow-lg"
     role="toolbar"
-    aria-label="Công cụ vẽ"
+    :aria-label="t('toolbar.ariaLabel')"
     @mousedown.prevent
   >
     <button

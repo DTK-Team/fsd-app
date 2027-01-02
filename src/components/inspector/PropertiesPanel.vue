@@ -24,8 +24,8 @@ const props = defineProps<{
 const readOnlyNotice = computed(() => {
   if (props.readOnlyReason === "kicked") {
     return {
-      title: "Đã thu hồi quyền",
-      description: "Chủ phòng đã mời bạn rời khỏi phòng cộng tác.",
+      title: t("props.kickedTitle"),
+      description: t("props.kickedDesc"),
       icon: ShieldOff,
       cardClass:
         "border-[color-mix(in_srgb,var(--danger)_28%,transparent)] bg-[var(--danger-soft)]/80",
@@ -37,8 +37,8 @@ const readOnlyNotice = computed(() => {
   }
   if (props.readOnlyReason === "conflict") {
     return {
-      title: "Tạm khóa do xung đột",
-      description: "Hoàn tất đối chiếu trước khi chỉnh sửa tiếp.",
+      title: t("props.conflictTitle"),
+      description: t("props.conflictDesc"),
       icon: GitMerge,
       cardClass:
         "border-[color-mix(in_srgb,var(--warning)_32%,transparent)] bg-[var(--warning-soft)]/80",
@@ -49,8 +49,8 @@ const readOnlyNotice = computed(() => {
     };
   }
   return {
-    title: "Chỉ xem",
-    description: "Liên hệ chủ phòng nếu bạn cần quyền chỉnh sửa.",
+    title: t("props.viewOnlyTitle"),
+    description: t("props.viewOnlyDesc"),
     icon: Eye,
     cardClass: "border-[var(--border-default)] bg-[var(--bg-surface)]/75",
     iconClass: "text-[var(--text-secondary)]",

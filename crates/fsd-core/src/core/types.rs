@@ -37,6 +37,9 @@ pub struct CursorUpdate {
     /// Khối người này đang chọn; người khác không được thao tác trên chúng.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub selected_ids: Vec<String>,
+    /// Số thứ tự tăng dần để phía nhận bỏ qua gói con trỏ cũ đến trễ (chống giật lùi).
+    #[serde(default)]
+    pub seq: u64,
 }
 
 #[derive(Debug, Clone)]

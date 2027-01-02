@@ -28,6 +28,8 @@ export type FileMenuAction =
   | "toggle_theme"
   | "toggle_grid"
   | "toggle_ruler"
+  | "toggle_quickbar"
+  | "toggle_minimap"
   | "locale_vi"
   | "locale_en";
 
@@ -123,6 +125,8 @@ export interface BackendAdapter {
     boardId: string,
     listener: (items: SnapshotSummary[]) => void
   ): Promise<Unsubscribe>;
+  /** Phát khi một ảnh P2P (`hash` BLAKE3) vừa tải xong vào `FsStore` để FE tải lại. */
+  subscribeAssetReady?(boardId: string, listener: (hash: string) => void): Promise<Unsubscribe>;
   getLinkedFsdPath?(boardId: string): Promise<string | null>;
   pickSaveFsdPath?(defaultName: string, boardId?: string): Promise<string | null>;
   pickOpenFsdPath?(): Promise<string | null>;

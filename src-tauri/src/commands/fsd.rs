@@ -458,6 +458,20 @@ impl AppState {
         extension: &str,
         bytes: &[u8],
     ) -> Result<String, String> {
+        // Tên theo nội dung: chèn lại cùng một ảnh không tạo thêm tệp.
+        let mut hasher = DefaultHasher::new();
+        bytes.hash(&mut hasher);
+        let stem = format!("{:016x}-{}", hasher.finish(), bytes.len());
+        self.add_board_asset_with_stem(board_id, &stem, extension, bytes)
+    }
+
+    /// Kiểm tra định dạng và kích thước ảnh trước khi lưu local / nạp vào iroh-blobs.
+    pub fn validate_board_asset(
+        &self,
+        board_id: &str,
+        extension: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
         validate_board_id(board_id)?;
         if !IMAGE_EXTENSIONS.contains(&extension) {
             return Err(format!("Định dạng ảnh không hỗ trợ: {extension}"));
@@ -465,10 +479,22 @@ impl AppState {
         if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
             return Err("Ảnh rỗng hoặc lớn hơn 10 MB".to_string());
         }
-        // Tên theo nội dung: chèn lại cùng một ảnh không tạo thêm tệp.
-        let mut hasher = DefaultHasher::new();
-        bytes.hash(&mut hasher);
-        let name = format!("{:016x}-{}.{extension}", hasher.finish(), bytes.len());
+        Ok(())
+    }
+
+    /// Lưu ảnh vào thư mục assets của board với tên gốc cho trước (ví dụ mã BLAKE3 từ iroh-blobs).
+    pub fn add_board_asset_with_stem(
+        &self,
+        board_id: &str,
+        stem: &str,
+        extension: &str,
+        bytes: &[u8],
+    ) -> Result<String, String> {
+        self.validate_board_asset(board_id, extension, bytes)?;
+        if stem.is_empty() || stem.contains(['/', '\\', '\0']) || stem.contains("..") {
+            return Err(format!("Tên tệp ảnh không hợp lệ: {stem}"));
+        }
+        let name = format!("{stem}.{extension}");
         let dir = self.boards_assets_dir(board_id);
         fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
         write_bytes_atomic_durable(&dir.join(&name), bytes, false)
@@ -476,13 +502,73 @@ impl AppState {
         Ok(format!("assets/{name}"))
     }
 
-    pub fn read_board_asset(&self, board_id: &str, asset_ref: &str) -> Result<Vec<u8>, String> {
+    /// Kiểm tra `board_id` và chuẩn đường dẫn `assets/<tên>` (chặn path traversal).
+    pub fn validate_board_asset_ref(&self, board_id: &str, asset_ref: &str) -> Result<String, String> {
         validate_board_id(board_id)?;
         let name = asset_ref
             .strip_prefix("assets/")
-            .filter(|name| !name.contains(['/', '\\', '\0']) && !name.contains(".."))
+            .filter(|name| !name.is_empty() && !name.contains(['/', '\\', '\0']) && !name.contains(".."))
             .ok_or_else(|| format!("Đường dẫn ảnh không hợp lệ: {asset_ref}"))?;
+        Ok(name.to_string())
+    }
+
+    /// Lưu cache ảnh vừa tải từ P2P vào thư mục assets local của board (phục vụ export `.fsd` & mở offline).
+    pub fn cache_board_asset(
+        &self,
+        board_id: &str,
+        asset_ref: &str,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        if bytes.is_empty() || bytes.len() > MAX_IMAGE_BYTES {
+            return Err("Ảnh rỗng hoặc lớn hơn 10 MB".to_string());
+        }
+        let name = self.validate_board_asset_ref(board_id, asset_ref)?;
+        let dir = self.boards_assets_dir(board_id);
+        fs::create_dir_all(&dir).map_err(|err| err.to_string())?;
+        write_bytes_atomic_durable(&dir.join(name), bytes, false).map_err(|err| err.to_string())
+    }
+
+    pub fn read_board_asset(&self, board_id: &str, asset_ref: &str) -> Result<Vec<u8>, String> {
+        let name = self.validate_board_asset_ref(board_id, asset_ref)?;
         fs::read(self.boards_assets_dir(board_id).join(name)).map_err(|err| err.to_string())
+    }
+
+    /// Ghi ngược các `asset_ref` đã chuẩn hoá sang BLAKE3 vào `AppState` và Loro WAL
+    /// (dùng `ORIGIN_REMOTE` để không tạo bước Undo cục bộ).
+    pub async fn rewrite_node_asset_refs(
+        &self,
+        board_id: &str,
+        rewrites: &[(String, String)],
+    ) -> Result<Option<fsd_contract::BoardDelta>, String> {
+        if rewrites.is_empty() {
+            return Ok(None);
+        }
+        validate_board_id(board_id)?;
+        let rewrite_map: HashMap<&str, &str> = rewrites
+            .iter()
+            .map(|(id, asset_ref)| (id.as_str(), asset_ref.as_str()))
+            .collect();
+
+        let mut guard = self.boards.write().await;
+        let record = self.ensure_board_record_mut(&mut guard, board_id)?;
+        let mut delta = fsd_contract::BoardDelta::default();
+        for node in &mut record.document.nodes {
+            if let Some(&canonical_ref) = rewrite_map.get(node.id.as_str()) {
+                if node.asset_ref.as_deref() != Some(canonical_ref) {
+                    node.asset_ref = Some(canonical_ref.to_string());
+                    delta.updated.push(node.clone());
+                }
+            }
+        }
+        if delta.updated.is_empty() {
+            return Ok(None);
+        }
+
+        let before_vv = record.doc.oplog_vv();
+        sync_loro_delta_with_origin(&record.doc, &delta, &record.document.nodes, ORIGIN_REMOTE)?;
+        persist_wal_delta_since(record, &before_vv)?;
+        record.meta.updated_at = now_iso_utc();
+        Ok(Some(delta))
     }
 
     fn persist_linked_paths(&self, map: &HashMap<String, LinkedFsdEntry>) -> Result<(), String> {
@@ -1690,6 +1776,9 @@ fn apply_command_delta_to_record(
                         node.width = t.width;
                         node.height = t.height;
                         node.rotation = t.rotation;
+                        if let Some(text) = &t.text {
+                            node.text = Some(text.clone());
+                        }
                         delta.updated.push(node.clone());
                     }
                 }
@@ -1701,6 +1790,9 @@ fn apply_command_delta_to_record(
                         node.width = t.width;
                         node.height = t.height;
                         node.rotation = t.rotation;
+                        if let Some(text) = &t.text {
+                            node.text = Some(text.clone());
+                        }
                         delta.updated.push(node.clone());
                     }
                 }
@@ -3636,6 +3728,7 @@ mod tests {
                         width: 200.0,
                         height: 120.0,
                         rotation: 0.0,
+                        text: None,
                     }],
                 },
             )
@@ -4400,6 +4493,8 @@ mod tests {
         assert!(state.add_board_asset("../x", "png", b"abc").is_err());
         assert!(state.read_board_asset("board-1", "assets/../manifest.json").is_err());
         assert!(state.read_board_asset("board-1", "manifest.json").is_err());
+        assert!(state.validate_board_asset_ref("../evil", &asset_ref).is_err());
+        assert!(state.validate_board_asset_ref("board-1", &"a".repeat(64)).is_err());
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -4621,6 +4716,7 @@ mod tests {
                         width: 160.0,
                         height: 100.0,
                         rotation: 0.0,
+                        text: None,
                     }],
                 },
             )
@@ -4739,6 +4835,7 @@ mod tests {
                         width: 160.0,
                         height: 100.0,
                         rotation: 0.0,
+                        text: None,
                     }],
                 },
             )
@@ -4793,6 +4890,7 @@ mod tests {
                                 width: 160.0,
                                 height: 100.0,
                                 rotation: 0.0,
+                                text: None,
                             }],
                         },
                     )
@@ -4849,6 +4947,7 @@ mod tests {
                         width: 160.0,
                         height: 100.0,
                         rotation: 0.0,
+                        text: None,
                     }],
                 },
             )
@@ -4910,6 +5009,7 @@ mod tests {
                             width: 200.0,
                             height: 150.0,
                             rotation: 15.0,
+                            text: None,
                         }],
                     },
                 )

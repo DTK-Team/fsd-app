@@ -35,6 +35,12 @@ const emit = defineEmits<{
 
 const FONT_FAMILIES = [
   "Inter",
+  "Be Vietnam Pro",
+  "Roboto",
+  "Plus Jakarta Sans",
+  "Merriweather",
+  "JetBrains Mono",
+  "Patrick Hand",
   "Arial",
   "Georgia",
   "Times New Roman",

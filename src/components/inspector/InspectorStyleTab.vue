@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
-import { ChevronDown, Contrast } from "lucide-vue-next";
+import { computed, onBeforeUnmount, ref, watch } from "vue";
+import { Contrast } from "lucide-vue-next";
 import type {
   GradientDirection,
   ShadowDirection,
@@ -15,6 +15,7 @@ import {
   validateOpacityPercent,
 } from "../../lib/inspector/propertyUtils";
 import { COLOR_DEBOUNCE_MS, normalizeHexColor, toColorPickerHex } from "../../lib/format";
+import { ICON_FONT_FAMILY } from "../../lib/canvas/blocks/icons";
 import FlatSelect, { type FlatSelectOption } from "../ui/FlatSelect.vue";
 import NumericStepper from "../ui/NumericStepper.vue";
 import { useLocale } from "../../composables/useLocale";
@@ -32,6 +33,15 @@ const emit = defineEmits<{
 
 const OPACITY_STEP = 10;
 const PX_STEP = 1;
+
+const ICON_COLOR_PRESETS: ReadonlyArray<{ label: string; value: string }> = [
+  { label: "Dark", value: "#18181B" },
+  { label: "Gray", value: "#71717A" },
+  { label: "Blue", value: "#2563EB" },
+  { label: "Green", value: "#16A34A" },
+  { label: "Amber", value: "#D97706" },
+  { label: "Red", value: "#DC2626" },
+];
 
 const GRADIENT_DIRECTION_OPTIONS: readonly FlatSelectOption[] = [
   { value: "south", label: "↓" },
@@ -61,6 +71,15 @@ const STROKE_STYLE_CHOICES: ReadonlyArray<{
   { value: "dotted", label: "Dotted", dasharray: "1.2 3.5" },
 ];
 
+const isIconSelection = computed(
+  () =>
+    props.nodes.length > 0 &&
+    props.nodes.every((n) => n.kind === "text" && n.style.fontFamily === ICON_FONT_FAMILY)
+);
+const activePresets = computed(() => (isIconSelection.value ? ICON_COLOR_PRESETS : FILL_PRESETS));
+const sharedIconColor = computed(() =>
+  readSharedValue(props.nodes, (n) => n.style.color ?? "#18181B")
+);
 const sharedFill = computed(() => readSharedValue(props.nodes, (n) => n.style.fill ?? ""));
 const sharedStroke = computed(() => readSharedValue(props.nodes, (n) => n.style.stroke ?? ""));
 const sharedStrokeWidth = computed(() => readSharedValue(props.nodes, (n) => n.style.strokeWidth));
@@ -94,11 +113,13 @@ const lineEnabled = computed(
 );
 const shadowEnabled = computed(() => !sharedShadow.value.mixed && sharedShadow.value.value);
 
-const activeStrokeDasharray = computed(() => {
-  const style = sharedStrokeStyle.value.mixed ? "solid" : sharedStrokeStyle.value.value;
-  return STROKE_STYLE_CHOICES.find((c) => c.value === style)?.dasharray;
-});
+const strokeDasharrayOf = (style: string) =>
+  STROKE_STYLE_CHOICES.find((c) => c.value === style)?.dasharray;
+const activeStrokeDasharray = computed(() =>
+  strokeDasharrayOf(sharedStrokeStyle.value.mixed ? "solid" : sharedStrokeStyle.value.value)
+);
 
+const iconColorDraft = ref("");
 const fillDraft = ref("");
 const gradientColorDraft = ref("");
 const strokeDraft = ref("");
@@ -106,23 +127,25 @@ const strokeWidthDraft = ref("");
 const radiusDraft = ref("");
 const opacityDraft = ref("");
 const styleError = ref<string | null>(null);
-const colorError = ref<{ field: "fill" | "gradientColor" | "stroke"; message: string } | null>(
-  null
-);
+const colorError = ref<{
+  field: "iconColor" | "fill" | "gradientColor" | "stroke";
+  message: string;
+} | null>(null);
 
-function clearColorError(field?: "fill" | "gradientColor" | "stroke") {
+function clearColorError(field?: "iconColor" | "fill" | "gradientColor" | "stroke") {
   if (!field || colorError.value?.field === field) {
     colorError.value = null;
   }
 }
 
-const lineMenuOpen = ref(false);
-const lineMenuRef = ref<HTMLElement | null>(null);
-
-type StyleFocusField = "fill" | "gradientColor" | "stroke" | "strokeWidth" | "radius" | "opacity";
+type StyleFocusField =
+  "iconColor" | "fill" | "gradientColor" | "stroke" | "strokeWidth" | "radius" | "opacity";
 const focused = ref<StyleFocusField | null>(null);
 
 function syncDrafts() {
+  if (focused.value !== "iconColor") {
+    iconColorDraft.value = sharedIconColor.value.mixed ? "" : sharedIconColor.value.value;
+  }
   if (focused.value !== "fill") {
     fillDraft.value = sharedFill.value.mixed ? "" : sharedFill.value.value;
   }
@@ -149,6 +172,7 @@ function syncDrafts() {
 
 watch(
   [
+    sharedIconColor,
     sharedFill,
     sharedGradientColor,
     sharedStroke,
@@ -176,16 +200,8 @@ function emitDebouncedStyle(patch: ShapeStylePatch) {
   }, COLOR_DEBOUNCE_MS);
 }
 
-function handleOutsideClick(e: MouseEvent) {
-  if (lineMenuRef.value && !lineMenuRef.value.contains(e.target as Node)) {
-    lineMenuOpen.value = false;
-  }
-}
-
-onMounted(() => document.addEventListener("pointerdown", handleOutsideClick));
 onBeforeUnmount(() => {
   clearDebounce();
-  document.removeEventListener("pointerdown", handleOutsideClick);
 });
 
 watch(
@@ -199,9 +215,45 @@ watch(
 function applyPreset(color: string) {
   if (props.disabled) return;
   styleError.value = null;
+  if (isIconSelection.value) {
+    clearColorError("iconColor");
+    iconColorDraft.value = color;
+    emit("update-style", { color });
+    return;
+  }
   clearColorError("fill");
   fillDraft.value = color;
   emit("update-style", { fill: color });
+}
+
+function handleIconColorPicker(e: Event) {
+  if (props.disabled) return;
+  const value = (e.target as HTMLInputElement).value.toUpperCase();
+  iconColorDraft.value = value;
+  styleError.value = null;
+  clearColorError("iconColor");
+  emitDebouncedStyle({ color: value });
+}
+
+function commitIconColorHex() {
+  focused.value = null;
+  if (props.disabled) return;
+  const trimmed = iconColorDraft.value.trim();
+  if (!trimmed) {
+    clearColorError("iconColor");
+    syncDrafts();
+    return;
+  }
+  const hex = normalizeHexColor(trimmed);
+  if (!hex) {
+    colorError.value = { field: "iconColor", message: t("props.invalidHex") };
+    syncDrafts();
+    return;
+  }
+  styleError.value = null;
+  clearColorError("iconColor");
+  iconColorDraft.value = hex;
+  emit("update-style", { color: hex });
 }
 
 function toggleFill() {
@@ -385,7 +437,6 @@ function commitStrokeHex() {
 }
 
 function selectStrokeStyle(value: StrokeStyle) {
-  lineMenuOpen.value = false;
   if (props.disabled) return;
   const patch: ShapeStylePatch = { strokeStyle: value };
   if (!lineEnabled.value) {
@@ -476,10 +527,12 @@ function stepRadius(dir: 1 | -1) {
   <div class="divide-y divide-[var(--border-default)]">
     <!-- Presets -->
     <section class="space-y-2 px-3.5 py-3">
-      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">Presets</span>
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">{{
+        t("props.presets")
+      }}</span>
       <div class="grid grid-cols-6 gap-1.5">
         <button
-          v-for="preset in FILL_PRESETS"
+          v-for="preset in activePresets"
           :key="preset.value"
           type="button"
           :disabled="disabled"
@@ -487,13 +540,65 @@ function stepRadius(dir: 1 | -1) {
           :style="{ backgroundColor: preset.value }"
           class="h-6 w-full cursor-pointer rounded-md border transition hover:scale-105 disabled:cursor-not-allowed disabled:opacity-50"
           :class="
-            !sharedFill.mixed && sharedFill.value.toUpperCase() === preset.value
+            (
+              isIconSelection
+                ? !sharedIconColor.mixed && sharedIconColor.value.toUpperCase() === preset.value
+                : !sharedFill.mixed && sharedFill.value.toUpperCase() === preset.value
+            )
               ? 'border-[var(--accent-primary)] ring-2 ring-[var(--accent-primary)]/20'
               : 'border-[var(--border-strong)]/80'
           "
           @click="applyPreset(preset.value)"
         />
       </div>
+    </section>
+
+    <!-- Icon Color (direct color picker when selecting icon nodes) -->
+    <section v-if="isIconSelection" class="space-y-2 px-3.5 py-3">
+      <span class="block text-[11px] font-medium text-[var(--text-secondary)]">{{
+        t("props.iconColor")
+      }}</span>
+      <div
+        class="flex h-7 items-center gap-1.5 rounded-md border bg-[var(--bg-surface)] px-2 transition focus-within:bg-[var(--bg-app)]"
+        :class="[
+          colorError?.field === 'iconColor'
+            ? 'border-[var(--danger)] ring-1 ring-[var(--danger)]/20'
+            : 'border-[var(--border-default)] hover:border-[var(--border-strong)] focus-within:border-[var(--accent-primary)]',
+          disabled ? 'opacity-55' : '',
+        ]"
+      >
+        <label
+          class="relative h-4 w-4 shrink-0 cursor-pointer rounded-[4px] border border-black/15"
+          :style="{ backgroundColor: toColorPickerHex(iconColorDraft, '#18181B') }"
+        >
+          <input
+            type="color"
+            :disabled="disabled"
+            :value="toColorPickerHex(iconColorDraft, '#18181B')"
+            class="sr-only"
+            @input="handleIconColorPicker"
+          />
+        </label>
+        <input
+          v-model="iconColorDraft"
+          type="text"
+          :disabled="disabled"
+          :placeholder="sharedIconColor.mixed ? 'Mixed' : '#18181B'"
+          :aria-label="t('props.iconColor')"
+          class="min-w-0 flex-1 bg-transparent font-mono text-[11.5px] uppercase outline-none"
+          @focus="focused = 'iconColor'"
+          @input="clearColorError('iconColor')"
+          @blur="commitIconColorHex"
+          @keydown.enter="($event.target as HTMLInputElement).blur()"
+        />
+      </div>
+      <p
+        v-if="colorError?.field === 'iconColor'"
+        role="alert"
+        class="text-[11px] text-[var(--danger-text)]"
+      >
+        {{ colorError.message }}
+      </p>
     </section>
 
     <!-- Fill & Shadow (2-col) -->
@@ -656,53 +761,16 @@ function stepRadius(dir: 1 | -1) {
 
       <!-- Visual SVG line style (3) + width px (1) -->
       <div class="grid grid-cols-4 gap-1.5" :class="disabled || !lineEnabled ? 'opacity-55' : ''">
-        <div ref="lineMenuRef" class="relative col-span-3">
-          <button
-            type="button"
+        <div class="col-span-3 min-w-0">
+          <FlatSelect
+            :model-value="sharedStrokeStyle.mixed ? '' : sharedStrokeStyle.value"
+            :options="STROKE_STYLE_CHOICES"
             :disabled="disabled"
+            size="xs"
             aria-label="Line style"
-            :aria-expanded="lineMenuOpen"
-            class="flex h-7 w-full cursor-pointer items-center justify-between gap-2 rounded-md border border-[var(--border-default)] bg-[var(--bg-surface)] px-2.5 transition hover:border-[var(--border-strong)] focus:border-[var(--accent-primary)] focus:bg-[var(--bg-app)] disabled:cursor-not-allowed"
-            @click="lineMenuOpen = !lineMenuOpen"
+            @change="selectStrokeStyle($event as StrokeStyle)"
           >
-            <svg
-              class="h-2 w-full text-[var(--text-primary)]"
-              viewBox="0 0 120 8"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              <line
-                x1="0"
-                y1="4"
-                x2="120"
-                y2="4"
-                stroke="currentColor"
-                stroke-width="1.25"
-                vector-effect="non-scaling-stroke"
-                :stroke-dasharray="activeStrokeDasharray"
-                stroke-linecap="round"
-              />
-            </svg>
-            <ChevronDown class="h-3.5 w-3.5 shrink-0 text-[var(--text-secondary)]" />
-          </button>
-
-          <div
-            v-if="lineMenuOpen"
-            class="absolute right-0 left-0 z-20 mt-1 rounded-md border border-[var(--border-default)] bg-[var(--bg-app)] p-1 shadow-md"
-          >
-            <button
-              v-for="choice in STROKE_STYLE_CHOICES"
-              :key="choice.value"
-              type="button"
-              :title="choice.label"
-              class="flex h-7 w-full cursor-pointer items-center rounded px-2 transition hover:bg-[var(--bg-surface)]"
-              :class="
-                !sharedStrokeStyle.mixed && sharedStrokeStyle.value === choice.value
-                  ? 'bg-[var(--bg-surface)]'
-                  : ''
-              "
-              @click="selectStrokeStyle(choice.value)"
-            >
+            <template #value>
               <svg
                 class="h-2 w-full text-[var(--text-primary)]"
                 viewBox="0 0 120 8"
@@ -717,12 +785,32 @@ function stepRadius(dir: 1 | -1) {
                   stroke="currentColor"
                   stroke-width="1.25"
                   vector-effect="non-scaling-stroke"
-                  :stroke-dasharray="choice.dasharray"
+                  :stroke-dasharray="activeStrokeDasharray"
                   stroke-linecap="round"
                 />
               </svg>
-            </button>
-          </div>
+            </template>
+            <template #option="{ option }">
+              <svg
+                class="h-2 w-full text-[var(--text-primary)]"
+                viewBox="0 0 120 8"
+                preserveAspectRatio="none"
+                aria-hidden="true"
+              >
+                <line
+                  x1="0"
+                  y1="4"
+                  x2="120"
+                  y2="4"
+                  stroke="currentColor"
+                  stroke-width="1.25"
+                  vector-effect="non-scaling-stroke"
+                  :stroke-dasharray="strokeDasharrayOf(option.value)"
+                  stroke-linecap="round"
+                />
+              </svg>
+            </template>
+          </FlatSelect>
         </div>
 
         <label

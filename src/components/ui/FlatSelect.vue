@@ -76,7 +76,9 @@ function updateMenuPosition(): void {
   const openUpward = spaceBelow < measuredHeight && spaceAbove > spaceBelow;
 
   const minWidth = Math.max(rect.width, 110);
-  const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - minWidth - VIEWPORT_MARGIN);
+  // Nhãn dài làm menu rộng hơn ô bấm: canh theo bề rộng thật để không tràn mép phải.
+  const width = Math.max(minWidth, menuRef.value?.offsetWidth ?? 0);
+  const maxLeft = Math.max(VIEWPORT_MARGIN, window.innerWidth - width - VIEWPORT_MARGIN);
   const left = Math.min(Math.max(VIEWPORT_MARGIN, rect.left), maxLeft);
 
   if (openUpward) {
@@ -257,7 +259,9 @@ onBeforeUnmount(() => {
     @keydown="handleTriggerKeydown"
   >
     <span class="flat-select-value" :class="{ 'is-placeholder': !selectedOption }">
-      {{ selectedOption ? selectedOption.label : placeholder }}
+      <slot name="value" :option="selectedOption">
+        {{ selectedOption ? selectedOption.label : placeholder }}
+      </slot>
     </span>
     <ChevronDown class="flat-select-chevron" :class="{ 'is-open': isOpen }" aria-hidden="true" />
   </button>
@@ -285,7 +289,9 @@ onBeforeUnmount(() => {
         @mouseenter="highlightedIndex = index"
         @mousedown.prevent="selectOption(option.value)"
       >
-        <span class="flat-select-option-label">{{ option.label }}</span>
+        <slot name="option" :option="option">
+          <span class="flat-select-option-label">{{ option.label }}</span>
+        </slot>
         <Check v-if="option.value === modelValue" class="flat-select-check" aria-hidden="true" />
       </li>
     </ul>

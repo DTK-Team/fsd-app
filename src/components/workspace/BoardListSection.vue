@@ -10,7 +10,7 @@ import { formatRelativeTime } from "../../lib/format";
 import { useLocale } from "../../composables/useLocale";
 import { peerColor, peerInitials, sortRoomPeers } from "../../lib/workspace/peerDisplay";
 
-const { t } = useLocale();
+const { locale, t } = useLocale();
 
 const props = defineProps<{
   loading: boolean;
@@ -71,7 +71,7 @@ function roleDisplay(item: WorkspaceBoardItem): {
   tone: "owner" | "edit" | "view" | "kicked";
 } {
   if (item.role === "Kicked") {
-    return { label: "Đã bị đuổi", tone: "kicked" };
+    return { label: t("home.kicked"), tone: "kicked" };
   }
   if (item.role === "Can view") {
     return { label: "View", tone: "view" };
@@ -220,7 +220,7 @@ function tableColCount(): number {
             </th>
             <th
               class="sticky top-0 z-10 w-12 border-b border-[var(--border-default)] bg-[var(--bg-surface)] px-4 py-3"
-              aria-label="Thao tác"
+              :aria-label="t('home.actions')"
             />
           </tr>
         </thead>
@@ -254,7 +254,7 @@ function tableColCount(): number {
                       ref="renameInputRef"
                       v-model="editingTitle"
                       type="text"
-                      aria-label="Đổi tên tệp"
+                      :aria-label="t('home.renameFile')"
                       class="h-7 w-52 rounded-md border border-[var(--accent-primary)] bg-[var(--bg-app)] px-2 text-[13px] font-semibold text-[var(--text-primary)] outline-none ring-2 ring-[var(--accent-soft)]"
                       @click.stop
                       @compositionstart="isComposing = true"
@@ -265,7 +265,7 @@ function tableColCount(): number {
                     <div
                       v-else
                       class="truncate text-[13.5px] font-semibold text-[var(--text-primary)]"
-                      :title="`${item.name} — Nhấp đúp để đổi tên`"
+                      :title="`${item.name} — ${t('home.renameHint')}`"
                       @dblclick.stop="startRename(item)"
                     >
                       {{ item.name }}
@@ -301,7 +301,7 @@ function tableColCount(): number {
                 v-if="activeFilter === 'all'"
                 class="px-4 py-3.5 text-[12.5px] font-medium text-[var(--text-secondary)]"
               >
-                {{ item.space === "team" ? "Team Space" : "Personal" }}
+                {{ item.space === "team" ? t("home.teamSpace") : t("home.personal") }}
               </td>
 
               <!-- Trạng thái -->
@@ -312,13 +312,13 @@ function tableColCount(): number {
                   >
                     {{ ownerInitials }}
                   </span>
-                  <span class="text-xs text-[var(--text-secondary)]">Riêng tư</span>
+                  <span class="text-xs text-[var(--text-secondary)]">{{ t("home.private") }}</span>
                 </div>
 
                 <button
                   v-else
                   type="button"
-                  title="Quản lý quyền truy cập phòng P2P"
+                  :title="t('home.manageAccess')"
                   class="inline-flex cursor-pointer items-center gap-2.5 rounded-lg px-1.5 py-1 transition hover:bg-[var(--bg-canvas)]"
                   @click.stop="emit('open-access', item)"
                 >
@@ -368,15 +368,15 @@ function tableColCount(): number {
 
               <!-- Cập nhật -->
               <td class="px-4 py-3.5 text-xs text-[var(--text-secondary)] tabular-nums">
-                {{ formatRelativeTime(item.updatedAt, nowMs) }}
+                {{ formatRelativeTime(item.updatedAt, nowMs, locale) }}
               </td>
 
               <!-- Xóa -->
               <td class="px-4 py-3.5 text-right">
                 <button
                   type="button"
-                  :title="`Xóa ${item.name}`"
-                  :aria-label="`Xóa ${item.name}`"
+                  :title="`${t('home.deletePrefix')} ${item.name}`"
+                  :aria-label="`${t('home.deletePrefix')} ${item.name}`"
                   class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--danger-soft)] hover:text-[var(--danger)]"
                   @click.stop="emit('delete-board', item)"
                 >
@@ -445,8 +445,8 @@ function tableColCount(): number {
           <!-- Delete button top-right -->
           <button
             type="button"
-            :title="`Xóa ${item.name}`"
-            :aria-label="`Xóa ${item.name}`"
+            :title="`${t('home.deletePrefix')} ${item.name}`"
+            :aria-label="`${t('home.deletePrefix')} ${item.name}`"
             class="absolute top-2.5 right-2.5 inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-lg bg-[var(--bg-app)]/90 text-[var(--text-secondary)] opacity-0 shadow-2xs transition group-hover:opacity-100 hover:bg-[var(--danger-soft)] hover:text-[var(--danger)] focus-visible:opacity-100"
             @click.stop="emit('delete-board', item)"
           >
@@ -470,7 +470,7 @@ function tableColCount(): number {
                 ref="renameInputRef"
                 v-model="editingTitle"
                 type="text"
-                aria-label="Đổi tên tệp"
+                :aria-label="t('home.renameFile')"
                 class="h-7 w-full rounded-md border border-[var(--accent-primary)] bg-[var(--bg-app)] px-2 text-[13px] font-semibold text-[var(--text-primary)] outline-none ring-2 ring-[var(--accent-soft)]"
                 @click.stop
                 @compositionstart="isComposing = true"
@@ -481,14 +481,14 @@ function tableColCount(): number {
               <div
                 v-else
                 class="truncate text-[13.5px] font-semibold text-[var(--text-primary)]"
-                :title="`${item.name} — Nhấp đúp để đổi tên`"
+                :title="`${item.name} — ${t('home.renameHint')}`"
                 @dblclick.stop="startRename(item)"
               >
                 {{ item.name }}
               </div>
               <p class="mt-0.5 text-[11.5px] text-[var(--text-secondary)] tabular-nums">
-                {{ item.space === "team" ? "Team Space" : "Personal" }} ·
-                {{ formatRelativeTime(item.updatedAt, nowMs) }}
+                {{ item.space === "team" ? t("home.teamSpace") : t("home.personal") }} ·
+                {{ formatRelativeTime(item.updatedAt, nowMs, locale) }}
               </p>
             </div>
 
@@ -515,13 +515,13 @@ function tableColCount(): number {
               >
                 {{ ownerInitials }}
               </span>
-              <span class="text-xs text-[var(--text-secondary)]">Riêng tư</span>
+              <span class="text-xs text-[var(--text-secondary)]">{{ t("home.private") }}</span>
             </div>
 
             <button
               v-else
               type="button"
-              title="Quản lý quyền truy cập phòng P2P"
+              :title="t('home.manageAccess')"
               class="inline-flex cursor-pointer items-center gap-2 rounded-lg px-1 py-0.5 transition hover:bg-[var(--bg-surface)]"
               @click.stop="emit('open-access', item)"
             >
@@ -565,7 +565,7 @@ function tableColCount(): number {
             class="flex w-full cursor-pointer items-center justify-between px-4 py-2 text-[11.5px] font-medium text-[var(--text-secondary)] transition hover:bg-[var(--bg-surface)] hover:text-[var(--text-primary)]"
             @click="toggleSheets(item.id)"
           >
-            <span>Chọn sheet ({{ item.tabs.length }})</span>
+            <span>{{ t("home.selectSheet") }} ({{ item.tabs.length }})</span>
             <ChevronDown
               class="h-3.5 w-3.5 transition-transform duration-150"
               :class="expandedSheets[item.id] ? 'rotate-180' : ''"

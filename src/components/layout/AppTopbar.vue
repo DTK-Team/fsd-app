@@ -413,7 +413,7 @@ function onSubmitRename(): void {
       </button>
 
       <div
-        class="ml-0.5 hidden items-center rounded-lg border border-[var(--border-default)]/80 bg-[var(--bg-surface)]/75 p-0.5 sm:inline-flex"
+        class="ml-0.5 hidden items-center gap-0.5 sm:inline-flex"
         role="group"
         aria-label="Lịch sử chỉnh sửa"
       >
@@ -422,10 +422,10 @@ function onSubmitRename(): void {
           title="Hoàn tác (Ctrl/Cmd+Z)"
           aria-label="Hoàn tác"
           :disabled="!canEdit || !canUndo"
-          class="inline-flex h-6.5 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--bg-app)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
+          class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-[var(--text-secondary)]"
           @click="emit('undo')"
         >
-          <Undo2 class="h-3.5 w-3.5" :stroke-width="1.8" aria-hidden="true" />
+          <Undo2 class="h-4 w-4" :stroke-width="1.8" aria-hidden="true" />
         </button>
 
         <button
@@ -433,10 +433,10 @@ function onSubmitRename(): void {
           title="Làm lại (Ctrl/Cmd+Shift+Z)"
           aria-label="Làm lại"
           :disabled="!canEdit || !canRedo"
-          class="inline-flex h-6.5 w-7 cursor-pointer items-center justify-center rounded-md text-[var(--text-secondary)] transition hover:bg-[var(--bg-app)] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent"
+          class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-lg text-[var(--text-secondary)] transition hover:bg-[var(--text-primary)]/[0.06] hover:text-[var(--text-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent-primary)] disabled:cursor-not-allowed disabled:opacity-35 disabled:hover:bg-transparent disabled:hover:text-[var(--text-secondary)]"
           @click="emit('redo')"
         >
-          <Redo2 class="h-3.5 w-3.5" :stroke-width="1.8" aria-hidden="true" />
+          <Redo2 class="h-4 w-4" :stroke-width="1.8" aria-hidden="true" />
         </button>
       </div>
     </div>
