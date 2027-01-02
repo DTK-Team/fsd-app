@@ -105,3 +105,84 @@ export function resizeEntity(node: ShapeNode, width: number, height: number) {
   const fontSize = factor === null ? current : Math.max(6, Math.round(current * factor));
   return { width, height: entityHeight(readEntity(node.text), fontSize), fontSize };
 }
+
+type Measure = (text: string) => number;
+
+/** Vạch chia cột, tính từ mép trái. Vẽ và dò chỗ bấm dùng chung để luôn khớp nhau. */
+export function entityColumns(
+  { columns }: Entity,
+  width: number,
+  padding: number,
+  measure: Measure
+) {
+  const widest = (read: (column: Column) => string) =>
+    Math.max(0, ...columns.map((column) => measure(read(column))));
+  const keys = widest(columnKeys);
+  const keyEnd = keys ? keys + padding * 2 : 0;
+  const types = widest((column) => column.type);
+  // Cột kiểu chiếm không quá nửa phần còn lại, để tên thuộc tính luôn đọc được.
+  const typeWidth = Math.min(types, (width - keyEnd) / 2 - padding * 2);
+  const typeStart = width - typeWidth - padding * 2;
+  const nameWidth = Math.max(1, typeStart - keyEnd - padding * 2);
+  return { keyEnd, typeStart, typeWidth, nameWidth, hasTypes: types > 0 };
+}
+
+export type EntityField = { field: "title" } | { field: "name" | "type"; index: number };
+
+/** Ô chữ (toạ độ trong thực thể) để đặt ô nhập đè lên. */
+export interface EntityCell {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export function entityCell(
+  entity: Entity,
+  width: number,
+  fontSize: number,
+  target: EntityField,
+  measure: Measure
+): EntityCell {
+  const { header, row, padding } = entityMetrics(fontSize);
+  if (target.field === "title") return { x: 0, y: 0, width, height: header };
+  const { keyEnd, typeStart } = entityColumns(entity, width, padding, measure);
+  const y = header + padding / 2 + row * target.index;
+  return target.field === "name"
+    ? { x: keyEnd, y, width: typeStart - keyEnd, height: row }
+    : { x: typeStart, y, width: width - typeStart, height: row };
+}
+
+/** Chữ nằm ngay dưới điểm bấm; bấm vào chỗ trống hoặc cột khóa thì null. */
+export function entityTextAt(
+  entity: Entity,
+  width: number,
+  fontSize: number,
+  point: { x: number; y: number },
+  measure: Measure,
+  measureTitle: Measure = measure
+): EntityField | null {
+  const { header, row, padding } = entityMetrics(fontSize);
+  const near = (start: number, length: number) =>
+    point.x >= start - padding && point.x <= start + length + padding;
+  if (point.y >= 0 && point.y < header) {
+    const length = Math.min(width, measureTitle(entity.name));
+    return near((width - length) / 2, length) ? { field: "title" } : null;
+  }
+  const index = Math.floor((point.y - header - padding / 2) / row);
+  const column = entity.columns[index];
+  if (!column) return null;
+  const { keyEnd, typeStart, nameWidth, typeWidth } = entityColumns(
+    entity,
+    width,
+    padding,
+    measure
+  );
+  if (near(keyEnd + padding, Math.min(nameWidth, measure(column.name)))) {
+    return { field: "name", index };
+  }
+  if (near(typeStart + padding, Math.min(typeWidth, measure(column.type)))) {
+    return { field: "type", index };
+  }
+  return null;
+}

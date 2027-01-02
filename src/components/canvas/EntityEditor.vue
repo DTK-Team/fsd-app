@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from "vue";
 import { ArrowDown, ArrowUp, KeyRound, Plus, X } from "lucide-vue-next";
+import ColumnTypeInput from "./ColumnTypeInput.vue";
 import type { Column, Entity } from "../../lib/canvas/entity";
 
 const props = defineProps<{ entity: Entity; left: number; top: number }>();
-const emit = defineEmits<{ save: [entity: Entity]; cancel: [] }>();
+const emit = defineEmits<{ preview: [entity: Entity]; save: [entity: Entity]; cancel: [] }>();
 
 const FLAGS = [
   { key: "fk", label: "FK", title: "Khóa ngoại" },
@@ -18,6 +19,11 @@ const draft = reactive<Entity>({
 });
 const root = ref<HTMLElement>();
 let isDone = false;
+
+// Bảng trên canvas đổi theo từng phím gõ.
+watch(draft, () =>
+  emit("preview", { name: draft.name, columns: draft.columns.map((column) => ({ ...column })) })
+);
 
 const position = computed(() => ({ left: `${props.left}px`, top: `${props.top}px` }));
 
@@ -109,15 +115,7 @@ onBeforeUnmount(() => window.removeEventListener("pointerdown", onOutsidePointer
           class="min-w-0 flex-1 rounded border border-[var(--border-default)] bg-transparent px-1.5 py-1 outline-none focus:border-[var(--accent-primary)]"
           @keydown.enter.prevent="onEnter($event, index)"
         />
-        <input
-          v-model="column.type"
-          list="entity-column-types"
-          aria-label="Kiểu dữ liệu"
-          placeholder="Kiểu"
-          maxlength="40"
-          class="w-24 rounded border border-[var(--border-default)] bg-transparent px-1.5 py-1 outline-none focus:border-[var(--accent-primary)]"
-          @keydown.enter.prevent="onEnter($event, index)"
-        />
+        <ColumnTypeInput v-model="column.type" @enter="onEnter($event, index)" />
         <button
           v-for="flag in FLAGS"
           :key="flag.key"
@@ -146,22 +144,6 @@ onBeforeUnmount(() => window.removeEventListener("pointerdown", onOutsidePointer
         </button>
       </div>
     </div>
-    <datalist id="entity-column-types">
-      <option
-        v-for="type in [
-          'Integer',
-          'Text',
-          'Date',
-          'DateTime',
-          'Money',
-          'Boolean',
-          'VARCHAR(50)',
-          'NVARCHAR(100)',
-        ]"
-        :key="type"
-        :value="type"
-      />
-    </datalist>
     <div class="mt-2 flex items-center justify-between">
       <button
         type="button"

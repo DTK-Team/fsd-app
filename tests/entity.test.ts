@@ -7,6 +7,8 @@ import {
   isEntity,
   readEntity,
   writeEntity,
+  entityMetrics,
+  entityTextAt,
 } from "../src/lib/canvas/entity";
 import { getBlock } from "../src/lib/canvas/library";
 import { resizeWithText } from "../src/lib/canvas/resizeText";
@@ -35,4 +37,22 @@ test("kéo góc thì cỡ chữ phóng theo, kéo ngang thì giữ", () => {
   const side = resizeWithText(node, node.width * 2, node.height);
   assert.equal(side.fontSize, node.style.fontSize);
   assert.equal(side.height, node.height);
+});
+
+test("bấm đúng vào chữ thì biết ô nào, bấm chỗ trống hay cột khóa thì không", () => {
+  const entity = {
+    name: "SV",
+    columns: [{ name: "Mã", type: "Integer", pk: true }],
+  };
+  const measure = (text: string) => text.length * 8;
+  const hit = (x: number, y: number) => entityTextAt(entity, 300, 13, { x, y }, measure);
+  const { header, row, padding } = entityMetrics(13);
+  const middle = header + padding / 2 + row / 2;
+  assert.deepEqual(hit(150, header / 2), { field: "title" });
+  assert.equal(hit(10, header / 2), null);
+  assert.deepEqual(hit(46, middle), { field: "name", index: 0 });
+  assert.deepEqual(hit(240, middle), { field: "type", index: 0 });
+  assert.equal(hit(10, middle), null);
+  assert.equal(hit(150, middle), null);
+  assert.equal(hit(46, middle + row), null);
 });

@@ -102,6 +102,7 @@ import NodeView from "./NodeView.vue";
 import StampGhost from "./StampGhost.vue";
 import SelectionLayer from "./SelectionLayer.vue";
 import TextEditorOverlay from "./TextEditorOverlay.vue";
+import EntityCellInput from "./EntityCellInput.vue";
 import EntityEditor from "./EntityEditor.vue";
 import {
   ENTITY_FONT_SIZE,
@@ -110,7 +111,10 @@ import {
   isEntity,
   readEntity,
   writeEntity,
+  entityCell,
+  entityTextAt,
   type Entity,
+  type EntityField,
 } from "../../lib/canvas/entity";
 import { placePanel } from "../../lib/canvas/placePanel";
 import type { LiveBox } from "../../lib/canvas/resizeText";
@@ -423,11 +427,15 @@ watch(selection.ids, () => {
 
 /** Dây nằm trong component đang đổi cỡ thì vẽ theo đầu dây mới. */
 function geometryOf(id: string) {
+  const draft = draftNode.value;
   const preview = resizePreview.value.get(id);
   const stored = connectors.geometries.value.get(id);
-  if (!preview || !stored) return stored;
+  if (!stored || (!preview && !draft)) return stored;
+  const wire = preview ?? board.nodes.value.get(id);
+  if (!wire || !isConnector(wire)) return stored;
   const all = new Map([...board.nodes.value, ...resizePreview.value]);
-  return resolveGeometry(preview, indexByRef(all.values()));
+  if (draft) all.set(draft.id, draft);
+  return resolveGeometry(wire, indexByRef(all.values()));
 }
 
 const ENTITY_EDITOR_WIDTH = 442;
@@ -621,18 +629,124 @@ function onDoubleClick(e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
     return;
   }
   const target = board.nodes.value.get(nodeId);
-  if (target && isEntity(target)) openEntityEditor(target);
+  if (target && isEntity(target)) editEntityAt(target, e);
   else if (target?.kind === "image") pickImage(nodeId);
   else textEditor.open(nodeId);
 }
 
 // ---------- Sửa thực thể (ERD) ----------
 const editedEntityId = ref<string | null>(null);
-const editedEntity = computed(() => {
-  const node = editedEntityId.value ? board.nodes.value.get(editedEntityId.value) : undefined;
-  if (!node || node.locked || isHeld(node.id)) return null;
+/** Thực thể đang sửa: chữ đang gõ, chưa lưu. */
+const entityDraft = shallowRef<{ id: string; entity: Entity } | null>(null);
+const fitEntity = (node: ShapeNode, entity: Entity) => {
+  const fontSize = node.style.fontSize ?? ENTITY_FONT_SIZE;
+  return {
+    ...node,
+    text: writeEntity(entity),
+    width: Math.max(node.width, entityWidth(entity, fontSize)),
+    height: entityHeight(entity, fontSize),
+  };
+};
+const draftNode = computed(() => {
+  const draft = entityDraft.value;
+  const node = draft && board.nodes.value.get(draft.id);
+  return draft && node ? fitEntity(node, draft.entity) : null;
+});
+const previewOf = (node: ShapeNode) =>
+  resizePreview.value.get(node.id) ?? (draftNode.value?.id === node.id ? draftNode.value : node);
+
+function previewEntity(id: string, entity: Entity) {
+  entityDraft.value = { id, entity };
+}
+
+function closeEntityEditor() {
+  editedEntityId.value = null;
+  editedCell.value = null;
+  entityDraft.value = null;
+}
+
+/** Nhấp đúng vào chữ thì sửa tại chỗ; nhấp chỗ khác thì mở bảng thuộc tính. */
+function editEntityAt(node: ShapeNode, e: Konva.KonvaEventObject<MouseEvent | TouchEvent>) {
+  if (node.locked || !guard.ensureCanEdit()) return;
+  const point = e.target.getStage()?.getPointerPosition();
   const { x, y, scale } = view.value;
+  const field =
+    point &&
+    entityTextAt(
+      readEntity(node.text),
+      node.width,
+      node.style.fontSize ?? ENTITY_FONT_SIZE,
+      { x: (point.x - x) / scale - node.x, y: (point.y - y) / scale - node.y },
+      measureEntity(node),
+      measureEntity(node, "bold")
+    );
+  if (field) editedCell.value = { id: node.id, field };
+  else openEntityEditor(node);
+}
+
+let measureContext: CanvasRenderingContext2D | null = null;
+function measureEntity(node: ShapeNode, weight = "") {
+  measureContext ??= document.createElement("canvas").getContext("2d");
+  const fontSize = node.style.fontSize ?? ENTITY_FONT_SIZE;
+  const family = node.style.fontFamily ?? "sans-serif";
+  return (text: string) => {
+    if (!measureContext) return text.length * fontSize * 0.6;
+    measureContext.font = `${weight} ${fontSize}px "${family}", sans-serif`;
+    return measureContext.measureText(text).width;
+  };
+}
+
+const editedCell = shallowRef<{ id: string; field: EntityField } | null>(null);
+const readCell = (entity: Entity, field: EntityField) =>
+  field.field === "title" ? entity.name : (entity.columns[field.index]?.[field.field] ?? "");
+function writeCell(entity: Entity, field: EntityField, value: string): Entity {
+  if (field.field === "title") return { ...entity, name: value };
+  const columns = entity.columns.map((column, i) =>
+    i === field.index ? { ...column, [field.field]: value } : column
+  );
+  return { ...entity, columns };
+}
+const cellEditor = computed(() => {
+  const edited = editedCell.value;
+  const stored = edited && board.nodes.value.get(edited.id);
+  if (!edited || !stored || stored.locked || isHeld(stored.id)) return null;
+  const node = previewOf(stored);
   const entity = readEntity(node.text);
+  const fontSize = node.style.fontSize ?? ENTITY_FONT_SIZE;
+  const cell = entityCell(entity, node.width, fontSize, edited.field, measureEntity(node));
+  const { x, y, scale } = view.value;
+  return {
+    id: node.id,
+    key: `${node.id}:${JSON.stringify(edited.field)}`,
+    field: edited.field,
+    box: {
+      value: readCell(readEntity(stored.text), edited.field),
+      left: (node.x + cell.x) * scale + x,
+      top: (node.y + cell.y) * scale + y,
+      width: cell.width * scale,
+      height: cell.height * scale,
+      fontSize: fontSize * scale,
+    },
+  };
+});
+
+function previewCell(id: string, field: EntityField, value: string) {
+  const node = board.nodes.value.get(id);
+  if (node) previewEntity(id, writeCell(readEntity(node.text), field, value));
+}
+
+function saveCell(id: string, field: EntityField, value: string) {
+  const node = board.nodes.value.get(id);
+  if (node) void saveEntity(id, writeCell(readEntity(node.text), field, value));
+}
+
+const editedEntity = computed(() => {
+  const stored = editedEntityId.value ? board.nodes.value.get(editedEntityId.value) : undefined;
+  if (!stored || stored.locked || isHeld(stored.id)) return null;
+  const node = previewOf(stored);
+  const { x, y, scale } = view.value;
+  const entity = readEntity(stored.text);
+  const rows = readEntity(node.text).columns.length;
   const target = {
     left: node.x * scale + x,
     top: node.y * scale + y,
@@ -642,7 +756,7 @@ const editedEntity = computed(() => {
   // Cao theo số dòng, chừa sẵn hai dòng sẽ thêm.
   const height = Math.min(
     ENTITY_EDITOR_HEIGHT,
-    ENTITY_EDITOR_BASE + (entity.columns.length + 2) * ENTITY_EDITOR_ROW
+    ENTITY_EDITOR_BASE + (rows + 2) * ENTITY_EDITOR_ROW
   );
   const place = placePanel(target, { width: ENTITY_EDITOR_WIDTH, height }, size.value);
   return { id: node.id, entity, ...place };
@@ -654,27 +768,29 @@ function openEntityEditor(node: ShapeNode) {
 
 async function saveEntity(id: string, entity: Entity) {
   editedEntityId.value = null;
+  editedCell.value = null;
   const node = board.nodes.value.get(id);
-  if (!node || node.locked || isHeld(id) || !guard.ensureCanEdit()) return;
-  const text = writeEntity(entity);
-  if (text === node.text) return;
-  const fontSize = node.style.fontSize ?? ENTITY_FONT_SIZE;
-  const placement = {
-    id,
-    x: node.x,
-    y: node.y,
-    width: Math.max(node.width, entityWidth(entity, fontSize)),
-    height: entityHeight(entity, fontSize),
-    rotation: node.rotation,
-  };
+  const isBlocked = !node || node.locked || isHeld(id) || !guard.ensureCanEdit();
+  if (isBlocked || writeEntity(entity) === node.text) {
+    entityDraft.value = null;
+    return;
+  }
+  const { x, y, width, height, rotation, text } = fitEntity(node, entity);
+  const placement = { id, x, y, width, height, rotation };
   const wasNamedByEntity = node.name === readEntity(node.text).name;
-  // Chữ và cỡ đi chung một lệnh để Hoàn tác một lần là về như trước.
-  await board.dispatch({
-    type: "CommitTransform",
-    transforms: [{ ...placement, text }, ...connectors.followTransforms([placement], null)],
-  });
-  if (wasNamedByEntity && entity.name && entity.name !== node.name) {
-    await board.dispatch({ type: "UpdateProps", id, patch: { name: entity.name } });
+  // Giữ chữ mới trên màn hình cho tới khi lưu xong, kẻo bảng nháy về chữ cũ.
+  entityDraft.value = { id, entity };
+  try {
+    // Chữ và cỡ đi chung một lệnh để Hoàn tác một lần là về như trước.
+    await board.dispatch({
+      type: "CommitTransform",
+      transforms: [{ ...placement, text }, ...connectors.followTransforms([placement], null)],
+    });
+    if (wasNamedByEntity && entity.name && entity.name !== node.name) {
+      await board.dispatch({ type: "UpdateProps", id, patch: { name: entity.name } });
+    }
+  } finally {
+    entityDraft.value = null;
   }
 }
 
@@ -1654,7 +1770,7 @@ defineExpose({
           />
           <NodeView
             v-else
-            :node="resizePreview.get(node.id) ?? node"
+            :node="previewOf(node)"
             :instant="resizePreview.has(node.id)"
             :clip-func="clips.funcs.get(node.id)"
             :clip-area="clips.areaOf.get(node.id)"
@@ -1723,14 +1839,24 @@ defineExpose({
       @reset-view="viewport.resetView"
       @jump-to-peer="emit('jump-to-peer', $event)"
     />
+    <EntityCellInput
+      v-if="cellEditor"
+      :key="cellEditor.key"
+      v-bind="cellEditor.box"
+      :label="cellEditor.field.field === 'type' ? 'Kiểu dữ liệu' : 'Chữ trên thực thể'"
+      @preview="previewCell(cellEditor.id, cellEditor.field, $event)"
+      @save="saveCell(cellEditor.id, cellEditor.field, $event)"
+      @cancel="closeEntityEditor"
+    />
     <EntityEditor
       v-if="editedEntity"
       :key="editedEntity.id"
       :entity="editedEntity.entity"
       :left="editedEntity.left"
       :top="editedEntity.top"
+      @preview="previewEntity(editedEntity.id, $event)"
       @save="saveEntity(editedEntity.id, $event)"
-      @cancel="editedEntityId = null"
+      @cancel="closeEntityEditor"
     />
     <TextEditorOverlay
       v-if="textEditor.editing.value"
